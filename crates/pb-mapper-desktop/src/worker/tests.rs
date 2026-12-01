@@ -1,3 +1,4 @@
+use super::displays::DISPLAYS_REFRESH;
 use super::*;
 use crate::{
     CursorPosition, DRAIN_POLL, Display, EncodedFrame, Input, InputEvent, KeyframeReason,
@@ -52,6 +53,10 @@ struct Log {
     restores: u32,
     /// Display mode changes asked for.
     modes_set: Vec<crate::Mode>,
+    /// The displays switched to, by id, as asked.
+    selected: Vec<u32>,
+    /// How often thread C read the displays.
+    display_reads: u32,
     /// Desktop reads, by context checks, the cursor and the injection boundary.
     contexts: u32,
     /// Each pause and resume the backend heard of, with the capture calls
@@ -96,6 +101,14 @@ struct Fake {
     discard: Arc<AtomicBool>,
     /// The display's modes; `None` offers none.
     modes: Arc<Mutex<Option<crate::ModeList>>>,
+    /// The displays it lists; `None` switches none.
+    displays: Arc<Mutex<Option<Vec<Display>>>>,
+    /// The id of the display it shares: 1, the fake's own, or one of
+    /// `displays`.
+    shown: Arc<AtomicU32>,
+    /// The id of a display that cannot be read (unplugged, or still
+    /// waking): reading it, or putting its mode back, fails as lost.
+    lost: Arc<AtomicU32>,
     /// A shape the pointer took under a new handle, until the next read.
     shape: Arc<Mutex<Option<crate::CursorShape>>>,
     /// How often thread C asked for the shape.
@@ -164,6 +177,9 @@ impl Fake {
             encoding: Arc::default(),
             discard: Arc::default(),
             modes: Arc::default(),
+            displays: Arc::default(),
+            shown: Arc::new(AtomicU32::new(1)),
+            lost: Arc::default(),
             shape: Arc::default(),
             shape_reads: Arc::default(),
             cursor_reads: Arc::default(),
@@ -204,6 +220,22 @@ impl Backend for Fake {
     }
     fn display(&mut self) -> Result<Display> {
         self.log.lock().contexts += 1;
+        let shown = self.shown.load(Ordering::SeqCst);
+        if self.lost.load(Ordering::SeqCst) == shown {
+            return Err(
+                crate::BackendError::new(crate::FailureKind::DisplayLost, "unplugged").into(),
+            );
+        }
+        if shown != 1
+            && let Some(display) = self
+                .displays
+                .lock()
+                .iter()
+                .flatten()
+                .find(|display| display.id == shown)
+        {
+            return Ok(display.clone());
+        }
         Ok(Display {
             id: 1,
             name: "fake".into(),
@@ -415,11 +447,39 @@ impl Backend for Fake {
     }
     fn set_display_mode(&mut self, _: &DesktopContext, mode: crate::Mode) -> Result<()> {
         self.log.lock().modes_set.push(mode);
+        if let Some(modes) = self.modes.lock().as_mut() {
+            modes.current = mode;
+        }
         Ok(())
     }
     fn restore_display_mode(&mut self) -> Result<bool> {
         self.log.lock().restores += 1;
+        if self.lost.load(Ordering::SeqCst) == self.shown.load(Ordering::SeqCst) {
+            return Err(
+                crate::BackendError::new(crate::FailureKind::DisplayLost, "unplugged").into(),
+            );
+        }
         Ok(false)
+    }
+    fn displays(&mut self) -> Result<Option<Vec<Display>>> {
+        self.log.lock().display_reads += 1;
+        Ok(self.displays.lock().clone())
+    }
+    fn select_display(&mut self, id: u32) -> Result<()> {
+        self.log.lock().selected.push(id);
+        let listed = self
+            .displays
+            .lock()
+            .iter()
+            .flatten()
+            .any(|display| display.id == id);
+        if !listed {
+            return Err(
+                crate::BackendError::new(crate::FailureKind::DisplayLost, "unplugged").into(),
+            );
+        }
+        self.shown.store(id, Ordering::SeqCst);
+        Ok(())
     }
     fn unlock(&mut self, password: &str) -> Result<()> {
         let mut locked = self.locked_secret.lock();
@@ -585,6 +645,7 @@ fn config(admission: Option<Arc<dyn ControlAdmission>>) -> WorkerConfig {
         limits: LIMITS,
         admission,
         cursor_shapes: false,
+        display_switch: false,
     }
 }
 
@@ -645,6 +706,7 @@ impl Harness {
                 limits: VideoLimits { max_fps, ..LIMITS },
                 cursor_shapes,
                 peer_cursors: true,
+                display_switch: false,
                 succeeds: None,
             },
         );
@@ -2010,6 +2072,7 @@ fn a_standby_keeps_its_pairs_control_and_a_paused_one_costs_no_keyframe() {
                 limits: LIMITS,
                 cursor_shapes: false,
                 peer_cursors: false,
+                display_switch: false,
                 succeeds,
             },
         );
@@ -2304,6 +2367,228 @@ fn an_overflow_drain_refuses_a_mode_change_after_the_viewers_release() {
         assert_eq!(code, NoticeCode::DisplayModeFailed);
         assert_ne!(Some(serial), before);
         assert_eq!(h.state().record.reason, Some(StateReason::InputCongestion));
+    }
+}
+
+/// The fake's own display, as it shows now, and another beside it.
+fn own_and_other(h: &Harness) -> (Display, Display) {
+    let own = Display {
+        id: 1,
+        name: "fake".into(),
+        x: 0,
+        y: 0,
+        width: h.fake.width.load(Ordering::SeqCst),
+        height: 10,
+    };
+    let other = Display {
+        id: 2,
+        name: "other".into(),
+        x: 10,
+        y: 0,
+        width: 16,
+        height: 12,
+    };
+    (own, other)
+}
+
+fn listed(state: &EngineState) -> Option<Vec<Display>> {
+    let displays = state.record.displays.as_ref()?;
+    Some(displays.as_slice().to_vec())
+}
+
+/// A viewer's display switch is refused with a notice, the backend never
+/// asked, unless it controls and names a display the host listed; the
+/// display shared now needs nothing. A switch puts the display's mode back
+/// first, then shares the other display in a new generation, from an IDR,
+/// with held input released, for every viewer of the room.
+#[test]
+fn a_display_switch_needs_control_and_a_listed_display() {
+    let mut h = Harness::with(
+        true,
+        WorkerConfig {
+            display_switch: true,
+            ..config(None)
+        },
+    );
+    let (own, other) = own_and_other(&h);
+    *h.fake.displays.lock() = Some(vec![own.clone(), other.clone()]);
+    let watcher = h.join_watcher(60);
+    h.present();
+    assert_eq!(listed(&h.state()), Some(vec![own.clone(), other.clone()]));
+    let refused = |h: &mut Harness, id| {
+        let before = h.state().notice.map(|notice| notice.2);
+        h.send(LaneCommand::SelectDisplay(id));
+        h.step();
+        let (code, _, serial) = h.state().notice.unwrap();
+        assert_eq!(code, NoticeCode::DisplaySwitchFailed);
+        assert_ne!(Some(serial), before);
+    };
+    refused(&mut h, other.id);
+    h.send(LaneCommand::Control { enabled: true });
+    h.step();
+    refused(&mut h, 3);
+    let notice = h.state().notice.map(|notice| notice.2);
+    h.send(LaneCommand::SelectDisplay(own.id));
+    h.step();
+    assert_eq!(h.state().notice.map(|notice| notice.2), notice);
+    assert!(h.fake.log.lock().selected.is_empty());
+
+    let generation = h.state().record.generation;
+    let (restores, releases, captures) = {
+        let log = h.fake.log.lock();
+        (log.restores, log.releases, log.captures.len())
+    };
+    h.send(LaneCommand::SelectDisplay(other.id));
+    h.step();
+    {
+        let log = h.fake.log.lock();
+        assert_eq!(log.selected, [other.id]);
+        assert_eq!(log.restores, restores + 1);
+        assert!(log.releases > releases);
+    }
+    let state = h.state();
+    assert_eq!(state.record.display.as_ref(), Some(&other));
+    assert!(state.record.generation > generation);
+    assert_eq!(watcher.state.borrow().record.display.as_ref(), Some(&other));
+    h.run(Duration::from_millis(50), true);
+    let (_, keyframe, _) = h.captures()[captures];
+    assert!(keyframe, "the new display starts from an IDR");
+}
+
+/// While a mode change settles, a switch is refused and the display shared
+/// now needs nothing. A switch the backend fails (the display was unplugged
+/// since the host listed it) keeps the display, says so, and lists the
+/// displays again.
+#[test]
+fn a_refused_or_failed_display_switch_keeps_the_display() {
+    let mut h = Harness::with(
+        true,
+        WorkerConfig {
+            display_switch: true,
+            ..config(None)
+        },
+    );
+    let (own, other) = own_and_other(&h);
+    let shown = crate::Mode {
+        width: own.width,
+        height: own.height,
+    };
+    let asked = crate::Mode {
+        width: 8,
+        height: 8,
+    };
+    *h.fake.modes.lock() = Some(crate::ModeList {
+        current: shown,
+        original: shown,
+        supported: vec![shown, asked],
+    });
+    *h.fake.displays.lock() = Some(vec![own.clone(), other.clone()]);
+    h.send(LaneCommand::Control { enabled: true });
+    h.step();
+    h.present();
+    h.send(LaneCommand::DisplayMode(ModeCommand::Set(asked)));
+    h.step();
+    assert_eq!(h.fake.log.lock().modes_set, [asked]);
+    h.send(LaneCommand::SelectDisplay(other.id));
+    h.step();
+    let (code, _, refused) = h.state().notice.unwrap();
+    assert_eq!(code, NoticeCode::DisplaySwitchFailed);
+    h.send(LaneCommand::SelectDisplay(own.id));
+    h.step();
+    assert_eq!(h.state().notice.map(|notice| notice.2), Some(refused));
+    assert!(h.fake.log.lock().selected.is_empty());
+
+    h.run(crate::modes::SETTLE, true);
+    let generation = h.state().record.generation;
+    *h.fake.displays.lock() = Some(vec![own.clone()]);
+    h.send(LaneCommand::SelectDisplay(other.id));
+    h.step();
+    let state = h.state();
+    let (code, _, failed) = state.notice.clone().unwrap();
+    assert_eq!(code, NoticeCode::DisplaySwitchFailed);
+    assert_ne!(failed, refused);
+    assert_eq!(h.fake.log.lock().selected, [other.id]);
+    assert_eq!(state.record.display.as_ref(), Some(&own));
+    assert_eq!(state.record.generation, generation);
+    assert_eq!(listed(&state), Some(vec![own]));
+}
+
+/// A viewer can always leave a display that shows nothing. Unplugged, its
+/// mode went with it: the displays are still read on their timer, so the
+/// one left reaches the record, and switching to it brings the picture
+/// back. Switched to one that cannot be read yet (still waking), the
+/// display shared before is opened again on request, never taken as the
+/// one shared now.
+#[test]
+fn a_viewer_can_always_leave_a_display_that_shows_nothing() {
+    let mut h = Harness::with(
+        true,
+        WorkerConfig {
+            display_switch: true,
+            ..config(None)
+        },
+    );
+    let (own, other) = own_and_other(&h);
+    *h.fake.displays.lock() = Some(vec![own.clone(), other.clone()]);
+    h.send(LaneCommand::Control { enabled: true });
+    h.step();
+    h.present();
+    let generation = h.state().record.generation;
+
+    h.fake.lost.store(own.id, Ordering::SeqCst);
+    *h.fake.displays.lock() = Some(vec![other.clone()]);
+    h.run(DISPLAYS_REFRESH + Duration::from_millis(200), true);
+    let state = h.state();
+    assert_eq!(state.record.reason, Some(StateReason::DisplayLost));
+    assert_eq!(listed(&state), Some(vec![other.clone()]));
+    assert!(state.record.controlling);
+    h.send(LaneCommand::SelectDisplay(other.id));
+    h.step();
+    let state = h.state();
+    assert_eq!(state.record.display.as_ref(), Some(&other));
+    assert_eq!(state.record.reason, None);
+    assert!(state.record.generation > generation);
+
+    *h.fake.displays.lock() = Some(vec![own.clone(), other.clone()]);
+    h.run(DISPLAYS_REFRESH + Duration::from_millis(200), true);
+    h.send(LaneCommand::SelectDisplay(own.id));
+    h.step();
+    assert_eq!(h.state().record.reason, Some(StateReason::DisplayLost));
+    h.send(LaneCommand::SelectDisplay(other.id));
+    h.step();
+    let state = h.state();
+    assert_eq!(h.fake.log.lock().selected, [other.id, own.id, other.id]);
+    assert_eq!(state.record.display.as_ref(), Some(&other));
+    assert_eq!(state.record.reason, None);
+}
+
+/// The displays are read as the context changes and again every
+/// `DISPLAYS_REFRESH`, so a display plugged in meanwhile reaches the
+/// record, and only while a viewer reads them: a session whose viewers read
+/// none asks the backend nothing.
+#[test]
+fn the_displays_are_read_only_while_a_viewer_reads_them() {
+    for reads in [false, true] {
+        let mut h = Harness::with(
+            true,
+            WorkerConfig {
+                display_switch: reads,
+                ..config(None)
+            },
+        );
+        let (own, other) = own_and_other(&h);
+        *h.fake.displays.lock() = Some(vec![own.clone()]);
+        h.run(Duration::from_millis(100), true);
+        assert_eq!(h.fake.log.lock().display_reads, u32::from(reads));
+        *h.fake.displays.lock() = Some(vec![own.clone(), other.clone()]);
+        h.run(DISPLAYS_REFRESH * 2, true);
+        if reads {
+            assert!(h.fake.log.lock().display_reads >= 2);
+            assert_eq!(listed(&h.state()), Some(vec![own, other]));
+        } else {
+            assert_eq!(h.fake.log.lock().display_reads, 0);
+            assert_eq!(listed(&h.state()), None);
+        }
     }
 }
 
@@ -2907,6 +3192,7 @@ impl<const PUSH: bool> Synth<PUSH> {
                 limits,
                 cursor_shapes: false,
                 peer_cursors: false,
+                display_switch: false,
                 succeeds: None,
             },
         );

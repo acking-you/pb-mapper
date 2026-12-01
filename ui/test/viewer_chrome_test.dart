@@ -1326,6 +1326,79 @@ void main() {
   );
 
   testWidgets(
+    'another remote display is offered on every runner while this viewer '
+    'controls a host listing one besides the shared display, and switches '
+    'it live',
+    (tester) async {
+      _size(tester, const Size(1280, 800));
+      final api = FakeDesktopApi();
+      final store = DesktopStore(api);
+      final demand = store.demand(DesktopDemand.viewer);
+      await store.connect(_target);
+      const two = [
+        DesktopDisplay(1, 'Display 1', 1920, 1080),
+        DesktopDisplay(2, 'Display 2', 2560, 1440),
+      ];
+      final submenu = find.byKey(const Key('display-remote-display'));
+      Future<bool> offered({
+        required bool controlling,
+        List<DesktopDisplay> displays = two,
+      }) async {
+        api.viewerStatusValue = liveStatus(
+          controlling: controlling,
+          controlAllowed: controlling,
+          displays: displays,
+        );
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.pumpWidget(
+          _app(
+            DesktopViewer(
+              desktop: store,
+              prefs: ViewerPrefs(persist: false),
+              title: 'Office',
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.tap(find.byKey(const Key('viewer-display')));
+        await tester.pump(const Duration(milliseconds: 300));
+        final shown = submenu.evaluate().isNotEmpty;
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pump(const Duration(milliseconds: 300));
+        return shown;
+      }
+
+      expect(await offered(controlling: false), isFalse);
+      expect(
+        await offered(controlling: true, displays: two.sublist(0, 1)),
+        isFalse,
+      );
+      // The shared display unplugged: the one left is offered.
+      expect(
+        await offered(controlling: true, displays: two.sublist(1)),
+        isTrue,
+      );
+      expect(await offered(controlling: true), isTrue);
+      await tester.tap(find.byKey(const Key('viewer-display')));
+      await tester.pump(const Duration(milliseconds: 300));
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: tester.getCenter(submenu));
+      await mouse.moveBy(const Offset(4, 0));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.byKey(const Key('remote-display-2')));
+      await tester.pump();
+      expect(api.argsOf('select_display').single, {'id': 2});
+      expect(api.argsOf('connect'), hasLength(1));
+
+      await mouse.removePointer();
+      await tester.pumpWidget(const SizedBox.shrink());
+      demand.dispose();
+      store.dispose();
+      await tester.pump(const Duration(seconds: 1));
+    },
+  );
+
+  testWidgets(
     'Sharpen enlarged picture is offered only for a picture the runner '
     'presents itself, on the macOS layer or the Linux plane, which hears the '
     'device\'s level as it shows and each change at once',

@@ -75,6 +75,12 @@ impl Backend for Guarded {
     fn restore_display_mode(&mut self) -> Result<bool> {
         self.inner.restore_display_mode()
     }
+    fn displays(&mut self) -> Result<Option<Vec<Display>>> {
+        self.inner.displays()
+    }
+    fn select_display(&mut self, id: u32) -> Result<()> {
+        self.inner.select_display(id)
+    }
     fn display(&mut self) -> Result<Display> {
         self.state.check()?;
         self.inner.display()

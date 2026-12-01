@@ -34,7 +34,7 @@ mod stats;
 mod status;
 
 pub use config::{ConnectStage, Decoders, ViewerConfig};
-pub use error::{ConnectError, InputError, UnlockError};
+pub use error::{ConnectError, DisplaySwitchError, InputError, UnlockError};
 pub use sink::{AttachError, Pull, VideoConsumer, VideoSink, VideoUnit};
 pub use status::{
     DecoderInfo, DecoderState, DesktopView, IntervalStats, NoticeInfo, PresentedInfo, VideoInfo,
@@ -47,10 +47,10 @@ use crate::{
     modes::{DisplayModeError, Mode, ModeList, ModeTarget},
     protocol::{
         CAPABILITY_ARRIVAL_TIME, CAPABILITY_CURSOR_SHAPE, CAPABILITY_DISPLAY_MODE,
-        CAPABILITY_KEYFRAME_SEQ, CAPABILITY_PEER_CURSORS, CAPABILITY_PHYSICAL_KEYS,
-        CAPABILITY_UNLOCK, CAPABILITY_WHEEL_HIRES, CURSOR_SLOTS, DesktopKind, MAX_PEER_CURSORS,
-        MAX_VIEWERS, NoticeCode, Route, SessionState, ShapeSlot, StateRecord, UnlockSecret,
-        VideoSize,
+        CAPABILITY_DISPLAY_SWITCH, CAPABILITY_KEYFRAME_SEQ, CAPABILITY_PEER_CURSORS,
+        CAPABILITY_PHYSICAL_KEYS, CAPABILITY_UNLOCK, CAPABILITY_WHEEL_HIRES, CURSOR_SLOTS,
+        DesktopKind, DisplayList, MAX_PEER_CURSORS, MAX_VIEWERS, NoticeCode, Route, SessionState,
+        ShapeSlot, StateRecord, UnlockSecret, VideoSize,
     },
     security, valid_service,
 };
@@ -171,6 +171,12 @@ impl ViewerStateSlot {
     fn modes(&self) -> Option<&ModeList> {
         self.listed(CAPABILITY_DISPLAY_MODE)
             .then(|| self.host.as_ref()?.modes.as_ref())
+            .flatten()
+    }
+    /// The host's displays, from a host that offers a switch.
+    fn displays(&self) -> Option<&DisplayList> {
+        self.listed(CAPABILITY_DISPLAY_SWITCH)
+            .then(|| self.host.as_ref()?.displays.as_ref())
             .flatten()
     }
 }
@@ -665,6 +671,9 @@ fn current_status(shared: &ViewerShared, sink: &VideoSink) -> ViewerStatus {
         }),
         quality: state.quality,
         modes: state.modes().cloned(),
+        displays: state
+            .displays()
+            .map(|displays| displays.as_slice().to_vec()),
         host_os: state
             .capabilities
             .iter()
@@ -952,6 +961,34 @@ impl Viewer {
             self.shared.outbound.display_mode(request);
         }
         Ok(mode)
+    }
+
+    /// Share another of the host's displays, live: never a reconnect. `id`
+    /// names one of `ViewerStatus::displays`; the picture comes back from
+    /// it in a new generation, from an IDR, for every viewer of the host,
+    /// and a resolution changed on the display shared now goes back first.
+    /// Needs a host that lists its displays, and control of it. The request
+    /// is queued like `set_display_mode`, the newest replacing one not yet
+    /// sent, and never awaits: the host answers with the new `State`, or a
+    /// `DisplaySwitchFailed` notice when it refuses. The display shared now
+    /// is asked for too, which the host takes as nothing to do: so the
+    /// newest choice wins over a switch still queued or already on its way.
+    pub fn select_display(&self, id: u32) -> std::result::Result<(), DisplaySwitchError> {
+        {
+            let state = self.shared.state.lock();
+            if self.cancel.is_cancelled() || state.stopped.is_some() {
+                return Err(DisplaySwitchError::Closed);
+            }
+            let displays = state.displays().ok_or(DisplaySwitchError::NotOffered)?;
+            if !state.controlling() {
+                return Err(DisplaySwitchError::NotControlling);
+            }
+            if displays.get(id).is_none() {
+                return Err(DisplaySwitchError::NotListed);
+            }
+        }
+        self.shared.outbound.select_display(id);
+        Ok(())
     }
 
     /// Wake a locked host display and submit its login password without

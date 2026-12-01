@@ -254,6 +254,7 @@ fn the_desktop_kind_crosses_the_pipe_as_its_string() {
 /// back as the kind the worker gave it.
 #[test]
 fn protocol_8_carries_caps_shapes_modes_and_failure_kinds() {
+    let _modes = crate::platform::synthetic::DISPLAY_MODES.blocking_lock();
     let (probe, modes) = Probe::with_modes();
     let journal = pb_mapper_core::test_support::TempPath::new("desktop-oop");
     let asked_h265 = Arc::new(AtomicUsize::new(0));

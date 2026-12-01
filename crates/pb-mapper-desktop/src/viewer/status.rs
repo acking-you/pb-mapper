@@ -127,6 +127,10 @@ pub struct ViewerStatus {
     /// `Viewer::set_display_mode` may ask for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub modes: Option<ModeList>,
+    /// Every display the host could share, `display` among them, from a
+    /// host that offers a switch: what `Viewer::select_display` may name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub displays: Option<Vec<Display>>,
     /// The host's operating system, where it says.
     pub host_os: Option<HostOs>,
     /// What the host advertised.

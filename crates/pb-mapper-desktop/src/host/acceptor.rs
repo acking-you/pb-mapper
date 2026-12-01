@@ -453,6 +453,7 @@ impl Acceptor {
                 limits: request.limits,
                 cursor_shapes: session.cursor_shape,
                 peer_cursors: session.peer_cursors,
+                display_switch: session.display_switch,
                 succeeds: None,
             },
         );
@@ -665,6 +666,7 @@ mod tests {
             physical_keys: true,
             cursor_shapes: true,
             hires_wheel: true,
+            display_switch: true,
             ..BackendCaps::default()
         };
         let host = negotiated_capabilities(&backend.values(), &viewer);

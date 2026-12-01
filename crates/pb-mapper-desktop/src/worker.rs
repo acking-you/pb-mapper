@@ -10,6 +10,7 @@
 mod capture;
 mod control;
 mod cursor;
+mod displays;
 mod hold;
 mod modes;
 #[cfg(test)]
@@ -34,7 +35,9 @@ use crate::{
     lane::LaneCommand,
     modes::ModeCommand,
     pacer::Pacer,
-    protocol::{MAX_VIEWERS, NoticeCode, PeerColor, PeerSlot, SessionState, StateReason},
+    protocol::{
+        DisplayList, MAX_VIEWERS, NoticeCode, PeerColor, PeerSlot, SessionState, StateReason,
+    },
     scheduler::{Waiter, Wake},
     shared::{EngineState, PeerCursorSnapshot, Policy, SessionShared},
     timer::TimerResolution,
@@ -102,6 +105,9 @@ pub(crate) struct RoomSlotConfig {
     pub limits: VideoLimits,
     pub cursor_shapes: bool,
     pub peer_cursors: bool,
+    /// Both ends listed `display_switch`: the viewer reads the host's
+    /// displays.
+    pub display_switch: bool,
     /// The connection this one takes the slot over from: a standby its
     /// viewer resumed, which keeps the control it had, and with it the
     /// admission lease, once its held input is released.
@@ -183,6 +189,7 @@ impl RoomShared {
                 limits: config.limits,
                 cursor_shapes: config.cursor_shapes,
                 peer_cursors: false,
+                display_switch: config.display_switch,
                 succeeds: None,
             },
         ));
@@ -211,6 +218,8 @@ pub(crate) struct WorkerConfig {
     pub admission: Option<Arc<dyn ControlAdmission>>,
     /// Both ends listed `cursor_shape`: C asks the backend for the shape.
     pub cursor_shapes: bool,
+    /// Both ends listed `display_switch`: C keeps the host's displays listed.
+    pub display_switch: bool,
 }
 
 pub(crate) struct RoomStart {
@@ -422,6 +431,8 @@ struct ViewerSlot {
     pub limits: VideoLimits,
     pub cursor_shapes: bool,
     pub peer_cursors: bool,
+    /// The viewer reads the host's displays (`display_switch`).
+    pub display_switch: bool,
     /// The copy published to `shared.state` after every iteration.
     pub state: EngineState,
     /// Why control last ended, kept until the viewer asks for control again.
@@ -461,6 +472,12 @@ struct Engine<B: Backend, K: Clock = Monotonic> {
     policy: u64,
     context: Option<DesktopContext>,
     modes: Option<ModeList>,
+    /// The host's displays, as the backend listed them last; `None` when it
+    /// cannot switch, or listed none the protocol carries.
+    displays: Option<DisplayList>,
+    /// When the context check reads the displays again, while a viewer
+    /// reads them.
+    displays_due: Instant,
     video: Option<VideoSize>,
     gop: u32,
     /// Why capture is unavailable, while it is.
@@ -570,6 +587,8 @@ impl<B: Backend, K: Clock> Engine<B, K> {
             policy: room.policy.get(),
             context: None,
             modes: None,
+            displays: None,
+            displays_due: now,
             video: None,
             gop: 0,
             unavailable: None,
@@ -669,6 +688,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                     state.record.desktop = context.desktop;
                 }
                 state.record.modes = self.modes.clone();
+                state.record.displays = self.displays.clone();
                 state.record.video = self.video;
                 state.gop = self.gop;
                 state.capture_fps = self.stats.capture_fps;
@@ -700,6 +720,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                     limits: cfg.limits,
                     cursor_shapes: cfg.cursor_shapes,
                     peer_cursors: cfg.peer_cursors,
+                    display_switch: cfg.display_switch,
                     state,
                     control_note: None,
                     streaming: false,

@@ -649,6 +649,10 @@ class ViewerOverlayLayer extends StatelessWidget {
                           ),
                         DesktopNoticeCode.unlockFailed =>
                           context.l10n.viewerUnlockFailed(notice.message),
+                        DesktopNoticeCode.displaySwitchFailed =>
+                          context.l10n.viewerRemoteDisplayFailed(
+                            notice.message,
+                          ),
                       },
                     ),
                   ),

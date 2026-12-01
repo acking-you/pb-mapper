@@ -262,6 +262,25 @@ pub trait Backend: 'static {
     fn restore_display_mode(&mut self) -> Result<bool> {
         Ok(false)
     }
+    /// Every display this backend could share in place of the one it
+    /// shares, that one included, in physical pixels; `None` when it cannot
+    /// switch (`BackendCaps::display_switch`). Thread C reads it as the
+    /// context changes, and every few seconds while a viewer reads it, so it
+    /// must be cheap.
+    fn displays(&mut self) -> Result<Option<Vec<Display>>> {
+        Ok(None)
+    }
+    /// Share the display `id`, one `displays` listed, from the next call on:
+    /// `display`, `context` and capture answer for it, and held input is
+    /// released first. Thread C puts back any display mode it changed
+    /// before it asks, unless the display shared now is gone (that restore
+    /// failed as `FailureKind::DisplayLost`): the backend then lets go of
+    /// that change itself. A display `id` that is gone fails with
+    /// `FailureKind::DisplayLost` and keeps the one shared now.
+    fn select_display(&mut self, id: u32) -> Result<()> {
+        let _ = id;
+        Err(BackendError::new(FailureKind::Unsupported, "display switching").into())
+    }
     /// Wake and unlock a locked desktop with `password`.
     fn unlock(&mut self, password: &str) -> Result<()> {
         let _ = password;
@@ -389,6 +408,12 @@ impl<B: Backend + ?Sized> Backend for Box<B> {
     fn restore_display_mode(&mut self) -> Result<bool> {
         (**self).restore_display_mode()
     }
+    fn displays(&mut self) -> Result<Option<Vec<Display>>> {
+        (**self).displays()
+    }
+    fn select_display(&mut self, id: u32) -> Result<()> {
+        (**self).select_display(id)
+    }
     fn unlock(&mut self, password: &str) -> Result<()> {
         (**self).unlock(password)
     }
@@ -452,6 +477,10 @@ pub struct BackendCaps {
     /// It injects `Input::Scroll`: scrolling in 1/120 of a notch, a
     /// trackpad's travel included, which the host lists as `wheel_hires`.
     pub hires_wheel: bool,
+    /// It shares another of its displays within a session
+    /// (`Backend::select_display`), which the host lists as
+    /// `display_switch`.
+    pub display_switch: bool,
 }
 impl BackendCaps {
     /// The values a host lists in `Accepted.capabilities` for these.
@@ -475,6 +504,9 @@ impl BackendCaps {
         let hires_wheel = self
             .hires_wheel
             .then(|| crate::protocol::CAPABILITY_WHEEL_HIRES.to_string());
+        let display_switch = self
+            .display_switch
+            .then(|| crate::protocol::CAPABILITY_DISPLAY_SWITCH.to_string());
         lock.into_iter()
             .chain(unlock)
             .chain(modes)
@@ -482,6 +514,7 @@ impl BackendCaps {
             .chain(physical_keys)
             .chain(shapes)
             .chain(hires_wheel)
+            .chain(display_switch)
             .collect()
     }
 }

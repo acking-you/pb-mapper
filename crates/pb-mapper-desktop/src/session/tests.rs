@@ -944,6 +944,109 @@ async fn display_modes_reach_only_a_viewer_that_listed_them() {
     }
 }
 
+/// A viewer that did not list `display_switch` gets a `State` without the
+/// host's displays, and never the switch's notice; a switch it sends anyway
+/// breaks the protocol. One that listed it gets both, and its switch
+/// reaches thread C.
+#[tokio::test]
+async fn the_hosts_displays_reach_only_a_viewer_that_listed_them() {
+    let display = |id: u32| Display {
+        id,
+        name: format!("display-{id}"),
+        x: 64 * i32::try_from(id).unwrap(),
+        y: 0,
+        width: 64,
+        height: 64,
+    };
+    for listed in [false, true] {
+        let (viewer, host) = tokio::io::duplex(1 << 20);
+        let (mut read, mut write) = tokio::io::split(viewer);
+        let capabilities = if listed {
+            vec![CAPABILITY_DISPLAY_SWITCH.to_owned()]
+        } else {
+            vec![]
+        };
+        let session = Session::new(
+            Arc::new(Policy::new(true)),
+            CancellationToken::new(),
+            VideoCodec::H264,
+            VideoLimits::for_viewer(60.0),
+            QualityPreset::Balanced,
+            &capabilities,
+            &[CAPABILITY_DISPLAY_SWITCH.to_owned()],
+        );
+        let shared = session.shared.clone();
+        let mut engine = streaming(1);
+        engine.record.displays = crate::protocol::DisplayList::listed(vec![display(1), display(2)]);
+        engine.notice = Some((NoticeCode::DisplaySwitchFailed, "unplugged".into(), 1));
+        shared.state.send_replace(engine);
+        let cancel = shared.cancel.clone();
+        let running = tokio::spawn(run(session, host, async move {
+            cancel.cancelled().await;
+            WorkerExit::Cancelled
+        }));
+        // Everything up to the first `Stats`, as JSON.
+        let mut seen = Vec::new();
+        loop {
+            let message: serde_json::Value = wire::read_header(&mut read, Duration::from_secs(5))
+                .await
+                .unwrap()
+                .unwrap();
+            if message["t"] == "stats" {
+                break;
+            }
+            seen.push(message);
+        }
+        let state = seen.iter().find(|m| m["t"] == "state").unwrap();
+        let notice = seen.iter().any(|m| m["t"] == "notice");
+        if listed {
+            assert_eq!(state["displays"][1]["id"], 2);
+            assert!(notice);
+        } else {
+            assert!(state.get("displays").is_none(), "{state}");
+            assert!(!notice);
+        }
+
+        wire::write_message(&mut write, &ViewerMessage::SelectDisplay { id: 2 }, None)
+            .await
+            .unwrap();
+        if listed {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                let mut drained = std::collections::VecDeque::new();
+                loop {
+                    shared.lane.drain_into(&mut drained);
+                    if drained
+                        .iter()
+                        .any(|(command, _)| matches!(command, LaneCommand::SelectDisplay(2)))
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            shared.cancel.cancel();
+        } else {
+            let stopped = loop {
+                let message: HostMessage = wire::read_header(&mut read, Duration::from_secs(5))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                if let HostMessage::Stopped { reason, .. } = message {
+                    break reason;
+                }
+                if let HostMessage::Video { .. } = message {
+                    wire::read_payload(&mut read).await.unwrap();
+                }
+            };
+            assert_eq!(stopped, StopReason::ProtocolError);
+        }
+        drop((read, write));
+        running.await.unwrap();
+    }
+}
+
 /// A viewer still writing when the host stops it hears why. Input that
 /// reaches a closed socket resets the connection, and the reset discards
 /// a `Stopped` the viewer has not read yet; so the host reads on until the

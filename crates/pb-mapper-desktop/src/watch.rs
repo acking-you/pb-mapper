@@ -147,6 +147,7 @@ fn same_viewer(a: &ViewerStatus, b: &ViewerStatus) -> bool {
         last_video_age_ms: _,
         quality,
         modes,
+        displays,
         host_os,
         capabilities,
         notice,
@@ -167,6 +168,7 @@ fn same_viewer(a: &ViewerStatus, b: &ViewerStatus) -> bool {
         && *video == b.video
         && *quality == b.quality
         && *modes == b.modes
+        && *displays == b.displays
         && *host_os == b.host_os
         && *capabilities == b.capabilities
         && match (notice, &b.notice) {
@@ -262,6 +264,7 @@ mod tests {
             last_video_age_ms: None,
             quality: QualityPreset::Balanced,
             modes: None,
+            displays: None,
             host_os: None,
             capabilities: Vec::new(),
             notice: Some(NoticeInfo {

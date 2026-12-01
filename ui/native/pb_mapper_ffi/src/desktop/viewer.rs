@@ -10,9 +10,9 @@ use base64::Engine as _;
 use pb_mapper::{
     ConnectOptions, PathPolicy,
     desktop::{
-        self, ConnectError, ConnectStage, Decoders, DesktopView, DisplayModeError, InputError,
-        Invitation, InvitationError, InvitationFormat, KeyframeReason, Mode, ModeTarget,
-        QualityPreset, Resolution, Viewer, ViewerConfig,
+        self, ConnectError, ConnectStage, Decoders, DesktopView, DisplayModeError,
+        DisplaySwitchError, InputError, Invitation, InvitationError, InvitationFormat,
+        KeyframeReason, Mode, ModeTarget, QualityPreset, Resolution, Viewer, ViewerConfig,
     },
 };
 use serde::Deserialize;
@@ -331,6 +331,11 @@ enum ViewerRequest {
     DisplayMode {
         target: DisplayModeTarget,
     },
+    /// Share another of the remote computer's displays, by its id in the
+    /// status's `displays` (`Viewer::select_display`).
+    SelectDisplay {
+        id: u32,
+    },
     Control {
         enabled: bool,
     },
@@ -433,6 +438,28 @@ fn display_mode_error(failure: DisplayModeError) -> CtlError {
         ),
         // As every hot op of a closed session.
         DisplayModeError::Closed => (ErrorCode::Io, "desktop is disconnected"),
+        // The SDK may add a failure; until this maps it, it reads as closed.
+        _ => (ErrorCode::Io, "desktop is disconnected"),
+    };
+    CtlError::new(code, message)
+}
+
+fn display_switch_error(failure: DisplaySwitchError) -> CtlError {
+    let (code, message) = match failure {
+        DisplaySwitchError::NotOffered => (
+            ErrorCode::DisplaySwitchNotOffered,
+            "the remote computer offers no other display",
+        ),
+        DisplaySwitchError::NotControlling => (
+            ErrorCode::NotControlling,
+            "control of the remote computer is needed to switch its display",
+        ),
+        DisplaySwitchError::NotListed => (
+            ErrorCode::DisplayNotListed,
+            "the remote computer does not list that display",
+        ),
+        // As every hot op of a closed session.
+        DisplaySwitchError::Closed => (ErrorCode::Io, "desktop is disconnected"),
         // The SDK may add a failure; until this maps it, it reads as closed.
         _ => (ErrorCode::Io, "desktop is disconnected"),
     };
@@ -639,6 +666,10 @@ fn viewer_call(state: &DesktopState, request: ViewerRequest) -> Result<Value, Ct
                 .map_err(display_mode_error)?;
             return Ok(json!({ "mode": mode }));
         }
+        ViewerRequest::SelectDisplay { id } => viewer
+            .ok_or_else(disconnected)?
+            .select_display(id)
+            .map_err(display_switch_error)?,
         ViewerRequest::Control { enabled } => match viewer {
             Some(viewer) => viewer.request_control(enabled).map_err(err)?,
             None if enabled => return Err(disconnected()),

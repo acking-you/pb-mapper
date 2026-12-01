@@ -2,6 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+- A desktop viewer in control can now choose which of the remote computer's displays it sees and controls, from **Display → Remote display** (on a phone, **More → Remote display**). On a Mac with an external monitor, for example, either screen can be shared without reconnecting, and a screen unplugged while shared can be left for one still attached. The switch is live and applies to everyone viewing that computer; a resolution changed on the previous display goes back first, and once everyone has left, the next connection starts on the display picked on the host's card. Both computers need this version; a Windows computer shared through the desktop service keeps to the display picked on its card. Desktop protocol v2 gains the `display_switch` capability, `StateRecord::displays`, `ViewerMessage::SelectDisplay` and `NoticeCode::DisplaySwitchFailed`; SDK: `Viewer::select_display`, `DisplaySwitchError`, `ViewerStatus::displays`, `desktop::Backend::{displays, select_display}` and `BackendCaps::display_switch`.
+
 ## [0.15.1] - 2026-11-26
 
 - Complete the 0.15 desktop and mobile UI release across macOS, Windows, Linux and Android: guard SF Symbol availability in `PermissionHelper.swift` for the macOS Runner's 10.15 deployment target and forward `Backend::unlock` in the Windows `input_acceptance` example. Includes all 0.15.0 additions: drag-to-authorize live macOS permission granting without restarting, remote wake and password unlock for locked Macs, deep-standby display wake recovery after long idle, and one-click in-place UI updates on macOS (`.dmg`) and portable Windows/Linux (`.zip`).

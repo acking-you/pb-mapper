@@ -94,3 +94,28 @@ impl std::fmt::Display for UnlockError {
     }
 }
 impl std::error::Error for UnlockError {}
+
+/// Why a display switch was not sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DisplaySwitchError {
+    Closed,
+    /// The host did not list the `display_switch` capability, or no
+    /// displays yet.
+    NotOffered,
+    /// The viewer does not control the host.
+    NotControlling,
+    /// The host does not list that display.
+    NotListed,
+}
+impl std::fmt::Display for DisplaySwitchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Closed => "the desktop session is closed",
+            Self::NotOffered => "the remote computer does not offer another display",
+            Self::NotControlling => "control of the remote computer is not granted",
+            Self::NotListed => "the remote computer does not list that display",
+        })
+    }
+}
+impl std::error::Error for DisplaySwitchError {}

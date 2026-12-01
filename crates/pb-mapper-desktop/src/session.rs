@@ -20,9 +20,10 @@ use crate::{
     modes::{Mode, ModeCommand},
     protocol::{
         CAPABILITY_ARRIVAL_TIME, CAPABILITY_CURSOR_SEQUENCE, CAPABILITY_CURSOR_SHAPE,
-        CAPABILITY_DISPLAY_MODE, CAPABILITY_ENCODER_DWELL, CAPABILITY_FPS_OVERRIDE,
-        CAPABILITY_H265, CAPABILITY_KEYFRAME_SEQ, CAPABILITY_PEER_CURSORS, CAPABILITY_UNLOCK,
-        PeerSlot, RateModel, Route, StateReason, StateRecord, StopReason, ViewerMessage,
+        CAPABILITY_DISPLAY_MODE, CAPABILITY_DISPLAY_SWITCH, CAPABILITY_ENCODER_DWELL,
+        CAPABILITY_FPS_OVERRIDE, CAPABILITY_H265, CAPABILITY_KEYFRAME_SEQ, CAPABILITY_PEER_CURSORS,
+        CAPABILITY_UNLOCK, PeerSlot, RateModel, Route, StateReason, StateRecord, StopReason,
+        ViewerMessage,
     },
     qos::{ClosingRate, Qos, TargetValues},
     scheduler::Wake,
@@ -79,6 +80,8 @@ enum Violation {
     FpsCap(u32),
     /// A display mode request from a viewer this host offered none.
     DisplayModeNotOffered,
+    /// A display switch from a viewer this host offered none.
+    DisplaySwitchNotOffered,
     /// An unlock request from a viewer this host offered none.
     UnlockNotOffered,
     /// A malformed or oversized message, as the framing reported it.
@@ -94,6 +97,7 @@ impl fmt::Display for Violation {
             Self::DisplayModeNotOffered => {
                 f.write_str("a display mode request without the capability")
             }
+            Self::DisplaySwitchNotOffered => f.write_str("a display switch without the capability"),
             Self::UnlockNotOffered => f.write_str("an unlock request without the capability"),
             Self::Framing(framing) => f.write_str(framing),
         }
@@ -129,6 +133,9 @@ pub(crate) struct Session {
     /// Both ends listed `display_mode`: the viewer reads the modes and may
     /// change them.
     display_mode: bool,
+    /// Both ends listed `display_switch`: the viewer reads the host's
+    /// displays and may share another of them.
+    pub display_switch: bool,
     /// Both ends listed `unlock`: the viewer may ask to wake and unlock the
     /// lock screen, and reads `NoticeCode::UnlockFailed`.
     pub(super) unlock: bool,
@@ -254,6 +261,7 @@ impl Session {
             encoder_dwell: listed(CAPABILITY_ENCODER_DWELL),
             cursor_sequence: listed(CAPABILITY_CURSOR_SEQUENCE),
             display_mode: both(CAPABILITY_DISPLAY_MODE),
+            display_switch: both(CAPABILITY_DISPLAY_SWITCH),
             unlock: both(CAPABILITY_UNLOCK),
             cursor_shape: both(CAPABILITY_CURSOR_SHAPE),
             peer_cursors: both(CAPABILITY_PEER_CURSORS),
@@ -580,6 +588,12 @@ impl Session {
                 self.display_mode(ModeCommand::Set(Mode { width, height }))?;
             }
             ViewerMessage::RestoreDisplayMode {} => self.display_mode(ModeCommand::Restore)?,
+            ViewerMessage::SelectDisplay { id } => {
+                if !self.display_switch {
+                    return Err(Violation::DisplaySwitchNotOffered);
+                }
+                shared.lane.push(LaneCommand::SelectDisplay(id));
+            }
             ViewerMessage::Unlock { password } => {
                 if !self.unlock {
                     return Err(Violation::UnlockNotOffered);
@@ -605,18 +619,25 @@ impl Session {
     }
 
     /// What a viewer that does not read display modes is told instead: no
-    /// modes, and a display still changing as the capture failure it is.
+    /// modes, and a display still changing as the capture failure it is;
+    /// and one that does not read the host's displays, no displays.
     /// Borrowed when that changes nothing.
     fn for_viewer<'a>(&self, record: &'a StateRecord) -> Cow<'a, StateRecord> {
-        if self.display_mode
-            || (record.modes.is_none() && record.reason != Some(StateReason::DisplayChanging))
-        {
+        let modes_kept = self.display_mode
+            || (record.modes.is_none() && record.reason != Some(StateReason::DisplayChanging));
+        let displays_kept = self.display_switch || record.displays.is_none();
+        if modes_kept && displays_kept {
             return Cow::Borrowed(record);
         }
         let mut record = record.clone();
-        record.modes = None;
-        if record.reason == Some(StateReason::DisplayChanging) {
-            record.reason = Some(StateReason::CaptureFailed);
+        if !modes_kept {
+            record.modes = None;
+            if record.reason == Some(StateReason::DisplayChanging) {
+                record.reason = Some(StateReason::CaptureFailed);
+            }
+        }
+        if !displays_kept {
+            record.displays = None;
         }
         Cow::Owned(record)
     }

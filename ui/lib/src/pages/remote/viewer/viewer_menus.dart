@@ -160,6 +160,7 @@ List<ViewerMenuEntry> displayMenu(AppLocalizations l10n, ViewerActions a) => [
   ViewerMenuSection(l10n.viewerQualityLabel),
   ..._qualityItems(l10n, a),
   ..._sessionChoices(l10n, a),
+  ..._remoteDisplay(l10n, a),
   ..._remoteResolution(l10n, a),
   const ViewerMenuDivider(),
   ..._figures(l10n, a, touch: false),
@@ -191,6 +192,44 @@ List<ViewerMenuEntry> _sharpening(AppLocalizations l10n, ViewerActions a) {
             label: label(level),
             checked: current == level,
             onSelected: () => a.prefs.setEnhance(level),
+          ),
+      ],
+    ),
+  ];
+}
+
+/// Another of the remote computer's displays, a Mac's external monitor for
+/// one: on every runner, while this viewer controls a host that lists one
+/// besides the display it shares (the ones left when that was unplugged,
+/// too), numbered as the host's own display picker numbers them. Live:
+/// never a reconnect, and every viewer of the computer switches with it.
+List<ViewerMenuEntry> _remoteDisplay(AppLocalizations l10n, ViewerActions a) {
+  final session = a.desktop.session.value;
+  final displays = session.displays;
+  final current = session.display?.id;
+  if (!session.controlling || !displays.any((d) => d.id != current)) {
+    return const [];
+  }
+  final shared = displays.indexWhere((d) => d.id == current);
+  String label(int index) => l10n.hostDisplayValue(
+    index + 1,
+    '${displays[index].width}',
+    '${displays[index].height}',
+  );
+  return [
+    ViewerMenuSubmenu(
+      key: const Key('display-remote-display'),
+      label: l10n.viewerRemoteDisplay,
+      // Its number alone: the row is as wide as the menu.
+      value: shared < 0 ? '—' : '${shared + 1}',
+      note: l10n.viewerRemoteDisplayNote,
+      entries: [
+        for (final (index, display) in displays.indexed)
+          ViewerMenuItem(
+            key: Key('remote-display-${display.id}'),
+            label: label(index),
+            checked: index == shared,
+            onSelected: () => a.desktop.selectDisplay(display.id),
           ),
       ],
     ),
@@ -628,6 +667,7 @@ List<ViewerMenuEntry> moreMenu(
     ViewerMenuSection(l10n.viewerQualityLabel),
     ..._qualityItems(l10n, a),
     ..._sessionChoices(l10n, a),
+    ..._remoteDisplay(l10n, a),
     const ViewerMenuDivider(),
     ..._figures(l10n, a, touch: true),
     const ViewerMenuDivider(),

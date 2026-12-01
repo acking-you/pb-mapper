@@ -156,6 +156,7 @@ fn slot_config(
         limits,
         cursor_shapes: session.cursor_shape,
         peer_cursors: session.peer_cursors,
+        display_switch: session.display_switch,
         succeeds,
     }
 }

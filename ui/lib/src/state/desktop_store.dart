@@ -1823,6 +1823,8 @@ class DesktopStore {
       notice: status?.notice,
       capabilities: status?.capabilities ?? const [],
       displayModes: status?.modes,
+      displays: status?.displays ?? const [],
+      display: status?.display,
     );
     final session = _session.value;
     if (session.inputLive != _wasLive) {
@@ -2743,6 +2745,21 @@ class DesktopStore {
       return _api.setDisplayMode(target);
     } on DesktopCallException {
       return null;
+    }
+  }
+
+  /// Shares another of the remote computer's displays, by its id in
+  /// [DesktopSessionView.displays], live: never a reconnect, never the
+  /// session's limits. The picture comes back from that display, for every
+  /// viewer of the computer; a host that refuses says so in a notice. False
+  /// when nothing was sent.
+  bool selectDisplay(int id) {
+    if (_disposed || !_sessionActive) return false;
+    try {
+      _api.selectDisplay(id);
+      return true;
+    } on DesktopCallException {
+      return false;
     }
   }
 
