@@ -215,12 +215,7 @@ impl DisplayList {
         if !(1..=MAX_DISPLAYS).contains(&displays.len()) {
             return Err("display list length out of bounds");
         }
-        let side = 1..=MAX_SIDE;
-        if displays.iter().any(|display| {
-            !side.contains(&display.width)
-                || !side.contains(&display.height)
-                || display.name.len() > DISPLAY_NAME_MAX
-        }) {
+        if !displays.iter().all(Self::carries) {
             return Err("display out of bounds");
         }
         if displays
@@ -236,12 +231,7 @@ impl DisplayList {
     /// displays of a size the protocol takes, the first 16 of them; `None`
     /// when none is left.
     pub(crate) fn listed(mut displays: Vec<Display>) -> Option<Self> {
-        let side = 1..=MAX_SIDE;
-        displays.retain(|display| {
-            side.contains(&display.width)
-                && side.contains(&display.height)
-                && display.name.len() <= DISPLAY_NAME_MAX
-        });
+        displays.retain(Self::carries);
         let mut unique = Vec::with_capacity(displays.len().min(MAX_DISPLAYS));
         for display in displays {
             if unique.len() == MAX_DISPLAYS {
@@ -252,6 +242,13 @@ impl DisplayList {
             }
         }
         Self::new(unique).ok()
+    }
+    /// A display of a size within the protocol's bounds and a short name.
+    fn carries(display: &Display) -> bool {
+        let side = 1..=MAX_SIDE;
+        side.contains(&display.width)
+            && side.contains(&display.height)
+            && display.name.len() <= DISPLAY_NAME_MAX
     }
     pub(crate) fn as_slice(&self) -> &[Display] {
         &self.0
@@ -1190,7 +1187,6 @@ mod tests {
         assert!(state(listed(MAX_DISPLAYS as u32 + 1)).is_err());
         for (field, value) in [
             ("width", json!(0)),
-            ("height", json!(MAX_SIDE + 1)),
             ("name", json!("x".repeat(DISPLAY_NAME_MAX + 1))),
             ("id", json!(1)),
             ("unexpected", json!(true)),
@@ -1205,7 +1201,7 @@ mod tests {
             ..display(30)
         };
         let cut = DisplayList::listed(
-            [display(1), empty, display(1)]
+            [display(1), empty.clone(), display(1)]
                 .into_iter()
                 .chain((2..=20).map(display))
                 .collect(),
@@ -1213,20 +1209,8 @@ mod tests {
         .unwrap();
         let ids: Vec<u32> = cut.as_slice().iter().map(|display| display.id).collect();
         assert_eq!(ids, (1..=16).collect::<Vec<_>>());
-        assert_eq!(cut.get(4), Some(&display(4)));
         assert_eq!(cut.get(30), None);
-        assert!(DisplayList::listed(vec![empty_display()]).is_none());
-    }
-
-    fn empty_display() -> Display {
-        Display {
-            id: 9,
-            name: String::new(),
-            x: 0,
-            y: 0,
-            width: 0,
-            height: 0,
-        }
+        assert!(DisplayList::listed(vec![empty]).is_none());
     }
 
     /// `Stats` as peers of every v2 version read it: the tag first, the

@@ -585,47 +585,40 @@ two screens) shares the one its card picked. While a viewer controls it, the
 viewer's Display menu, and the phone viewer's More menu, hold **Remote
 display** (远程显示器): the host's displays, numbered and sized as the host's
 own picker shows them. Choosing one shares it in place of the display shared
-now, live, without a reconnect.
+now, live, without a reconnect, for every viewer of the host.
 
 - A host offers it (the `display_switch` capability) where its backend can
   open another display within a session: the app's own host on macOS and on
   Windows. A Windows host shared through the helper, and the background host,
-  share the display they were started for alone and do not list it; nor does
-  a custom `Backend` unless its `BackendCaps::display_switch` says so. A
-  viewer that did not list the capability is never sent the displays, and its
+  keep to the display they were started for and do not list it. A viewer that
+  did not list the capability is never sent the displays, and its
   `select_display` is a protocol error.
 - The state record carries the displays (`displays`): 1 to 16, each with its
-  id, name (a macOS display's UUID, a Windows device name), origin and size in
-  physical pixels, no two with one id; a receiver refuses any other list. The
-  host reads them whenever the shared display's context changes, and every 2 s
-  while a viewer that reads them is connected, even while the shared display
-  cannot be read, so a display plugged in or woken meanwhile reaches the
-  menu; a session whose viewers read none never reads them again. The menu
-  appears only while this viewer holds control and the host lists a display
-  other than the one it shares. When the shared display is unplugged, the
-  viewer waits on it as before, and the menu offers the displays still
-  attached.
+  id, name, origin and size in physical pixels, no two with one id; a
+  receiver refuses any other list. The host reads them as the shared
+  display's context changes and every 2 s, also while the shared display
+  cannot be read, and only while a viewer that reads them is connected. The
+  menu appears while this viewer controls and the host lists a display
+  besides the one it shares, so a display unplugged while shared can be left
+  for one still attached.
 - `select_display {id}` travels in order with input. The host refuses it with
   a `display_switch_failed` notice, keeping the display shared now, when this
-  viewer does not control (or control is not allowed), the secure desktop
-  shows, the id is not listed, a changed display mode is still settling, or
-  the display is gone by the time the host opens it. The viewer asks for the
-  display shared now too, and the host, to a viewer in control, does nothing:
-  so the newest choice wins over a switch still queued or on its way.
-- The switch is the room's: every viewer of the host switches with it. A
-  resolution changed on the display shared now goes back first, as on revoke
-  ([Remote resolution](#remote-resolution)); on a display that was unplugged,
-  the change went with it, and the switch goes ahead, leaving its journal
-  entry to the replay, which drops it. The new display is a new
-  context: a new generation from a keyframe, held input released, the encoder
-  built at the new size, and the new display's modes listed.
+  viewer does not control, the secure desktop shows, the id is not listed, a
+  changed display mode is still settling, or the display is gone by the time
+  the host opens it. The viewer asks for the display shared now too, so the
+  newest choice wins over a switch still on its way: the host does nothing
+  while that display's picture comes through, and opens it again while it
+  does not (a display still waking), so a viewer can always go back.
+- A resolution changed on the display shared now goes back first, as on
+  revoke ([Remote resolution](#remote-resolution)); on a display unplugged
+  since, the change went with it, and its journal entry is left to the
+  replay, which drops it. The new display is a new context: a new generation
+  from a keyframe, held input released, the encoder built at its size, and
+  its modes listed. On macOS a display that sleeps is lit first, the host
+  waiting up to 2 s for it to draw.
 - A room that starts afresh (the next viewer after the last one left, or the
   host restarted) shares the display the host's card picked again. While
-  viewers are connected, the card shows the display they share
-  (`HostStatus::display`); picking one there restarts sharing on it, as
-  before.
-- On macOS, a display that sleeps is lit first, and the host waits up to 2 s
-  for it to draw, as at a session's start.
+  viewers are connected, the card shows the display they share.
 
 The SDK side is `Viewer::select_display(id)`, which queues the request or
 answers a `DisplaySwitchError` (`Closed`, `NotOffered`, `NotControlling`,
@@ -634,8 +627,7 @@ and for a backend `Backend::displays`, `Backend::select_display` and
 `BackendCaps::display_switch`. The app calls the viewer op
 `select_display {id}`, whose errors are `DISPLAY_SWITCH_NOT_OFFERED`,
 `NOT_CONTROLLING`, `DISPLAY_NOT_LISTED` and, once closed, `IO`. CI covers the
-switch end to end on the synthetic platform
-(`the_viewer_shares_another_display_live`); it has not run on a Mac with an
+switch end to end on the synthetic platform; it has not run on a Mac with an
 external display yet.
 
 ## Remembered computers

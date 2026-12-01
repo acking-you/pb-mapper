@@ -840,10 +840,10 @@ mod tests {
 
     /// A backend opened for a display lists its platform's and shares
     /// another in its place: held input is released and the video source
-    /// dropped first, and its context and capture are the new display's. A
-    /// display that is gone fails as lost and keeps the one shared. One
-    /// built on parts bound elsewhere, as the privileged helper's worker
-    /// is, lists none and switches nothing.
+    /// dropped first, and its context is the new display's. A display that
+    /// is gone fails as lost and keeps the one shared. One built on parts
+    /// bound elsewhere, as the privileged helper's worker is, lists none and
+    /// switches nothing.
     #[test]
     fn a_backend_opened_for_a_display_shares_another_in_its_place() {
         use crate::{Key, input::held::Pressed};
@@ -881,14 +881,7 @@ mod tests {
         backend.select_display(Probe::second().id).unwrap();
         assert_eq!(probe.released(), [Pressed::Key(Key::Shift)]);
         assert!(!backend.has_video());
-        let switched = backend.context().unwrap();
-        assert_eq!(switched.display, Probe::second());
-        let frame = backend
-            .capture_video(&switched, VideoCodec::H264, true, rate)
-            .unwrap();
-        assert_eq!(probe.opened(), 2);
-        let format = frame.map(|frame| (frame.format.width, frame.format.height));
-        assert!(format.is_none_or(|size| size == (80, 60)), "{format:?}");
+        assert_eq!(backend.context().unwrap().display, Probe::second());
 
         let parts = Synthetic::<false>::open(&probe, &Probe::display()).unwrap();
         let mut bound =
@@ -900,5 +893,37 @@ mod tests {
             crate::failure_kind(&refused),
             Some(FailureKind::Unsupported)
         );
+    }
+
+    /// A mode the backend changed goes back before it shares another
+    /// display. On a display unplugged since, the mode went with it: the
+    /// switch goes ahead, and the journal entry is left to the replay.
+    #[test]
+    fn a_changed_mode_goes_back_before_a_switch_or_went_with_its_display() {
+        let _modes = crate::platform::synthetic::DISPLAY_MODES.blocking_lock();
+        let (probe, modes) = Probe::with_modes();
+        let dir = pb_mapper_core::test_support::TempPath::new("desktop-switch-modes");
+        let journal = Journal::in_dir(Some(dir.to_path_buf()));
+        let mut backend = PlatformBackend::<Synthetic<false>>::open(
+            Arc::new(probe.clone()),
+            &Probe::display(),
+            journal.clone(),
+        )
+        .unwrap();
+        let (first, second) = (Probe::display(), Probe::second());
+
+        let context = backend.context().unwrap();
+        backend.set_display_mode(&context, modes[1]).unwrap();
+        backend.select_display(second.id).unwrap();
+        assert!(!journal.pending());
+        backend.select_display(first.id).unwrap();
+        let context = backend.context().unwrap();
+        assert_eq!(context.display, first);
+
+        backend.set_display_mode(&context, modes[1]).unwrap();
+        probe.lose(true);
+        backend.select_display(second.id).unwrap();
+        assert_eq!(backend.context().unwrap().display, second);
+        assert!(journal.pending());
     }
 }

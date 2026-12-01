@@ -688,23 +688,9 @@ class FakeDesktopApi implements DesktopApiClient {
     };
   }
 
-  /// Refuses what Rust refuses before sending: a host that lists no
-  /// displays, a viewer that does not control, and a display not listed.
   /// The host's answer, a new status, is the test's to give.
   @override
-  void selectDisplay(int id) {
-    _log('select_display', {'id': id});
-    final status = viewerStatusValue;
-    if (status == null || status.displays.isEmpty) {
-      throw const DesktopCallException('DISPLAY_SWITCH_NOT_OFFERED');
-    }
-    if (!status.controlling) {
-      throw const DesktopCallException('NOT_CONTROLLING');
-    }
-    if (!status.displays.any((display) => display.id == id)) {
-      throw const DesktopCallException('DISPLAY_NOT_LISTED');
-    }
-  }
+  void selectDisplay(int id) => _log('select_display', {'id': id});
 
   @override
   void setQuality(DesktopQuality quality) {

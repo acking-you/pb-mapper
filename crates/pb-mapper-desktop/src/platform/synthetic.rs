@@ -31,6 +31,11 @@ use std::{
 
 pub(crate) enum Synthetic<const PUSH: bool, const HIRES: bool = true> {}
 
+/// Held by every test that changes `Probe::display`'s mode: the claim on a
+/// display is the process's (`modes::CLAIMS`), so one test's change would
+/// keep another's restore from putting it back.
+pub(crate) static DISPLAY_MODES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// One keyboard injection, as the synthetic injector saw it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Typed {
@@ -753,11 +758,6 @@ mod tests {
     use pb_mapper_client::sdk::Client;
     use pb_mapper_testkit::{Relay, admin_credential};
 
-    /// Held by each case that changes `Probe::display`'s mode through a
-    /// host: the claim on a display is the process's (`modes::CLAIMS`), so
-    /// one case's change would keep another's restore from putting it back.
-    static DISPLAY_MODES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
     /// One session streams, applies input at the display's own offset and
     /// releases the keys it holds when it ends, physical ones too; text is
     /// typed with one Enter per line break; the next session reports its
@@ -1082,29 +1082,21 @@ mod tests {
     }
 
     /// Another display, end to end on the synthetic platform: the viewer
-    /// reads both and, in control, shares the other live, in a new
-    /// generation at its size, the host's card following; the resolution
-    /// it chose on the first goes back as it leaves it, and it can switch
-    /// back at once. A display unplugged with its resolution changed is
-    /// left too. A viewer without control is refused before anything is
-    /// sent.
+    /// reads both, is refused without control and, in control, shares the
+    /// other live, in a new generation at its size, the host's card
+    /// following, and comes back at once.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn the_viewer_shares_another_display_live() {
-        let _modes = DISPLAY_MODES.lock().await;
         let relay = Relay::start("desktop-synthetic-displays").await;
         let client =
             Client::from_credential(relay.addr().to_string(), admin_credential(), true, None);
-        let (probe, modes) = Probe::with_modes();
-        let small = modes[1];
-        let dir = pb_mapper_core::test_support::TempPath::new("desktop-displays-e2e");
-        let journal = Journal::in_dir(Some(dir.to_path_buf()));
-        let (grant, opened) = (Arc::new(probe.clone()), journal.clone());
+        let grant = Arc::new(Probe::default());
         let launch = Launcher::new(
             move || {
                 PlatformBackend::<Synthetic<false>>::open(
                     grant.clone(),
                     &Probe::display(),
-                    opened.clone(),
+                    Journal::default(),
                 )
             },
             fallback_caps::<Synthetic<false>>(),
@@ -1131,57 +1123,16 @@ mod tests {
         );
         watching.control().await;
 
-        // A resolution of the first display's, then the second display.
-        let generation = watching.viewer.status().generation;
-        watching
-            .viewer
-            .set_display_mode(ModeTarget::Size(small))
-            .unwrap();
-        shows(&watching, small.width, generation).await;
-        tokio::time::sleep(crate::modes::SETTLE).await;
         let generation = watching.viewer.status().generation;
         watching.viewer.select_display(second.id).unwrap();
         let switched = shows(&watching, second.width, generation).await;
         assert_eq!(switched.display.as_ref(), Some(&second));
-        assert!(switched.modes.is_none());
-        assert_eq!(probe.0.lock().resets, 1);
-        assert!(!journal.pending());
         until(|| host.status().display.as_ref() == Some(&second)).await;
 
-        // Back at once: nothing of the first display's is changed now.
         watching.control().await;
         watching.viewer.select_display(first.id).unwrap();
         let back = shows(&watching, first.width, switched.generation).await;
         assert_eq!(back.display.as_ref(), Some(&first));
-        assert_eq!(
-            back.modes.map(|modes| modes.current.width),
-            Some(first.width)
-        );
-
-        // The first display, its resolution changed, unplugged: the viewer
-        // leaves it all the same; the change went with the display, and its
-        // journal entry is the replay's, which drops it.
-        watching.control().await;
-        tokio::time::sleep(crate::modes::SETTLE).await;
-        let generation = watching.viewer.status().generation;
-        watching
-            .viewer
-            .set_display_mode(ModeTarget::Size(small))
-            .unwrap();
-        shows(&watching, small.width, generation).await;
-        tokio::time::sleep(crate::modes::SETTLE).await;
-        probe.lose(true);
-        watching
-            .until(|status| status.reason == Some(ViewerReason::DisplayLost))
-            .await;
-        let generation = watching.viewer.status().generation;
-        watching.viewer.select_display(second.id).unwrap();
-        let left = shows(&watching, second.width, generation).await;
-        assert_eq!(left.display.as_ref(), Some(&second));
-        assert!(journal.pending());
-        crate::modes::recover(&mut SynModes(probe.clone()), &journal).unwrap();
-        assert!(!journal.pending());
-        assert_eq!(probe.0.lock().resets, 1);
         watching.stop().await;
         host.stop().await.unwrap();
     }

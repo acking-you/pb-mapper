@@ -14,26 +14,27 @@ use std::time::{Duration, Instant};
 pub(super) const DISPLAYS_REFRESH: Duration = Duration::from_secs(2);
 
 impl<B: Backend, K: Clock> Engine<B, K> {
-    /// A viewer's switch to the host display `id`, refused with a notice
-    /// unless it controls, the secure desktop does not show, `id` is a
-    /// display the host listed, and the display shared now has no changed
-    /// mode still settling, which the switch would change again. The
-    /// display shared now needs nothing, and is never refused to a viewer
-    /// in control. A display shared now that is gone is no obstacle: the
-    /// switch is how a viewer leaves it. The switch is the room's: a mode
-    /// changed on the display shared now goes back first, and the new
-    /// display is a new context, checked at once: a new generation, an IDR,
-    /// held input released, the encoder built at the new size and its modes
-    /// read, for every viewer.
+    /// A viewer's switch to the host display `id`. The display shared now
+    /// needs nothing while its picture comes through; while it does not (a
+    /// display still waking, or unplugged) it is opened again, so a viewer
+    /// can always go back. Refused with a notice unless the viewer
+    /// controls, the secure desktop does not show, `id` is listed, and no
+    /// changed mode is still settling, which the switch would change again.
+    /// The switch is the room's: a mode changed on the display shared now
+    /// goes back first (on a display that is gone, the change went with
+    /// it), and the new display is a new context, checked at once: a new
+    /// generation, an IDR, held input released, the encoder built at the
+    /// new size and its modes read, for every viewer.
     pub(super) fn select_display(&mut self, idx: usize, id: u32, now: Instant) {
         let controls = self.slots[idx]
             .as_ref()
             .is_some_and(|slot| slot.state.record.controlling)
             && self.allowed();
-        let shared = self
-            .context
-            .as_ref()
-            .is_some_and(|context| context.display.id == id);
+        let shared = self.unavailable.is_none()
+            && self
+                .context
+                .as_ref()
+                .is_some_and(|context| context.display.id == id);
         if controls && shared {
             return;
         }
@@ -70,8 +71,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                 self.fatal = Some(failure);
                 return;
             }
-            // The display shared now is gone, and its mode with it: the
-            // backend lets go of the change as it switches.
+            // Gone, and its mode with it: the backend lets go of the change.
             Err(failure) if failure_kind(&failure) == Some(FailureKind::DisplayLost) => {}
             Err(failure) => {
                 self.notice_slot(
@@ -103,10 +103,15 @@ impl<B: Backend, K: Clock> Engine<B, K> {
         }
     }
 
-    /// The host's displays as the backend lists them now, for every viewer;
-    /// a failure keeps the last list. Read again `DISPLAYS_REFRESH` later.
+    /// The host's displays as the backend lists them now, for every viewer,
+    /// while one reads them (`display_switch`): a session whose viewers
+    /// read none asks the backend nothing. A failure keeps the last list.
+    /// Read again `DISPLAYS_REFRESH` later.
     pub(super) fn read_displays(&mut self, now: Instant) {
         self.displays_due = now + DISPLAYS_REFRESH;
+        if !self.slots.iter().flatten().any(|slot| slot.display_switch) {
+            return;
+        }
         let displays = match self.backend.displays() {
             Ok(displays) => displays.and_then(DisplayList::listed),
             Err(failure) => {
@@ -127,16 +132,11 @@ impl<B: Backend, K: Clock> Engine<B, K> {
         }
     }
 
-    /// At a context check that found nothing changed: the displays again
-    /// once `DISPLAYS_REFRESH` has passed, and only while a viewer reads
-    /// them, so that a display plugged in or out meanwhile reaches its menu
-    /// and a session whose viewers read none costs nothing.
+    /// At a context check that found nothing changed, or could not read the
+    /// display: the displays again once `DISPLAYS_REFRESH` has passed, so
+    /// that a display plugged in or out meanwhile reaches the menu.
     pub(super) fn refresh_displays(&mut self, now: Instant) {
-        if now < self.displays_due {
-            return;
-        }
-        self.displays_due = now + DISPLAYS_REFRESH;
-        if self.slots.iter().flatten().any(|slot| slot.display_switch) {
+        if now >= self.displays_due {
             self.read_displays(now);
         }
     }

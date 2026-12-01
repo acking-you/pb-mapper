@@ -587,7 +587,7 @@ Nothing in the SDK crates knows it exists.
     `open` lists it (the app's own host on macOS and Windows); the helper's
     worker, `RemoteBackend` and the fallback caps do not.
     `worker/displays.rs` keeps the room's `DisplayList` (16 at most), read
-    on every context change and every 2 s while a viewer reads it, and runs
+    on context changes and every 2 s, only while a viewer reads it, and runs
     `select_display`: a changed mode goes back, `Backend::select_display`
     opens the platform's parts again for the new display, and the context
     check that follows gives every viewer a new generation from an IDR. A
