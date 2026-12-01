@@ -614,7 +614,9 @@ now, live, without a reconnect.
   so the newest choice wins over a switch still queued or on its way.
 - The switch is the room's: every viewer of the host switches with it. A
   resolution changed on the display shared now goes back first, as on revoke
-  ([Remote resolution](#remote-resolution)). The new display is a new
+  ([Remote resolution](#remote-resolution)); on a display that was unplugged,
+  the change went with it, and the switch goes ahead, leaving its journal
+  entry to the replay, which drops it. The new display is a new
   context: a new generation from a keyframe, held input released, the encoder
   built at the new size, and the new display's modes listed.
 - A room that starts afresh (the next viewer after the last one left, or the

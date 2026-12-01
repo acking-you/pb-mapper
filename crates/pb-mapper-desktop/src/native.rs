@@ -511,10 +511,12 @@ impl<P: Platform> Backend for PlatformBackend<P> {
     }
     /// The parts are opened again for the display `id`, as a session's are
     /// for its own: the injector and the pointer convert with the desktop's
-    /// geometry. A display mode this backend changed goes back first, and
-    /// held input is released and the video source dropped before the parts
-    /// it was built on. Parts that fail to open leave the old ones, whose
-    /// next capture builds a new source.
+    /// geometry. A display mode this backend changed goes back first; on a
+    /// display that is gone, which took the mode with it, the change is let
+    /// go of and its journal entry left to the replay, which drops it. Held
+    /// input is released and the video source dropped before the parts it
+    /// was built on. Parts that fail to open leave the old ones, whose next
+    /// capture builds a new source.
     fn select_display(&mut self, id: u32) -> Result<()> {
         if !self.switchable {
             return Err(BackendError::new(FailureKind::Unsupported, "display switching").into());
@@ -531,7 +533,13 @@ impl<P: Platform> Backend for PlatformBackend<P> {
                     )
                 })?
         };
-        self.restore_display_mode()?;
+        match self.restore_display_mode() {
+            Ok(_) => {}
+            Err(failure) if crate::failure_kind(&failure) == Some(FailureKind::DisplayLost) => {
+                self.modes.release();
+            }
+            Err(failure) => return Err(failure),
+        }
         {
             let _scope = self.parts.desktop.scope();
             self.release();

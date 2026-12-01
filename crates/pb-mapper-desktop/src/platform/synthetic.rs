@@ -361,7 +361,12 @@ impl Desktop for SynDesktop {
         Ok(())
     }
     fn display(&mut self) -> Result<Display> {
-        if self.0.0.lock().lost {
+        // Only `Probe::display` is ever unplugged.
+        let lost = {
+            let state = self.0.0.lock();
+            state.lost && state.shown != Probe::second().id
+        };
+        if lost {
             return Err(BackendError::new(FailureKind::DisplayLost, "display unplugged").into());
         }
         Ok(self.0.current())
@@ -390,7 +395,11 @@ impl DisplayModes for SynModes {
     fn list(&mut self, _: &str) -> Result<Vec<Mode>> {
         Ok(self.0.0.lock().modes.clone())
     }
-    fn current(&mut self, _: &str) -> Result<Setting> {
+    /// As a real platform's: an unplugged display's mode cannot be read.
+    fn current(&mut self, device: &str) -> Result<Setting> {
+        if device == Probe::display().name && self.0.0.lock().lost {
+            return Err(BackendError::new(FailureKind::DisplayLost, "display unplugged").into());
+        }
         let display = self.0.current();
         Ok(setting(Mode {
             width: display.width,
@@ -1076,8 +1085,9 @@ mod tests {
     /// reads both and, in control, shares the other live, in a new
     /// generation at its size, the host's card following; the resolution
     /// it chose on the first goes back as it leaves it, and it can switch
-    /// back at once. A viewer without control is refused before anything
-    /// is sent.
+    /// back at once. A display unplugged with its resolution changed is
+    /// left too. A viewer without control is refused before anything is
+    /// sent.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn the_viewer_shares_another_display_live() {
         let _modes = DISPLAY_MODES.lock().await;
@@ -1147,6 +1157,31 @@ mod tests {
             back.modes.map(|modes| modes.current.width),
             Some(first.width)
         );
+
+        // The first display, its resolution changed, unplugged: the viewer
+        // leaves it all the same; the change went with the display, and its
+        // journal entry is the replay's, which drops it.
+        watching.control().await;
+        tokio::time::sleep(crate::modes::SETTLE).await;
+        let generation = watching.viewer.status().generation;
+        watching
+            .viewer
+            .set_display_mode(ModeTarget::Size(small))
+            .unwrap();
+        shows(&watching, small.width, generation).await;
+        tokio::time::sleep(crate::modes::SETTLE).await;
+        probe.lose(true);
+        watching
+            .until(|status| status.reason == Some(ViewerReason::DisplayLost))
+            .await;
+        let generation = watching.viewer.status().generation;
+        watching.viewer.select_display(second.id).unwrap();
+        let left = shows(&watching, second.width, generation).await;
+        assert_eq!(left.display.as_ref(), Some(&second));
+        assert!(journal.pending());
+        crate::modes::recover(&mut SynModes(probe.clone()), &journal).unwrap();
+        assert!(!journal.pending());
+        assert_eq!(probe.0.lock().resets, 1);
         watching.stop().await;
         host.stop().await.unwrap();
     }

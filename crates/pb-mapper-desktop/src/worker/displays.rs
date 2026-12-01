@@ -3,7 +3,7 @@
 
 use super::{Clock, Engine, link_lost};
 use crate::{
-    Backend, DesktopKind, ModeList,
+    Backend, DesktopKind, FailureKind, ModeList, failure_kind,
     protocol::{DisplayList, NoticeCode, StateReason},
 };
 use std::time::{Duration, Instant};
@@ -70,6 +70,9 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                 self.fatal = Some(failure);
                 return;
             }
+            // The display shared now is gone, and its mode with it: the
+            // backend lets go of the change as it switches.
+            Err(failure) if failure_kind(&failure) == Some(FailureKind::DisplayLost) => {}
             Err(failure) => {
                 self.notice_slot(
                     idx,

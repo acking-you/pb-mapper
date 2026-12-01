@@ -273,7 +273,9 @@ pub trait Backend: 'static {
     /// Share the display `id`, one `displays` listed, from the next call on:
     /// `display`, `context` and capture answer for it, and held input is
     /// released first. Thread C puts back any display mode it changed
-    /// before it asks. A display that is gone fails with
+    /// before it asks, unless the display shared now is gone (that restore
+    /// failed as `FailureKind::DisplayLost`): the backend then lets go of
+    /// that change itself. A display `id` that is gone fails with
     /// `FailureKind::DisplayLost` and keeps the one shared now.
     fn select_display(&mut self, id: u32) -> Result<()> {
         let _ = id;
