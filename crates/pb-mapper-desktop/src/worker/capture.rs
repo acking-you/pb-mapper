@@ -35,6 +35,11 @@ impl<B: Backend, K: Clock> Engine<B, K> {
             Ok(context) => context,
             Err(failure) => {
                 self.fail(failure, now);
+                // The display shared may be gone: the ones still attached
+                // are where a viewer can switch to.
+                if self.fatal.is_none() {
+                    self.refresh_displays(now);
+                }
                 return false;
             }
         };

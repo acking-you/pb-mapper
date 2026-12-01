@@ -598,16 +598,20 @@ now, live, without a reconnect.
   id, name (a macOS display's UUID, a Windows device name), origin and size in
   physical pixels, no two with one id; a receiver refuses any other list. The
   host reads them whenever the shared display's context changes, and every 2 s
-  while a viewer that reads them is connected, so a display plugged in or
-  woken meanwhile reaches the menu; a session whose viewers read none never
-  reads them again. The menu appears only while this viewer holds control and
-  the host lists two displays or more.
+  while a viewer that reads them is connected, even while the shared display
+  cannot be read, so a display plugged in or woken meanwhile reaches the
+  menu; a session whose viewers read none never reads them again. The menu
+  appears only while this viewer holds control and the host lists a display
+  other than the one it shares. When the shared display is unplugged, the
+  viewer waits on it as before, and the menu offers the displays still
+  attached.
 - `select_display {id}` travels in order with input. The host refuses it with
   a `display_switch_failed` notice, keeping the display shared now, when this
   viewer does not control (or control is not allowed), the secure desktop
   shows, the id is not listed, a changed display mode is still settling, or
-  the display is gone by the time the host opens it. Asking for the display
-  shared now does nothing.
+  the display is gone by the time the host opens it. The viewer asks for the
+  display shared now too, and the host, to a viewer in control, does nothing:
+  so the newest choice wins over a switch still queued or on its way.
 - The switch is the room's: every viewer of the host switches with it. A
   resolution changed on the display shared now goes back first, as on revoke
   ([Remote resolution](#remote-resolution)). The new display is a new

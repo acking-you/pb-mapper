@@ -1166,9 +1166,9 @@ the reasoning):
   Original, or one of its modes; the host puts it back at the session's
   end, on revoke, or from Restore on its card. The remote cursor
   is the viewer's own (`DesktopCursor`, kept by the store for the session).
-  On any runner, while controlling a host that lists two displays or more,
-  **Remote display** (远程显示器) shares another of them live, for every
-  viewer of that host.
+  On any runner, while controlling a host that lists a display besides the
+  one it shares, **Remote display** (远程显示器) shares another of them
+  live, for every viewer of that host.
   Back keeps the session paused for up to ten minutes
 - **Relay**: whether the relay answers and how fast, and who this computer is
   to it (administrator, temporary credential #n, or neither). Services, with

@@ -106,6 +106,8 @@ struct Fake {
     /// The id of the display it shares: 1, the fake's own, or one of
     /// `displays`.
     shown: Arc<AtomicU32>,
+    /// Its own display is unplugged: reading it fails as lost.
+    lost: Arc<AtomicBool>,
     /// A shape the pointer took under a new handle, until the next read.
     shape: Arc<Mutex<Option<crate::CursorShape>>>,
     /// How often thread C asked for the shape.
@@ -176,6 +178,7 @@ impl Fake {
             modes: Arc::default(),
             displays: Arc::default(),
             shown: Arc::new(AtomicU32::new(1)),
+            lost: Arc::default(),
             shape: Arc::default(),
             shape_reads: Arc::default(),
             cursor_reads: Arc::default(),
@@ -226,6 +229,11 @@ impl Backend for Fake {
                 .find(|display| display.id == shown)
         {
             return Ok(display.clone());
+        }
+        if self.lost.load(Ordering::SeqCst) {
+            return Err(
+                crate::BackendError::new(crate::FailureKind::DisplayLost, "unplugged").into(),
+            );
         }
         Ok(Display {
             id: 1,
@@ -2488,7 +2496,7 @@ fn a_failed_display_switch_keeps_the_display_and_lists_again() {
     // change settles, refused before the backend is asked.
     *h.fake.displays.lock() = Some(vec![own.clone(), other.clone()]);
     h.run(DISPLAYS_REFRESH + Duration::from_millis(200), true);
-    assert_eq!(listed(&h.state()), Some(vec![own, other.clone()]));
+    assert_eq!(listed(&h.state()), Some(vec![own.clone(), other.clone()]));
     h.send(LaneCommand::DisplayMode(ModeCommand::Set(asked)));
     h.step();
     assert_eq!(h.fake.log.lock().modes_set, [asked]);
@@ -2499,6 +2507,48 @@ fn a_failed_display_switch_keeps_the_display_and_lists_again() {
     assert_eq!(code, NoticeCode::DisplaySwitchFailed);
     assert_ne!(Some(refused), serial);
     assert_eq!(h.fake.log.lock().selected, [other.id]);
+    // The display shared now, asked for meanwhile: nothing to do, and
+    // nothing refused.
+    h.send(LaneCommand::SelectDisplay(own.id));
+    h.step();
+    assert_eq!(h.state().notice.map(|notice| notice.2), Some(refused));
+    assert_eq!(h.fake.log.lock().selected, [other.id]);
+}
+
+/// The display shared now unplugged: capture is unavailable, the displays
+/// are still read on their timer, so the one left reaches the record, and
+/// a viewer in control switches to it, which brings the picture back.
+#[test]
+fn a_viewer_leaves_an_unplugged_display_for_one_still_attached() {
+    let mut h = Harness::with(
+        true,
+        WorkerConfig {
+            display_switch: true,
+            ..config(None)
+        },
+    );
+    let (own, other) = own_and_other(&h);
+    *h.fake.displays.lock() = Some(vec![own.clone(), other.clone()]);
+    h.send(LaneCommand::Control { enabled: true });
+    h.step();
+    h.present();
+    let generation = h.state().record.generation;
+
+    h.fake.lost.store(true, Ordering::SeqCst);
+    *h.fake.displays.lock() = Some(vec![other.clone()]);
+    h.run(DISPLAYS_REFRESH + Duration::from_millis(200), true);
+    let state = h.state();
+    assert_eq!(state.record.reason, Some(StateReason::DisplayLost));
+    assert_eq!(listed(&state), Some(vec![other.clone()]));
+    assert!(state.record.controlling);
+
+    h.send(LaneCommand::SelectDisplay(other.id));
+    h.step();
+    let state = h.state();
+    assert_eq!(h.fake.log.lock().selected, [other.id]);
+    assert_eq!(state.record.display.as_ref(), Some(&other));
+    assert_eq!(state.record.reason, None);
+    assert!(state.record.generation > generation);
 }
 
 /// The displays are read as the context changes, and again every

@@ -4,7 +4,7 @@
 use super::{Clock, Engine, link_lost};
 use crate::{
     Backend, DesktopKind, ModeList,
-    protocol::{DisplayList, NoticeCode},
+    protocol::{DisplayList, NoticeCode, StateReason},
 };
 use std::time::{Duration, Instant};
 
@@ -15,10 +15,12 @@ pub(super) const DISPLAYS_REFRESH: Duration = Duration::from_secs(2);
 
 impl<B: Backend, K: Clock> Engine<B, K> {
     /// A viewer's switch to the host display `id`, refused with a notice
-    /// unless it controls, the desktop is the ordinary one, `id` is a
+    /// unless it controls, the secure desktop does not show, `id` is a
     /// display the host listed, and the display shared now has no changed
     /// mode still settling, which the switch would change again. The
-    /// display shared now needs nothing. The switch is the room's: a mode
+    /// display shared now needs nothing, and is never refused to a viewer
+    /// in control. A display shared now that is gone is no obstacle: the
+    /// switch is how a viewer leaves it. The switch is the room's: a mode
     /// changed on the display shared now goes back first, and the new
     /// display is a new context, checked at once: a new generation, an IDR,
     /// held input released, the encoder built at the new size and its modes
@@ -28,13 +30,21 @@ impl<B: Backend, K: Clock> Engine<B, K> {
             .as_ref()
             .is_some_and(|slot| slot.state.record.controlling)
             && self.allowed();
-        let refused = if !controls {
-            Some("control of the remote computer is needed to switch its display")
-        } else if self
+        let shared = self
             .context
             .as_ref()
-            .is_none_or(|context| context.desktop != DesktopKind::Ordinary)
-        {
+            .is_some_and(|context| context.display.id == id);
+        if controls && shared {
+            return;
+        }
+        let secure = self
+            .context
+            .as_ref()
+            .is_some_and(|context| context.desktop != DesktopKind::Ordinary)
+            || matches!(self.unavailable, Some((StateReason::SecureDesktop, _)));
+        let refused = if !controls {
+            Some("control of the remote computer is needed to switch its display")
+        } else if secure {
             Some("the remote display cannot change while the secure desktop shows")
         } else if self
             .displays
@@ -51,13 +61,6 @@ impl<B: Backend, K: Clock> Engine<B, K> {
         };
         if let Some(refused) = refused {
             self.notice_slot(idx, NoticeCode::DisplaySwitchFailed, refused.into(), now);
-            return;
-        }
-        if self
-            .context
-            .as_ref()
-            .is_some_and(|context| context.display.id == id)
-        {
             return;
         }
         // A resolution a viewer chose belongs to the display it chose it on.

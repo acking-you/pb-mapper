@@ -970,8 +970,9 @@ impl Viewer {
     /// Needs a host that lists its displays, and control of it. The request
     /// is queued like `set_display_mode`, the newest replacing one not yet
     /// sent, and never awaits: the host answers with the new `State`, or a
-    /// `DisplaySwitchFailed` notice when it refuses. Nothing is sent for
-    /// the display shared now.
+    /// `DisplaySwitchFailed` notice when it refuses. The display shared now
+    /// is asked for too, which the host takes as nothing to do: so the
+    /// newest choice wins over a switch still queued or already on its way.
     pub fn select_display(&self, id: u32) -> std::result::Result<(), DisplaySwitchError> {
         {
             let state = self.shared.state.lock();
@@ -984,10 +985,6 @@ impl Viewer {
             }
             if displays.get(id).is_none() {
                 return Err(DisplaySwitchError::NotListed);
-            }
-            let shared = state.host.as_ref().and_then(|host| host.display.as_ref());
-            if shared.is_some_and(|display| display.id == id) {
-                return Ok(());
             }
         }
         self.shared.outbound.select_display(id);

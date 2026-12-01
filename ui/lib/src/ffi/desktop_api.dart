@@ -667,8 +667,9 @@ abstract interface class DesktopApiClient {
   DisplayMode setDisplayMode(DisplayModeTarget target);
 
   /// Shares another of the host's displays, by its id in
-  /// [DesktopViewerStatus.displays], live, never a reconnect; nothing is
-  /// sent for the display shared now. Throws [DesktopCallException]
+  /// [DesktopViewerStatus.displays], live, never a reconnect; the display
+  /// shared now may be asked for too, which the host takes as nothing to
+  /// do, so the newest choice wins. Throws [DesktopCallException]
   /// `DISPLAY_SWITCH_NOT_OFFERED`, `NOT_CONTROLLING`, `DISPLAY_NOT_LISTED`
   /// or, once closed, `IO`. The host refuses with a `displaySwitchFailed`
   /// notice.

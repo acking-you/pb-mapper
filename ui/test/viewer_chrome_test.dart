@@ -1327,7 +1327,8 @@ void main() {
 
   testWidgets(
     'another remote display is offered on every runner while this viewer '
-    'controls a host listing more than one, and switches it live',
+    'controls a host listing one besides the shared display, and switches '
+    'it live',
     (tester) async {
       _size(tester, const Size(1280, 800));
       final api = FakeDesktopApi();
@@ -1362,10 +1363,8 @@ void main() {
         await tester.tap(find.byKey(const Key('viewer-display')));
         await tester.pump(const Duration(milliseconds: 300));
         final shown = submenu.evaluate().isNotEmpty;
-        if (!shown) {
-          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-          await tester.pump(const Duration(milliseconds: 300));
-        }
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pump(const Duration(milliseconds: 300));
         return shown;
       }
 
@@ -1374,7 +1373,14 @@ void main() {
         await offered(controlling: true, displays: two.sublist(0, 1)),
         isFalse,
       );
+      // The shared display unplugged: the one left is offered.
+      expect(
+        await offered(controlling: true, displays: two.sublist(1)),
+        isTrue,
+      );
       expect(await offered(controlling: true), isTrue);
+      await tester.tap(find.byKey(const Key('viewer-display')));
+      await tester.pump(const Duration(milliseconds: 300));
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
       await mouse.addPointer(location: tester.getCenter(submenu));
       await mouse.moveBy(const Offset(4, 0));

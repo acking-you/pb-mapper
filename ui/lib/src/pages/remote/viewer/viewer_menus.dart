@@ -199,15 +199,17 @@ List<ViewerMenuEntry> _sharpening(AppLocalizations l10n, ViewerActions a) {
 }
 
 /// Another of the remote computer's displays, a Mac's external monitor for
-/// one: on every runner, while this viewer controls a host that lists more
-/// than one, numbered as the host's own display picker numbers them. Live:
-/// never a reconnect, and every viewer of the computer switches with it; a
-/// resolution changed on the display shared now goes back first.
+/// one: on every runner, while this viewer controls a host that lists a
+/// display other than the one it shares (the one left when the shared one
+/// was unplugged, too), numbered as the host's own display picker numbers
+/// them. Live: never a reconnect, and every viewer of the computer switches
+/// with it; a resolution changed on the display shared now goes back first.
 List<ViewerMenuEntry> _remoteDisplay(AppLocalizations l10n, ViewerActions a) {
   final session = a.desktop.session.value;
   final displays = session.displays;
-  if (!session.controlling || displays.length < 2) return const [];
   final shared = displays.indexWhere((d) => d.id == session.display?.id);
+  final another = displays.length > (shared < 0 ? 0 : 1);
+  if (!session.controlling || !another) return const [];
   String label(int index) => l10n.hostDisplayValue(
     index + 1,
     '${displays[index].width}',

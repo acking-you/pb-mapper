@@ -479,8 +479,9 @@ async fn display_modes_are_asked_only_of_a_host_that_offers_them() {
 
 /// A host that did not list `display_switch` is never asked to switch,
 /// even one whose state lists displays; one that did is asked, live, only
-/// while this viewer controls it, for a display it listed, and never for
-/// the display it shares.
+/// while this viewer controls it, for a display it listed. The display it
+/// shares is asked for too, so that a choice back to it wins over a switch
+/// already sent.
 #[tokio::test]
 async fn a_display_switch_is_asked_only_of_a_host_that_offers_it() {
     let display = |id: u32, x: i32| Display {
@@ -527,13 +528,19 @@ async fn a_display_switch_is_asked_only_of_a_host_that_offers_it() {
         send(&mut host, with_displays(true), None).await;
         eventually(|| viewer.status().controlling).await;
         assert_eq!(viewer.select_display(3), Err(DisplaySwitchError::NotListed));
-        assert_eq!(viewer.select_display(1), Ok(()));
         assert_eq!(viewer.select_display(2), Ok(()));
         let asked = until(&mut host, |message| {
             matches!(message, ViewerMessage::SelectDisplay { .. })
         })
         .await;
         assert!(matches!(asked, ViewerMessage::SelectDisplay { id: 2 }));
+        // Back to the display shared now, before the host answered.
+        assert_eq!(viewer.select_display(1), Ok(()));
+        let asked = until(&mut host, |message| {
+            matches!(message, ViewerMessage::SelectDisplay { .. })
+        })
+        .await;
+        assert!(matches!(asked, ViewerMessage::SelectDisplay { id: 1 }));
         viewer.stop().await.unwrap();
     }
 }
