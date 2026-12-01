@@ -256,6 +256,7 @@ impl<'a, W: AsyncWrite + Unpin> Sender<'a, W> {
                 // Capability-gated notices go only to viewers that listed them.
                 let send_notice = match *code {
                     NoticeCode::DisplayModeFailed => self.session.display_mode,
+                    NoticeCode::DisplaySwitchFailed => self.session.display_switch,
                     NoticeCode::UnlockFailed => self.session.unlock,
                     NoticeCode::Locked | NoticeCode::LockFailed => true,
                 };

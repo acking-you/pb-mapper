@@ -207,6 +207,12 @@ fn hot_ops_never_wait_for_a_slow_disconnect() {
     let fit =
         json!({"op": "display_mode", "target": {"fit_local": {"width": 1280, "height": 720}}});
     assert_eq!(hot(handle, fit.clone())["code"], "DISPLAY_MODE_NOT_OFFERED");
+    // Nor another display to share.
+    let switch = json!({"op": "select_display", "id": 2});
+    assert_eq!(
+        hot(handle, switch.clone())["code"],
+        "DISPLAY_SWITCH_NOT_OFFERED"
+    );
     // Nor physical keys: a batch holding one is refused before it waits for
     // a picture.
     let physical = json!({"op": "input", "generation": 1,
@@ -215,6 +221,7 @@ fn hot_ops_never_wait_for_a_slow_disconnect() {
     let local = json!({"op": "viewer_status", "local": {"width": 1280, "height": 720}});
     let status = &hot(handle, local)["data"];
     assert!(status.get("modes").is_none() && status["host_os"].is_null());
+    assert!(status.get("displays").is_none());
     for request in [
         json!({"op": "control", "enabled": true}),
         json!({"op": "keyframe"}),
@@ -308,7 +315,12 @@ fn hot_ops_never_wait_for_a_slow_disconnect() {
                 assert_eq!(hot(handle, request.clone()), expected, "{request}");
                 assert!(started.elapsed() < PROMPT, "{request}");
             }
-            for request in [json!({"op": "control", "enabled": true}), input, fit] {
+            for request in [
+                json!({"op": "control", "enabled": true}),
+                input,
+                fit,
+                switch,
+            ] {
                 let started = Instant::now();
                 assert_eq!(hot(handle, request.clone())["code"], "IO", "{request}");
                 assert!(started.elapsed() < PROMPT, "{request}");

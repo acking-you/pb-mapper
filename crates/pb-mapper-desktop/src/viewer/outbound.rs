@@ -10,7 +10,8 @@
 //! 4. input, in order, preceded by the presentation it references;
 //! 5. pause or resume;
 //! 6. the latest presentation, at most every `PRESENTED_SEND_MIN_INTERVAL`;
-//! 7. the latest keyframe request, fps cap, quality, path and display mode;
+//! 7. the latest keyframe request, fps cap, quality, path, display mode and
+//!    display switch;
 //! 8. a ping after `PING_IDLE` without any other message.
 //!
 //! For a host that listed `arrival_time`, a probe echo carries when the
@@ -142,6 +143,8 @@ struct Slots {
     quality: Option<QualityPreset>,
     route: Option<Route>,
     display_mode: Option<ModeRequest>,
+    /// The host display to share, by its id.
+    display: Option<u32>,
     unlock: Option<UnlockSecret>,
 }
 impl Slots {
@@ -317,6 +320,9 @@ impl Outbound {
     }
     pub fn display_mode(&self, request: ModeRequest) {
         self.update(|slots| slots.display_mode = Some(request));
+    }
+    pub fn select_display(&self, id: u32) {
+        self.update(|slots| slots.display = Some(id));
     }
     pub fn unlock(&self, password: UnlockSecret) {
         self.update(|slots| slots.unlock = Some(password));
@@ -526,6 +532,9 @@ impl Outbound {
                 },
                 ModeRequest::Restore => ViewerMessage::RestoreDisplayMode {},
             });
+        }
+        if let Some(id) = slots.display.take() {
+            return Next::Send(ViewerMessage::SelectDisplay { id });
         }
         if now >= ping {
             return Next::Send(ViewerMessage::Ping {});

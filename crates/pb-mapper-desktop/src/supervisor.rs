@@ -434,6 +434,7 @@ mod tests {
             quality: QualityPreset::Balanced,
             capabilities: Vec::new(),
             modes: None,
+            displays: None,
             host_os: None,
             notice: None,
             decoder: DecoderInfo::default(),

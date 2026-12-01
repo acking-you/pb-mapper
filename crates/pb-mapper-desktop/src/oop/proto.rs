@@ -429,6 +429,7 @@ impl From<&BackendCaps> for StartCaps {
             cursor_shapes,
             rate_model: _,
             hires_wheel,
+            display_switch: _,
         } = *caps;
         Self {
             lock,
@@ -466,6 +467,8 @@ impl From<StartCaps> for BackendCaps {
             // corrects it and nothing corrects `Timestamp`.
             rate_model: RateModel::Nominal,
             hires_wheel,
+            // The worker shares the display it was started for alone.
+            display_switch: false,
         }
     }
 }

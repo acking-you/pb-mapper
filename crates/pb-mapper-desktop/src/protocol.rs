@@ -8,7 +8,8 @@
 //! capability.
 use crate::{
     CursorKind, CursorShape, Display, InputEvent, KeyframeReason, QualityPreset, VideoCodec,
-    VideoLimits, modes::ModeList,
+    VideoLimits,
+    modes::{MAX_SIDE, ModeList},
 };
 use serde::{Deserialize, Serialize};
 
@@ -60,8 +61,19 @@ pub(crate) const CAPABILITY_STANDBY: &str = "standby";
 /// Only when both listed it may the viewer write `ViewerMessage::Unlock`, and
 /// only then does the host write `NoticeCode::UnlockFailed`.
 pub(crate) const CAPABILITY_UNLOCK: &str = "unlock";
+/// Both ways: this end speaks display switching. A host lists it when its
+/// backend can share another of its displays within the session; only when
+/// both listed it does the host write `StateRecord::displays` and
+/// `NoticeCode::DisplaySwitchFailed`, and may the viewer write
+/// `ViewerMessage::SelectDisplay`.
+pub(crate) const CAPABILITY_DISPLAY_SWITCH: &str = "display_switch";
 pub(crate) const MAX_CAPABILITIES: usize = 16;
 pub(crate) const UNLOCK_PASSWORD_MAX: usize = 256;
+/// Displays a `StateRecord::displays` lists at most.
+pub(crate) const MAX_DISPLAYS: usize = 16;
+/// The longest `Display::name` a display list carries, in bytes: a macOS
+/// display's UUID and a Windows device name are far shorter.
+pub(crate) const DISPLAY_NAME_MAX: usize = 256;
 
 /// Viewers a host serves at once.
 pub(crate) const MAX_VIEWERS: usize = 4;
@@ -192,6 +204,74 @@ impl From<UnlockSecret> for String {
     }
 }
 
+/// The host's displays, as `StateRecord::displays` carries them: 1..=16, each
+/// of a size within the protocol's bounds and a name of at most 256 bytes, no
+/// two with one id. Decoding refuses any other list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "Vec<Display>", into = "Vec<Display>")]
+pub(crate) struct DisplayList(Vec<Display>);
+impl DisplayList {
+    pub(crate) fn new(displays: Vec<Display>) -> Result<Self, &'static str> {
+        if !(1..=MAX_DISPLAYS).contains(&displays.len()) {
+            return Err("display list length out of bounds");
+        }
+        let side = 1..=MAX_SIDE;
+        if displays.iter().any(|display| {
+            !side.contains(&display.width)
+                || !side.contains(&display.height)
+                || display.name.len() > DISPLAY_NAME_MAX
+        }) {
+            return Err("display out of bounds");
+        }
+        if displays
+            .iter()
+            .enumerate()
+            .any(|(at, display)| displays[..at].iter().any(|other| other.id == display.id))
+        {
+            return Err("display listed twice");
+        }
+        Ok(Self(displays))
+    }
+    /// What a host's backend listed, as far as a list carries it: the
+    /// displays of a size the protocol takes, the first 16 of them; `None`
+    /// when none is left.
+    pub(crate) fn listed(mut displays: Vec<Display>) -> Option<Self> {
+        let side = 1..=MAX_SIDE;
+        displays.retain(|display| {
+            side.contains(&display.width)
+                && side.contains(&display.height)
+                && display.name.len() <= DISPLAY_NAME_MAX
+        });
+        let mut unique = Vec::with_capacity(displays.len().min(MAX_DISPLAYS));
+        for display in displays {
+            if unique.len() == MAX_DISPLAYS {
+                break;
+            }
+            if !unique.iter().any(|kept: &Display| kept.id == display.id) {
+                unique.push(display);
+            }
+        }
+        Self::new(unique).ok()
+    }
+    pub(crate) fn as_slice(&self) -> &[Display] {
+        &self.0
+    }
+    pub(crate) fn get(&self, id: u32) -> Option<&Display> {
+        self.0.iter().find(|display| display.id == id)
+    }
+}
+impl TryFrom<Vec<Display>> for DisplayList {
+    type Error = &'static str;
+    fn try_from(displays: Vec<Display>) -> Result<Self, Self::Error> {
+        Self::new(displays)
+    }
+}
+impl From<DisplayList> for Vec<Display> {
+    fn from(list: DisplayList) -> Self {
+        list.0
+    }
+}
+
 /// Capability lists hold at most 16 values of `[a-z0-9_]{1,32}`. A receiver
 /// ignores values it does not know, but a malformed list is a protocol error.
 pub(crate) fn valid_capabilities(capabilities: &[String]) -> bool {
@@ -289,6 +369,10 @@ pub(crate) enum ViewerMessage {
     /// password without requiring a fresh video frame. Only to a host that
     /// listed `unlock`.
     Unlock { password: UnlockSecret },
+    /// Ordered input lane: share the host display `id`, one it listed in
+    /// `StateRecord::displays`, in place of the one it shares now. Only to a
+    /// host that listed `display_switch`.
+    SelectDisplay { id: u32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -456,6 +540,11 @@ pub(crate) struct StateRecord {
     /// viewer that listed `display_mode`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modes: Option<ModeList>,
+    /// Every display the host could share, the one it shares (`display`)
+    /// among them: what `SelectDisplay` may name. Only when both ends listed
+    /// `display_switch`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub displays: Option<DisplayList>,
 }
 
 /// What a `CursorShape` message carries: the slot it defines and the shape
@@ -614,6 +703,9 @@ pub enum NoticeCode {
     /// Waking and unlocking a locked host failed, or was refused. Only to a
     /// viewer that listed `unlock`.
     UnlockFailed,
+    /// A display switch was refused, or failed. Only when both ends listed
+    /// `display_switch`.
+    DisplaySwitchFailed,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -734,6 +826,7 @@ mod tests {
                 height: 1080,
             },
             ViewerMessage::RestoreDisplayMode {},
+            ViewerMessage::SelectDisplay { id: 69_734_208 },
         ];
         for message in &viewer {
             rejects_extra_field::<ViewerMessage>(round_trip(message));
@@ -784,6 +877,27 @@ mod tests {
                         height: 1080,
                     }],
                 }),
+                displays: Some(
+                    DisplayList::new(vec![
+                        Display {
+                            id: 1,
+                            name: "main".into(),
+                            x: -1920,
+                            y: 0,
+                            width: 1920,
+                            height: 1080,
+                        },
+                        Display {
+                            id: 2,
+                            name: "37D8832A-2D66-02CA-B9F7-8F30A301B230".into(),
+                            x: 0,
+                            y: 0,
+                            width: 3840,
+                            height: 2160,
+                        },
+                    ])
+                    .unwrap(),
+                ),
             }),
             HostMessage::Video {
                 seq: 1,
@@ -856,6 +970,10 @@ mod tests {
             HostMessage::Notice {
                 code: NoticeCode::UnlockFailed,
                 message: "incorrect Mac login password".into(),
+            },
+            HostMessage::Notice {
+                code: NoticeCode::DisplaySwitchFailed,
+                message: "the remote computer no longer has that display".into(),
             },
             HostMessage::Stopped {
                 reason: StopReason::HostEnded,
@@ -1028,6 +1146,87 @@ mod tests {
             serde_json::from_value(old).unwrap(),
             HostMessage::Accepted { ticket: None, .. }
         ));
+    }
+
+    /// A state without displays leaves the field out, as a viewer that never
+    /// listed `display_switch` reads it. A list is 1..=16 displays of sizes
+    /// within bounds, short names and distinct ids, and decoding refuses
+    /// any other; what a backend lists is cut to such a list.
+    #[test]
+    fn display_lists_are_bounded_and_left_out_unless_set() {
+        let display = |id: u32| Display {
+            id,
+            name: format!("display-{id}"),
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let record = StateRecord {
+            state: SessionState::Streaming,
+            reason: None,
+            message: String::new(),
+            control_allowed: true,
+            controlling: true,
+            generation: 1,
+            display: Some(display(1)),
+            desktop: DesktopKind::Ordinary,
+            video: None,
+            modes: None,
+            displays: None,
+        };
+        let plain = serde_json::to_value(HostMessage::State(record.clone())).unwrap();
+        assert!(plain.get("displays").is_none(), "{plain}");
+
+        let state = |displays: Value| {
+            let mut state = plain.clone();
+            state["displays"] = displays;
+            serde_json::from_value::<HostMessage>(state)
+        };
+        let listed = |count: u32| json!((1..=count).map(display).collect::<Vec<_>>());
+        assert!(state(listed(2)).is_ok());
+        assert!(state(listed(MAX_DISPLAYS as u32)).is_ok());
+        assert!(state(listed(0)).is_err());
+        assert!(state(listed(MAX_DISPLAYS as u32 + 1)).is_err());
+        for (field, value) in [
+            ("width", json!(0)),
+            ("height", json!(MAX_SIDE + 1)),
+            ("name", json!("x".repeat(DISPLAY_NAME_MAX + 1))),
+            ("id", json!(1)),
+            ("unexpected", json!(true)),
+        ] {
+            let mut displays = listed(2);
+            displays[1][field] = value;
+            assert!(state(displays).is_err(), "{field}");
+        }
+
+        let empty = Display {
+            width: 0,
+            ..display(30)
+        };
+        let cut = DisplayList::listed(
+            [display(1), empty, display(1)]
+                .into_iter()
+                .chain((2..=20).map(display))
+                .collect(),
+        )
+        .unwrap();
+        let ids: Vec<u32> = cut.as_slice().iter().map(|display| display.id).collect();
+        assert_eq!(ids, (1..=16).collect::<Vec<_>>());
+        assert_eq!(cut.get(4), Some(&display(4)));
+        assert_eq!(cut.get(30), None);
+        assert!(DisplayList::listed(vec![empty_display()]).is_none());
+    }
+
+    fn empty_display() -> Display {
+        Display {
+            id: 9,
+            name: String::new(),
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+        }
     }
 
     /// `Stats` as peers of every v2 version read it: the tag first, the

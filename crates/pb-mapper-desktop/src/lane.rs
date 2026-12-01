@@ -22,6 +22,8 @@ pub(crate) enum LaneCommand {
     EndControl,
     /// Change or restore the display's mode, in order with input.
     DisplayMode(ModeCommand),
+    /// Share another of the host's displays, by its id, in order with input.
+    SelectDisplay(u32),
     /// Wake a locked host display and enter its login password.
     Unlock(UnlockSecret),
 }

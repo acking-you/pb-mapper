@@ -197,6 +197,7 @@ impl EngineState {
                 desktop: DesktopKind::Ordinary,
                 video: None,
                 modes: None,
+                displays: None,
             },
             capture_fps: 0.0,
             encoder_dwell: None,

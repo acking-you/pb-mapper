@@ -42,6 +42,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
         let recovered = self.unavailable.is_some();
         let changed = self.context.as_ref() != Some(&context);
         if !recovered && !changed {
+            self.refresh_displays(now);
             return true;
         }
         if self.context.is_some() || recovered {
@@ -60,8 +61,10 @@ impl<B: Backend, K: Clock> Engine<B, K> {
         }
         if changed {
             // On a context change only, never per frame: the owner's own
-            // change reaches the viewer too.
+            // change reaches the viewer too, and so does a display that a
+            // rearrangement or a switch moved.
             self.read_modes(&context);
+            self.read_displays(now);
         }
         for slot in self.slots.iter_mut().flatten() {
             slot.state.record.display = Some(context.display.clone());

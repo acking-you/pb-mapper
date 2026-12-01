@@ -1355,6 +1355,46 @@ void main() {
   );
 
   testWidgets(
+    'another remote display is shared live, never a reconnect, and only '
+    'one the host lists, while this viewer controls it',
+    (tester) async {
+      final api = FakeDesktopApi();
+      final store = DesktopStore(api, textures: FakeTextures().create);
+      final viewer = store.demand(DesktopDemand.viewer);
+      const displays = [
+        DesktopDisplay(1, 'Display 1', 1920, 1080),
+        DesktopDisplay(2, 'Display 2', 2560, 1440),
+      ];
+      Future<void> report({required bool controlling}) async {
+        // Control allowed only while controlling: the store asks for
+        // control on its own wherever it is allowed.
+        api.viewerStatusValue = liveStatus(
+          controlling: controlling,
+          controlAllowed: controlling,
+          displays: displays,
+        );
+        await tester.pump(const Duration(milliseconds: 500));
+      }
+
+      await store.connect(_target);
+      await tester.pump();
+      await report(controlling: false);
+      expect(store.session.value.displays, displays);
+      expect(store.session.value.display, displays.first);
+      expect(store.selectDisplay(2), isFalse);
+
+      await report(controlling: true);
+      expect(store.selectDisplay(3), isFalse);
+      expect(store.selectDisplay(2), isTrue);
+      expect(api.argsOf('select_display').last, {'id': 2});
+      expect(api.argsOf('connect'), hasLength(1));
+
+      viewer.dispose();
+      store.dispose();
+    },
+  );
+
+  testWidgets(
     'a decoder probe that does not answer holds the first connect only so '
     'long, with no native decoder off Android (JPEG), and none after it; '
     'its late answer is kept',

@@ -53,12 +53,18 @@ pub(crate) struct PlatformBackend<P: Platform> {
     /// What this backend changed of its display's mode, journalled in
     /// `journal`, which it replays first.
     modes: Guard,
+    /// Built for a display of this platform's (`open`), so it may open
+    /// another of them in its place (`select_display`). One built on parts
+    /// bound elsewhere (the privileged helper's worker) shares those alone.
+    switchable: bool,
 }
 impl<P: Platform> PlatformBackend<P> {
     /// On thread C: the session's parts, for `display`.
     pub(crate) fn open(grant: Arc<P::Grant>, display: &Display, journal: Journal) -> Result<Self> {
         let parts = P::open(&grant, display)?;
-        Ok(Self::from_parts(grant, parts, journal))
+        let mut backend = Self::from_parts(grant, parts, journal);
+        backend.switchable = true;
+        Ok(backend)
     }
     /// What a host that crashed left changed is put back before this one
     /// changes anything.
@@ -84,6 +90,7 @@ impl<P: Platform> PlatformBackend<P> {
             limits: UNCONFIGURED,
             waker: Waker(crate::scheduler::Wake::new()),
             modes: Guard::new(journal),
+            switchable: false,
         }
     }
     /// Bind to the input desktop. A switch, or a desktop this process cannot
@@ -182,6 +189,7 @@ impl<P: Platform> Backend for PlatformBackend<P> {
                 cursor_shapes: <P::Cursor as CursorSource>::SHAPES,
                 rate_model: <P::Video as VideoSource>::RATE_MODEL,
                 hires_wheel: <P::Input as Injector>::HIRES_WHEEL,
+                display_switch: self.switchable,
             },
             display,
         })
@@ -494,6 +502,46 @@ impl<P: Platform> Backend for PlatformBackend<P> {
         self.parts.desktop.forget_recent();
         restored
     }
+    fn displays(&mut self) -> Result<Option<Vec<Display>>> {
+        if !self.switchable {
+            return Ok(None);
+        }
+        let _scope = self.parts.desktop.scope();
+        P::displays().map(Some)
+    }
+    /// The parts are opened again for the display `id`, as a session's are
+    /// for its own: the injector and the pointer convert with the desktop's
+    /// geometry. A display mode this backend changed goes back first, and
+    /// held input is released and the video source dropped before the parts
+    /// it was built on. Parts that fail to open leave the old ones, whose
+    /// next capture builds a new source.
+    fn select_display(&mut self, id: u32) -> Result<()> {
+        if !self.switchable {
+            return Err(BackendError::new(FailureKind::Unsupported, "display switching").into());
+        }
+        let display = {
+            let _scope = self.parts.desktop.scope();
+            P::displays()?
+                .into_iter()
+                .find(|display| display.id == id)
+                .ok_or_else(|| {
+                    BackendError::new(
+                        FailureKind::DisplayLost,
+                        "the remote computer no longer has that display",
+                    )
+                })?
+        };
+        self.restore_display_mode()?;
+        {
+            let _scope = self.parts.desktop.scope();
+            self.release();
+        }
+        self.video = None;
+        self.submitted_video = true;
+        self.submitted_picture = None;
+        self.parts = P::open(&self.grant, &display)?;
+        Ok(())
+    }
     fn unlock(&mut self, password: &str) -> Result<()> {
         let _scope = self.parts.desktop.scope();
         self.release();
@@ -658,6 +706,12 @@ impl Backend for NativeBackend {
     fn restore_display_mode(&mut self) -> Result<bool> {
         self.0.restore_display_mode()
     }
+    fn displays(&mut self) -> Result<Option<Vec<Display>>> {
+        self.0.displays()
+    }
+    fn select_display(&mut self, id: u32) -> Result<()> {
+        self.0.select_display(id)
+    }
     fn unlock(&mut self, password: &str) -> Result<()> {
         self.0.unlock(password)
     }
@@ -774,5 +828,69 @@ mod tests {
         .unwrap();
         backend.release();
         assert_eq!(probe.scroll_forgets(), 1);
+    }
+
+    /// A backend opened for a display lists its platform's and shares
+    /// another in its place: held input is released and the video source
+    /// dropped first, and its context and capture are the new display's. A
+    /// display that is gone fails as lost and keeps the one shared. One
+    /// built on parts bound elsewhere, as the privileged helper's worker
+    /// is, lists none and switches nothing.
+    #[test]
+    fn a_backend_opened_for_a_display_shares_another_in_its_place() {
+        use crate::{Key, input::held::Pressed};
+        let probe = Probe::default();
+        let mut backend = PlatformBackend::<Synthetic<false>>::open(
+            Arc::new(probe.clone()),
+            &Probe::display(),
+            Journal::default(),
+        )
+        .unwrap();
+        assert!(backend.describe(false).unwrap().caps.display_switch);
+        assert_eq!(
+            backend.displays().unwrap(),
+            Some(vec![Probe::display(), Probe::second()])
+        );
+        let rate = VideoRate {
+            bitrate: 1_000_000,
+            pace_fps: 30,
+        };
+        let context = backend.context().unwrap();
+        backend
+            .capture_video(&context, VideoCodec::H264, true, rate)
+            .unwrap();
+        let shift = Input::Key {
+            key: Key::Shift,
+            down: true,
+        };
+        backend.input_in_context(&context, &shift).unwrap();
+
+        let lost = backend.select_display(9).unwrap_err();
+        assert_eq!(crate::failure_kind(&lost), Some(FailureKind::DisplayLost));
+        assert_eq!(backend.context().unwrap(), context);
+        assert!(backend.has_video() && probe.released().is_empty());
+
+        backend.select_display(Probe::second().id).unwrap();
+        assert_eq!(probe.released(), [Pressed::Key(Key::Shift)]);
+        assert!(!backend.has_video());
+        let switched = backend.context().unwrap();
+        assert_eq!(switched.display, Probe::second());
+        let frame = backend
+            .capture_video(&switched, VideoCodec::H264, true, rate)
+            .unwrap();
+        assert_eq!(probe.opened(), 2);
+        let format = frame.map(|frame| (frame.format.width, frame.format.height));
+        assert!(format.is_none_or(|size| size == (80, 60)), "{format:?}");
+
+        let parts = Synthetic::<false>::open(&probe, &Probe::display()).unwrap();
+        let mut bound =
+            PlatformBackend::from_parts(Arc::new(probe.clone()), parts, Journal::default());
+        assert!(!bound.describe(false).unwrap().caps.display_switch);
+        assert_eq!(bound.displays().unwrap(), None);
+        let refused = bound.select_display(Probe::second().id).unwrap_err();
+        assert_eq!(
+            crate::failure_kind(&refused),
+            Some(FailureKind::Unsupported)
+        );
     }
 }

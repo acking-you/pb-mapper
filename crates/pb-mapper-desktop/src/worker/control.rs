@@ -96,12 +96,12 @@ impl<B: Backend, K: Clock> Engine<B, K> {
     }
 
     /// The lane overflowed: its input is late beyond repair, only counted as
-    /// taken, and control ends. A display mode command is not input and
-    /// runs, the owner's restore above all, which the host already said was
-    /// queued. A viewer's is checked against control as the lane leaves it:
-    /// after the viewer's own release or pause it is refused, as a drain
-    /// refuses it, and a grant queued in the lane is not taken, as control
-    /// ends anyway. Nothing runs once cancelled.
+    /// taken, and control ends. A display mode command or a display switch
+    /// is not input and runs, the owner's restore above all, which the host
+    /// already said was queued. A viewer's is checked against control as the
+    /// lane leaves it: after the viewer's own release or pause it is
+    /// refused, as a drain refuses it, and a grant queued in the lane is not
+    /// taken, as control ends anyway. Nothing runs once cancelled.
     pub(super) fn slot_overflowed(&mut self, idx: usize) {
         let Some(slot) = &mut self.slots[idx] else {
             return;
@@ -121,6 +121,10 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                     let now = self.clock.now();
                     self.display_mode(Some(idx), command, now);
                 }
+                LaneCommand::SelectDisplay(id) if !cancelled => {
+                    let now = self.clock.now();
+                    self.select_display(idx, id, now);
+                }
                 // `congested` below releases control in full.
                 LaneCommand::Control { enabled: false } | LaneCommand::EndControl => {
                     if let Some(slot) = &mut self.slots[idx] {
@@ -128,6 +132,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                     }
                 }
                 LaneCommand::DisplayMode(_)
+                | LaneCommand::SelectDisplay(_)
                 | LaneCommand::Unlock(_)
                 | LaneCommand::Control { enabled: true }
                 | LaneCommand::Release => {}
@@ -169,14 +174,17 @@ impl<B: Backend, K: Clock> Engine<B, K> {
     }
 
     fn execute_slot(&mut self, idx: usize, command: LaneCommand, now: Instant) {
-        // A display mode or unlock command is never held behind a drag, nor ends one.
+        // A display mode, display switch or unlock command is never held
+        // behind a drag, nor ends one.
         let holding = self.slots[idx]
             .as_ref()
             .is_some_and(|slot| slot.hold.until.is_some());
         if holding
             && !matches!(
                 command,
-                LaneCommand::DisplayMode(_) | LaneCommand::Unlock(_)
+                LaneCommand::DisplayMode(_)
+                    | LaneCommand::SelectDisplay(_)
+                    | LaneCommand::Unlock(_)
             )
         {
             if !matches!(
@@ -210,6 +218,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                 None => self.slot_input(idx, event, now),
             },
             LaneCommand::DisplayMode(command) => self.display_mode(Some(idx), command, now),
+            LaneCommand::SelectDisplay(id) => self.select_display(idx, id, now),
             LaneCommand::Unlock(password) => self.slot_unlock(idx, password.as_str(), now),
         }
     }

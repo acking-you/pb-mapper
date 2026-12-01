@@ -81,6 +81,7 @@ fn state(generation: u64, controlling: bool) -> HostMessage {
             height: 1080,
         }),
         modes: None,
+        displays: None,
     })
 }
 
@@ -199,6 +200,7 @@ async fn scripted_host_session_acknowledges_first_and_authorises_input_by_presen
             CAPABILITY_KEYFRAME_SEQ,
             CAPABILITY_STANDBY,
             crate::protocol::CAPABILITY_UNLOCK,
+            CAPABILITY_DISPLAY_SWITCH,
         ]
     );
 
@@ -360,6 +362,7 @@ async fn h265_is_offered_as_a_capability_and_accepted_only_when_offered() {
             CAPABILITY_KEYFRAME_SEQ,
             CAPABILITY_STANDBY,
             CAPABILITY_UNLOCK,
+            CAPABILITY_DISPLAY_SWITCH,
             CAPABILITY_H265,
             CAPABILITY_FPS_OVERRIDE
         ]
@@ -470,6 +473,67 @@ async fn display_modes_are_asked_only_of_a_host_that_offers_them() {
             )
         })
         .await;
+        viewer.stop().await.unwrap();
+    }
+}
+
+/// A host that did not list `display_switch` is never asked to switch,
+/// even one whose state lists displays; one that did is asked, live, only
+/// while this viewer controls it, for a display it listed, and never for
+/// the display it shares.
+#[tokio::test]
+async fn a_display_switch_is_asked_only_of_a_host_that_offers_it() {
+    let display = |id: u32, x: i32| Display {
+        id,
+        name: "scripted".into(),
+        x,
+        y: 0,
+        width: 1920,
+        height: 1080,
+    };
+    let displays = vec![display(1, 0), display(2, 1920)];
+    for offered in [false, true] {
+        let mut answer = accepted();
+        if let HostMessage::Accepted { capabilities, .. } = &mut answer
+            && offered
+        {
+            capabilities.push(CAPABILITY_DISPLAY_SWITCH.into());
+        }
+        let (viewer, mut host, _) = connect(answer).await;
+        let viewer = viewer.unwrap();
+        let with_displays = |controlling| {
+            let HostMessage::State(mut record) = state(1, controlling) else {
+                unreachable!()
+            };
+            record.displays = DisplayList::listed(displays.clone());
+            HostMessage::State(record)
+        };
+        send(&mut host, with_displays(false), None).await;
+        eventually(|| viewer.status().generation == 1).await;
+        if !offered {
+            assert_eq!(viewer.status().displays, None);
+            assert_eq!(
+                viewer.select_display(2),
+                Err(DisplaySwitchError::NotOffered)
+            );
+            continue;
+        }
+        assert_eq!(viewer.status().displays.as_ref(), Some(&displays));
+        assert_eq!(
+            viewer.select_display(2),
+            Err(DisplaySwitchError::NotControlling)
+        );
+        viewer.request_control(true).unwrap();
+        send(&mut host, with_displays(true), None).await;
+        eventually(|| viewer.status().controlling).await;
+        assert_eq!(viewer.select_display(3), Err(DisplaySwitchError::NotListed));
+        assert_eq!(viewer.select_display(1), Ok(()));
+        assert_eq!(viewer.select_display(2), Ok(()));
+        let asked = until(&mut host, |message| {
+            matches!(message, ViewerMessage::SelectDisplay { .. })
+        })
+        .await;
+        assert!(matches!(asked, ViewerMessage::SelectDisplay { id: 2 }));
         viewer.stop().await.unwrap();
     }
 }
@@ -1155,6 +1219,7 @@ async fn secure_desktop_reason_marks_capture_unavailable_view_as_secure() {
             desktop: DesktopKind::Ordinary,
             video: None,
             modes: None,
+            displays: None,
         }),
         None,
     )
@@ -1200,6 +1265,7 @@ async fn unlock_checks_capability_and_control_then_sends_secret_and_reads_notice
             desktop: DesktopKind::Secure,
             video: None,
             modes: None,
+            displays: None,
         }),
         None,
     )
@@ -1227,6 +1293,7 @@ async fn unlock_checks_capability_and_control_then_sends_secret_and_reads_notice
             desktop: DesktopKind::Secure,
             video: None,
             modes: None,
+            displays: None,
         }),
         None,
     )

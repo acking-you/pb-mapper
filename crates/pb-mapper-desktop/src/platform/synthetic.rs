@@ -61,6 +61,9 @@ struct State {
     latencies: Vec<Duration>,
     /// The display's size now, once a mode changed it.
     size: Option<Mode>,
+    /// The display the last parts opened: `Probe::display` unless it is
+    /// `Probe::second`'s id.
+    shown: u32,
     /// The modes it offers; none, and it offers no change.
     modes: Vec<Mode>,
     /// Every mode set, and how often one was reset.
@@ -153,9 +156,26 @@ impl Probe {
             height: 48,
         }
     }
-    /// The display as it is now.
+    /// The platform's other display, beside `display`: it offers no modes.
+    pub(crate) fn second() -> Display {
+        Display {
+            id: 2,
+            name: r"\\.\DISPLAY902".into(),
+            x: 0,
+            y: 0,
+            width: 80,
+            height: 60,
+        }
+    }
+    /// The display the session shares, as it is now.
     fn current(&self) -> Display {
-        let size = self.0.lock().size;
+        let (size, shown) = {
+            let state = self.0.lock();
+            (state.size, state.shown)
+        };
+        if shown == Self::second().id {
+            return Self::second();
+        }
         let display = Self::display();
         match size {
             Some(size) => Display {
@@ -302,12 +322,13 @@ impl<const PUSH: bool, const HIRES: bool> Platform for Synthetic<PUSH, HIRES> {
         }
     }
     fn displays() -> Result<Vec<Display>> {
-        Ok(vec![Probe::display()])
+        Ok(vec![Probe::display(), Probe::second()])
     }
     fn acquire(_: &DisplaySelection) -> impl Future<Output = Result<(Probe, Display)>> + Send {
         std::future::ready(Ok((Probe::default(), Probe::display())))
     }
-    fn open(probe: &Probe, _: &Display) -> Result<Parts<Self>> {
+    fn open(probe: &Probe, display: &Display) -> Result<Parts<Self>> {
+        probe.0.lock().shown = display.id;
         Ok(Parts {
             input: SynInput(probe.clone()),
             cursor: SynCursor {
@@ -362,8 +383,9 @@ impl Desktop for SynDesktop {
 pub(crate) struct SynModes(Probe);
 impl DisplayModes for SynModes {
     const SUPPORTED: bool = true;
-    fn available(&mut self, _: &str) -> bool {
-        !self.0.0.lock().modes.is_empty()
+    /// The first display's alone.
+    fn available(&mut self, device: &str) -> bool {
+        device == Probe::display().name && !self.0.0.lock().modes.is_empty()
     }
     fn list(&mut self, _: &str) -> Result<Vec<Mode>> {
         Ok(self.0.0.lock().modes.clone())
@@ -711,8 +733,8 @@ impl StillCapture for SynStill {
 mod tests {
     use super::*;
     use crate::{
-        Backend, DisplayModeError, Host, HostOptions, Input, ModeTarget, NoticeCode, StateReason,
-        ViewerReason, ViewerStatus,
+        Backend, DisplayModeError, DisplaySwitchError, Host, HostOptions, Input, ModeTarget,
+        NoticeCode, StateReason, ViewerReason, ViewerStatus,
         launch::Launcher,
         modes::Journal,
         native::PlatformBackend,
@@ -721,6 +743,11 @@ mod tests {
     };
     use pb_mapper_client::sdk::Client;
     use pb_mapper_testkit::{Relay, admin_credential};
+
+    /// Held by each case that changes `Probe::display`'s mode through a
+    /// host: the claim on a display is the process's (`modes::CLAIMS`), so
+    /// one case's change would keep another's restore from putting it back.
+    static DISPLAY_MODES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     /// One session streams, applies input at the display's own offset and
     /// releases the keys it holds when it ends, physical ones too; text is
@@ -906,6 +933,7 @@ mod tests {
     /// Restore put it back; a mode the owner chose meanwhile is left alone.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn the_remote_resolution_changes_live_and_goes_back() {
+        let _modes = DISPLAY_MODES.lock().await;
         let relay = Relay::start("desktop-synthetic-modes").await;
         let client =
             Client::from_credential(relay.addr().to_string(), admin_credential(), true, None);
@@ -1041,6 +1069,85 @@ mod tests {
         }
         assert_eq!(resets(), 3);
         assert!(!journal.pending());
+        host.stop().await.unwrap();
+    }
+
+    /// Another display, end to end on the synthetic platform: the viewer
+    /// reads both and, in control, shares the other live, in a new
+    /// generation at its size, the host's card following; the resolution
+    /// it chose on the first goes back as it leaves it, and it can switch
+    /// back at once. A viewer without control is refused before anything
+    /// is sent.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_viewer_shares_another_display_live() {
+        let _modes = DISPLAY_MODES.lock().await;
+        let relay = Relay::start("desktop-synthetic-displays").await;
+        let client =
+            Client::from_credential(relay.addr().to_string(), admin_credential(), true, None);
+        let (probe, modes) = Probe::with_modes();
+        let small = modes[1];
+        let dir = pb_mapper_core::test_support::TempPath::new("desktop-displays-e2e");
+        let journal = Journal::in_dir(Some(dir.to_path_buf()));
+        let (grant, opened) = (Arc::new(probe.clone()), journal.clone());
+        let launch = Launcher::new(
+            move || {
+                PlatformBackend::<Synthetic<false>>::open(
+                    grant.clone(),
+                    &Probe::display(),
+                    opened.clone(),
+                )
+            },
+            fallback_caps::<Synthetic<false>>(),
+        );
+        let mut options = HostOptions::new("desktop:synthetic-displays");
+        options.allow_control = true;
+        options.allow_direct = false;
+        let host = Host::builder(options)
+            .launch(Arc::new(launch))
+            .start(&client)
+            .await
+            .unwrap();
+        let (first, second) = (Probe::display(), Probe::second());
+
+        let watching = Presenting::connect(&client, &host).await;
+        let before = watching.until(|status| status.fresh).await;
+        assert_eq!(
+            before.displays.as_deref(),
+            Some(&[first.clone(), second.clone()][..])
+        );
+        assert_eq!(
+            watching.viewer.select_display(second.id),
+            Err(DisplaySwitchError::NotControlling)
+        );
+        watching.control().await;
+
+        // A resolution of the first display's, then the second display.
+        let generation = watching.viewer.status().generation;
+        watching
+            .viewer
+            .set_display_mode(ModeTarget::Size(small))
+            .unwrap();
+        shows(&watching, small.width, generation).await;
+        tokio::time::sleep(crate::modes::SETTLE).await;
+        let generation = watching.viewer.status().generation;
+        watching.viewer.select_display(second.id).unwrap();
+        let switched = shows(&watching, second.width, generation).await;
+        assert_eq!(switched.display.as_ref(), Some(&second));
+        assert!(switched.modes.is_none());
+        assert_eq!(probe.0.lock().resets, 1);
+        assert!(!journal.pending());
+        until(|| host.status().display.as_ref() == Some(&second)).await;
+
+        // Back at once: nothing of the first display's is changed now.
+        watching.control().await;
+        watching.viewer.select_display(first.id).unwrap();
+        let back = shows(&watching, first.width, switched.generation).await;
+        assert_eq!(back.display.as_ref(), Some(&first));
+        assert_eq!(
+            back.modes.map(|modes| modes.current.width),
+            Some(first.width)
+        );
+        watching.stop().await;
         host.stop().await.unwrap();
     }
 }

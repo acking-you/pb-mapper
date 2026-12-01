@@ -390,6 +390,7 @@ class DesktopViewerStatus {
     this.lastVideoAgeMs,
     this.quality = DesktopQuality.balanced,
     this.modes,
+    this.displays = const [],
     this.hostOs,
     this.capabilities = const [],
     this.notice,
@@ -411,6 +412,7 @@ class DesktopViewerStatus {
       'lock_failed' => DesktopNoticeCode.lockFailed,
       'display_mode_failed' => DesktopNoticeCode.displayModeFailed,
       'unlock_failed' => DesktopNoticeCode.unlockFailed,
+      'display_switch_failed' => DesktopNoticeCode.displaySwitchFailed,
       _ => null,
     };
     return DesktopViewerStatus(
@@ -437,6 +439,10 @@ class DesktopViewerStatus {
       lastVideoAgeMs: json['last_video_age_ms'] as int?,
       quality: desktopQualityFromWire(json['quality']),
       modes: DisplayModeList.fromJson(json['modes']),
+      displays: [
+        for (final d in json['displays'] as List? ?? const [])
+          if (d is Map) DesktopDisplay.fromJson(map(d)),
+      ],
       hostOs: json['host_os'] as String?,
       capabilities: [
         for (final c in json['capabilities'] as List? ?? const []) c as String,
@@ -485,6 +491,10 @@ class DesktopViewerStatus {
   /// The remote display's modes, from a host that offers them (R17).
   final DisplayModeList? modes;
 
+  /// Every display the host could share, [display] among them, from a host
+  /// that offers a switch; empty otherwise.
+  final List<DesktopDisplay> displays;
+
   /// `windows`, `macos`, `linux` or `android`, where the host says.
   final String? hostOs;
   final List<String> capabilities;
@@ -530,6 +540,7 @@ class DesktopViewerStatus {
         : lastVideoAgeMs(),
     quality: quality ?? this.quality,
     modes: modes,
+    displays: displays,
     hostOs: hostOs,
     capabilities: capabilities,
     notice: notice,
@@ -654,6 +665,14 @@ abstract interface class DesktopApiClient {
   /// `DISPLAY_MODE_NOT_LISTED` or, once closed, `IO`. The host refuses with
   /// a `displayModeFailed` notice.
   DisplayMode setDisplayMode(DisplayModeTarget target);
+
+  /// Shares another of the host's displays, by its id in
+  /// [DesktopViewerStatus.displays], live, never a reconnect; nothing is
+  /// sent for the display shared now. Throws [DesktopCallException]
+  /// `DISPLAY_SWITCH_NOT_OFFERED`, `NOT_CONTROLLING`, `DISPLAY_NOT_LISTED`
+  /// or, once closed, `IO`. The host refuses with a `displaySwitchFailed`
+  /// notice.
+  void selectDisplay(int id);
   void unlock(String password);
   void pause();
   void resume();
@@ -990,6 +1009,9 @@ class DesktopApi implements DesktopApiClient {
     }
     return mode;
   }
+
+  @override
+  void selectDisplay(int id) => _hot('select_display', {'id': id});
 
   @override
   void pause() => _hot('pause');

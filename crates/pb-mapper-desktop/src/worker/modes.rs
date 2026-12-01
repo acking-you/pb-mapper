@@ -94,7 +94,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
     /// at once, which a paused session's capture would not do, so the
     /// owner's card never keeps a change already put back. A change also
     /// settles, and the context is checked at once.
-    fn mode_changed(&mut self, changed: bool, now: Instant) {
+    pub(super) fn mode_changed(&mut self, changed: bool, now: Instant) {
         if let Some(context) = self.context.clone() {
             self.read_modes(&context);
         }

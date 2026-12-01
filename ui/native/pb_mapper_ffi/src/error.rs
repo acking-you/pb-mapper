@@ -74,6 +74,11 @@ pub enum ErrorCode {
     DisplayModeNoFit,
     /// The remote display does not offer that resolution.
     DisplayModeNotListed,
+    /// The remote computer offers no other display to share: it cannot
+    /// switch the shared display, or this session cannot reach it.
+    DisplaySwitchNotOffered,
+    /// The remote computer does not list that display.
+    DisplayNotListed,
     /// The remembered computers are locked or cannot be read.
     VaultUnavailable,
     /// Resuming would move this computer's host to the relay or namespace

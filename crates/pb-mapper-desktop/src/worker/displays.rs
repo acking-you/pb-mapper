@@ -1,0 +1,137 @@
+//! Thread C's view of the host's displays, and a viewer's switch to another
+//! of them.
+
+use super::{Clock, Engine, link_lost};
+use crate::{
+    Backend, DesktopKind, ModeList,
+    protocol::{DisplayList, NoticeCode},
+};
+use std::time::{Duration, Instant};
+
+/// How often a context check reads the host's displays again while a viewer
+/// reads them: one plugged in, or woken, meanwhile reaches its menu within
+/// this.
+pub(super) const DISPLAYS_REFRESH: Duration = Duration::from_secs(2);
+
+impl<B: Backend, K: Clock> Engine<B, K> {
+    /// A viewer's switch to the host display `id`, refused with a notice
+    /// unless it controls, the desktop is the ordinary one, `id` is a
+    /// display the host listed, and the display shared now has no changed
+    /// mode still settling, which the switch would change again. The
+    /// display shared now needs nothing. The switch is the room's: a mode
+    /// changed on the display shared now goes back first, and the new
+    /// display is a new context, checked at once: a new generation, an IDR,
+    /// held input released, the encoder built at the new size and its modes
+    /// read, for every viewer.
+    pub(super) fn select_display(&mut self, idx: usize, id: u32, now: Instant) {
+        let controls = self.slots[idx]
+            .as_ref()
+            .is_some_and(|slot| slot.state.record.controlling)
+            && self.allowed();
+        let refused = if !controls {
+            Some("control of the remote computer is needed to switch its display")
+        } else if self
+            .context
+            .as_ref()
+            .is_none_or(|context| context.desktop != DesktopKind::Ordinary)
+        {
+            Some("the remote display cannot change while the secure desktop shows")
+        } else if self
+            .displays
+            .as_ref()
+            .is_none_or(|displays| displays.get(id).is_none())
+        {
+            Some("the remote computer does not list that display")
+        } else if self.settle_until.is_some_and(|until| now < until)
+            && self.modes.as_ref().is_some_and(ModeList::changed)
+        {
+            Some("the remote resolution is still changing")
+        } else {
+            None
+        };
+        if let Some(refused) = refused {
+            self.notice_slot(idx, NoticeCode::DisplaySwitchFailed, refused.into(), now);
+            return;
+        }
+        if self
+            .context
+            .as_ref()
+            .is_some_and(|context| context.display.id == id)
+        {
+            return;
+        }
+        // A resolution a viewer chose belongs to the display it chose it on.
+        match self.backend.restore_display_mode() {
+            Ok(changed) => self.mode_changed(changed, now),
+            Err(failure) if link_lost(&failure) => {
+                self.fatal = Some(failure);
+                return;
+            }
+            Err(failure) => {
+                self.notice_slot(
+                    idx,
+                    NoticeCode::DisplaySwitchFailed,
+                    failure.to_string(),
+                    now,
+                );
+                return;
+            }
+        }
+        match self.backend.select_display(id) {
+            Ok(()) => {
+                self.context_due = now;
+                let _ = self.geometry(now);
+            }
+            Err(failure) if link_lost(&failure) => {
+                self.fatal = Some(failure);
+            }
+            Err(failure) => {
+                self.notice_slot(
+                    idx,
+                    NoticeCode::DisplaySwitchFailed,
+                    failure.to_string(),
+                    now,
+                );
+                self.read_displays(now);
+            }
+        }
+    }
+
+    /// The host's displays as the backend lists them now, for every viewer;
+    /// a failure keeps the last list. Read again `DISPLAYS_REFRESH` later.
+    pub(super) fn read_displays(&mut self, now: Instant) {
+        self.displays_due = now + DISPLAYS_REFRESH;
+        let displays = match self.backend.displays() {
+            Ok(displays) => displays.and_then(DisplayList::listed),
+            Err(failure) => {
+                tracing::debug!(
+                    target: "pb_mapper_desktop::session",
+                    event = "displays_unread",
+                    detail = %failure,
+                );
+                return;
+            }
+        };
+        if displays == self.displays {
+            return;
+        }
+        self.displays = displays;
+        for slot in self.slots.iter_mut().flatten() {
+            slot.state.record.displays.clone_from(&self.displays);
+        }
+    }
+
+    /// At a context check that found nothing changed: the displays again
+    /// once `DISPLAYS_REFRESH` has passed, and only while a viewer reads
+    /// them, so that a display plugged in or out meanwhile reaches its menu
+    /// and a session whose viewers read none costs nothing.
+    pub(super) fn refresh_displays(&mut self, now: Instant) {
+        if now < self.displays_due {
+            return;
+        }
+        self.displays_due = now + DISPLAYS_REFRESH;
+        if self.slots.iter().flatten().any(|slot| slot.display_switch) {
+            self.read_displays(now);
+        }
+    }
+}

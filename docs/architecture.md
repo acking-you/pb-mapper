@@ -318,7 +318,8 @@ Nothing in the SDK crates knows it exists.
     and holds the lock-free room epoch and `PeerCursorSnapshot`
   - `worker.rs` (`worker/`: capture, per-viewer input lanes and control grants,
     the
-    pointer reports, the drag-start hold, display modes, the one-second
+    pointer reports, the drag-start hold, display modes, the host's displays
+    and a viewer's switch between them, the one-second
     statistics window and the pace cap at the encoder's throughput),
     `pacer.rs`, `scheduler.rs`, `lane.rs`: Thread C, the
     one desktop-bound thread (one capture and encode fanned out across active
@@ -581,6 +582,16 @@ Nothing in the SDK crates knows it exists.
     `recover_display_modes(state_dir)` replays a journal a crashed host
     left; every `Host` start does it too, and after each session, backing
     off from 2 s to a minute
+  - A display switch (远程显示器, Remote display) needs the `display_switch`
+    capability on both ends and control. Only a `PlatformBackend` built by
+    `open` lists it (the app's own host on macOS and Windows); the helper's
+    worker, `RemoteBackend` and the fallback caps do not.
+    `worker/displays.rs` keeps the room's `DisplayList` (16 at most), read
+    on every context change and every 2 s while a viewer reads it, and runs
+    `select_display`: a changed mode goes back, `Backend::select_display`
+    opens the platform's parts again for the new display, and the context
+    check that follows gives every viewer a new generation from an IDR. A
+    new room shares the host's configured display again
   - `Resolution::default()` is `Native` (the display's own size, up to
     3840×2160); `ViewerConfig::for_decoders(Decoders, …)` makes the offer —
     H.265 wherever its decoder exists, then H.264, else JPEG — and
@@ -931,8 +942,9 @@ The design and its rules are in `docs/ui-design.md`.
     takes the viewer's closed set of hot ops (`viewer_status`, `control`,
     `release`, `input`, `keyframe`, `quality`, `display_refresh`, which
     takes the hertz of the display the viewer window is on, `pause`,
-    `resume`, `display_mode`, `cursor_shape`, which returns a shape's kind,
-    hotspot, size and base64 RGBA when the number changes): it never enters the
+    `resume`, `display_mode`, `select_display`, `cursor_shape`, which returns
+    a shape's kind, hotspot, size and base64 RGBA when the number changes): it
+    never enters the
     runtime, awaits or takes a tokio lock, so the UI isolate calls it, as it calls
     the view leaf. Errors are typed `ErrorCode`s (`error.rs`), never text to
     match; a physical key toward a host that does not take them is
@@ -944,7 +956,8 @@ The design and its rules are in `docs/ui-design.md`.
     `resolution` (absent: the display's own size), and dials with the app
     config's `lan_first` and `lan_transport`; `viewer_status{local}`
     answers `modes.fit_local`, the size Fit local would pick;
-    `display_mode` takes `{target}`; `host_restore_display_mode` is the
+    `display_mode` takes `{target}`; `select_display` takes `{id}`, one of
+    the status's `displays`; `host_restore_display_mode` is the
     host card's Restore. `desktop.rs` dispatches; `desktop/viewer.rs` holds
     `connect`, the viewer's state and the two hot exports, `desktop/host.rs`
     this app's own host, whose `Host::changes` it forwards as `desktopHost`
@@ -1153,6 +1166,9 @@ the reasoning):
   Original, or one of its modes; the host puts it back at the session's
   end, on revoke, or from Restore on its card. The remote cursor
   is the viewer's own (`DesktopCursor`, kept by the store for the session).
+  On any runner, while controlling a host that lists two displays or more,
+  **Remote display** (远程显示器) shares another of them live, for every
+  viewer of that host.
   Back keeps the session paused for up to ten minutes
 - **Relay**: whether the relay answers and how fast, and who this computer is
   to it (administrator, temporary credential #n, or neither). Services, with

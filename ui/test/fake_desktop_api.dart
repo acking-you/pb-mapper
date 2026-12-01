@@ -14,6 +14,7 @@ DesktopViewerStatus liveStatus({
   int lastVideoAgeMs = 16,
   DesktopStats stats = const DesktopStats(path: 'direct', codec: 'h264'),
   DisplayModeList? modes,
+  List<DesktopDisplay> displays = const [],
   List<String> capabilities = const [],
 }) => DesktopViewerStatus(
   state: 'streaming',
@@ -28,6 +29,7 @@ DesktopViewerStatus liveStatus({
   presentedFrameId: 1,
   lastVideoAgeMs: lastVideoAgeMs,
   modes: modes,
+  displays: displays,
   capabilities: capabilities,
   stats: stats,
 );
@@ -684,6 +686,24 @@ class FakeDesktopApi implements DesktopApiClient {
       ),
       _ => modes.original,
     };
+  }
+
+  /// Refuses what Rust refuses before sending: a host that lists no
+  /// displays, a viewer that does not control, and a display not listed.
+  /// The host's answer, a new status, is the test's to give.
+  @override
+  void selectDisplay(int id) {
+    _log('select_display', {'id': id});
+    final status = viewerStatusValue;
+    if (status == null || status.displays.isEmpty) {
+      throw const DesktopCallException('DISPLAY_SWITCH_NOT_OFFERED');
+    }
+    if (!status.controlling) {
+      throw const DesktopCallException('NOT_CONTROLLING');
+    }
+    if (!status.displays.any((display) => display.id == id)) {
+      throw const DesktopCallException('DISPLAY_NOT_LISTED');
+    }
   }
 
   @override

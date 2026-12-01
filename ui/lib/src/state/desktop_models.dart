@@ -489,7 +489,13 @@ enum DesktopDemand { page, viewer }
 /// cannot be verified.
 enum DesktopHelperState { none, ready, stopped, outdated, unverified }
 
-enum DesktopNoticeCode { locked, lockFailed, displayModeFailed, unlockFailed }
+enum DesktopNoticeCode {
+  locked,
+  lockFailed,
+  displayModeFailed,
+  unlockFailed,
+  displaySwitchFailed,
+}
 
 @immutable
 class DesktopDisplay {
@@ -661,6 +667,8 @@ class DesktopSessionView {
     this.notice,
     this.capabilities = const [],
     this.displayModes,
+    this.displays = const [],
+    this.display,
   });
   final DesktopTarget? target;
   final DesktopPhase phase;
@@ -688,6 +696,13 @@ class DesktopSessionView {
   /// The remote display's modes, from a host that offers them (R17), with
   /// the one that fits this computer's display.
   final DisplayModeList? displayModes;
+
+  /// Every display the host could share, from a host that offers a switch;
+  /// empty otherwise.
+  final List<DesktopDisplay> displays;
+
+  /// The display the host shares now.
+  final DesktopDisplay? display;
 
   bool get inputLive => fresh && controlling;
 
@@ -727,7 +742,9 @@ class DesktopSessionView {
       other.hostOs == hostOs &&
       other.notice == notice &&
       listEquals(other.capabilities, capabilities) &&
-      other.displayModes == displayModes;
+      other.displayModes == displayModes &&
+      listEquals(other.displays, displays) &&
+      other.display == display;
   @override
   int get hashCode => Object.hash(
     target,
@@ -748,7 +765,7 @@ class DesktopSessionView {
     hostOs,
     notice,
     Object.hashAll(capabilities),
-    displayModes,
+    Object.hash(displayModes, Object.hashAll(displays), display),
   );
 }
 

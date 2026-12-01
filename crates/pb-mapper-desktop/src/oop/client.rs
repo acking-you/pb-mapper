@@ -643,6 +643,13 @@ impl Backend for RemoteBackend {
         self.changed_mode = false;
         Ok(answer.restored.unwrap_or(false))
     }
+    /// The worker shares the display it was started for, and no other.
+    fn displays(&mut self) -> Result<Option<Vec<crate::Display>>> {
+        Ok(None)
+    }
+    fn select_display(&mut self, _id: u32) -> Result<()> {
+        Err(BackendError::new(FailureKind::Unsupported, "display switching").into())
+    }
     fn unlock(&mut self, _password: &str) -> Result<()> {
         Err(BackendError::new(FailureKind::Unsupported, "unlock the desktop").into())
     }
