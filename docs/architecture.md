@@ -55,8 +55,14 @@ pb-mapper/
 │   ├── pb-mapper-protocol/ # Message framing, v2 secure sessions, forwarding
 │   ├── pb-mapper-server/   # Central relay server, plus the task manager
 │   ├── pb-mapper-client/   # Both tunnel ends: `register` and `connect`
-│   ├── pb-mapper-desktop/  # Remote desktop: host, viewer, credit, QoS, display
-│   │                       # modes; platforms behind platform/ (Windows, macOS)
+│   ├── pb-mapper-desktop/  # Remote desktop facade: re-exports the crates below
+│   ├── pb-mapper-desktop-proto/     # What host and viewer say; no I/O
+│   ├── pb-mapper-desktop-codec/     # Annex B, SPS, encoder rules, scaling
+│   ├── pb-mapper-desktop-qos/       # Receipt credit and the QoS controller
+│   ├── pb-mapper-desktop-transport/ # Records over TLS, certificate pinning
+│   ├── pb-mapper-desktop-host/      # The host; platforms behind platform/
+│   │                                # (Windows, macOS)
+│   ├── pb-mapper-desktop-viewer/    # The viewer and its supervisor
 │   ├── pb-mapper/          # The published SDK facade over pb-mapper-client;
 │   │                       # feature `desktop` re-exports pb-mapper-desktop
 │   ├── pb-mapper-node/     # Node-API bindings for the client SDK, built by js/
@@ -96,16 +102,22 @@ The remote desktop sits above `pb-mapper-client` and reaches the FFI through
 the SDK facade:
 
 ```
-pb-mapper-ffi ─▶ pb-mapper (feature desktop) ─▶ pb-mapper-desktop ─▶ pb-mapper-client
+pb-mapper-ffi ─▶ pb-mapper (feature desktop) ─▶ pb-mapper-desktop
+pb-mapper-desktop ─▶ pb-mapper-desktop-host, pb-mapper-desktop-viewer
+pb-mapper-desktop-host ─▶ pb-mapper-desktop-{codec,qos,transport}, pb-mapper-client
+pb-mapper-desktop-viewer ─▶ pb-mapper-desktop-{qos,transport}, pb-mapper-client
+pb-mapper-desktop-{codec,qos,transport} ─▶ pb-mapper-desktop-proto
 ```
 
 `pb-mapper` is the published SDK facade over `pb-mapper-client`. Its optional
 `desktop` feature re-exports `pb-mapper-desktop` as `pb_mapper::desktop`, and
 only the FFI enables it, so no CLI, relay or plain SDK build links capture,
-codec or input code. `pb-mapper-desktop` also uses `pb-mapper-core` on every
-target, for `durable_file` (the trust file and the display-mode journal),
-`time`, `RetryBackoff` and `checksum`'s temporary-credential prefix, which
-`Invitation::decode` uses to recognise a pasted setup string.
+codec or input code. The host and the viewer never depend on each other
+outside tests, and `pb-mapper-desktop` re-exports both, with the protocol,
+at the paths they always had. The host, the viewer and the QoS crate use
+`pb-mapper-core` on every target, for `durable_file` (the trust file and
+the display-mode journal), `time`, `RetryBackoff` and `watch::sampled`
+(the host's and the viewer's status watch).
 
 Note that the binary is still named `pb-mapper`, discovered from
 `src/bin/pb-mapper.rs` inside `pb-mapper-cli`. The release workflows, both
@@ -306,344 +318,380 @@ Nothing in the SDK crates knows it exists.
     relay round trip, the live link), all read from one state; each session
     holds a `SessionGuard` whose `ByteMeter` the forwarding fills
 
-- **`pb-mapper-desktop/`**: Endpoint-owned remote desktop, reached as
-  `pb_mapper::desktop`; how it works is in `docs/remote-desktop.md`
-  - `host.rs` (`host/builder.rs` its options and builder, `host/acceptor.rs`
-    each connection's handshake and session), `session.rs` (B-recv;
-    `session/sender.rs` B-send; `session/shapes.rs` the host's table of the
-    64 pointer-shape slots the viewer holds, in B-send, so a definition is
-    never lost to a newer report), `shared.rs`: The host, its room of up to
-    four concurrent viewers (`MAX_VIEWERS = 4`), and each session's network
-    side, B-recv and B-send over TLS; `shared.rs` states the lock discipline
-    and holds the lock-free room epoch and `PeerCursorSnapshot`
-  - `worker.rs` (`worker/`: capture, per-viewer input lanes and control grants,
-    the
-    pointer reports, the drag-start hold, display modes, the host's displays
-    and a viewer's switch between them, the one-second
-    statistics window and the pace cap at the encoder's throughput),
-    `pacer.rs`, `scheduler.rs`, `lane.rs`: Thread C, the
-    one desktop-bound thread (one capture and encode fanned out across active
-    viewers as `FrameBytes::Owned` for one or zero-copy `FrameBytes::Shared`
-    for several, plus input), its pacing, its one wait, and the input lanes
-    from B-recv
-  - `timer.rs`: Fine process timers, held while a session captures; on
-    Windows `platform/windows/timer.rs` (the power-throttling opt-out and
-    `timeBeginPeriod`), on macOS `platform/macos/timer.rs` (App Nap held
-    off, and the declaration that lit a sleeping display given back; the
-    kernel still coalesces the process's timers, which thread C's own
-    waiter avoids)
-  - `credit.rs`, `qos.rs`, `idr.rs`, `outgoing.rs`: Receipt credit, delay-based
-    QoS (`qos/receipt_rate.rs`, the receipt-driven rate control that cuts bits
-    per frame within a round trip; `qos/sim.rs`, a test-only closed loop of
-    it), on-demand IDRs, and the hand-off from thread C to B-send
-  - `scale.rs`: How a captured picture becomes the encoded one, pure and
-    tested on every platform: the quarter turn that stands a rotated
-    display's picture upright, the size a turned display is captured at
-    given its mode, the region of the capture each turn keeps, and whether
-    the encoded size is a crop of an odd edge or a scaling
-  - `protocol.rs`, `wire.rs`, `invite.rs`, `security.rs`, `auth.rs`: Protocol v2
-    (ALPN `pb-mapper/desktop/2`), invitations, certificate pinning, and the
-    input authorisation ledger
-  - `video.rs`, `status.rs`: What a session's video is (`VideoCodec`,
-    `QualityPreset`, `VideoLimits`, `Resolution`, the encoded units) and the
-    bounds they share; `HostStatus` and what it holds. Both are re-exported
-    at the crate root
-  - `viewer/`: The viewer — `mod.rs` connects, `session.rs` runs its network
-    session, `config.rs` is what it offers, `outbound.rs` what it sends in
-    priority order, `recovery.rs` and `fps_cap.rs` its keyframe recovery and
-    frame-rate cap, which the window's display bounds
-    (`Viewer::set_display_refresh`), `stats.rs` and `status.rs` what it
-    reports — and in
-    `sink.rs` its one hand-off to a native consumer, which is also where a
-    presentation is validated. A direct path's `ViewerLink` carries its
-    `transport`; over TCP its round trips are only the handshake's
-  - `backend.rs`: The public seam between thread C and what captures and
-    injects for it: `Backend` (object-safe, not `Send`; `Box<B>` forwards
-    every method under `#[deny(clippy::missing_trait_methods)]`, as every
-    forwarding impl does), `Description`, `BackendCaps`, `HostOs`,
-    `CursorMode`, `Waker`, and typed failures — `BackendError` carries a
-    `FailureKind` inside the `io::Error`, and `failure_kind` reads it back;
-    match kinds, never text
-  - `launch.rs`: `Launch` and `Launcher<B, F>`. One `Launch::prepare` per
-    admitted session is the only dynamic call on a host's session path;
-    thread C is `Engine<B: Backend>` on a concrete backend
-  - `native.rs`: `PlatformBackend<P>`, the neutral glue that drives any
-    platform's parts with static calls (desktop checks, held-input release,
-    input validation, the video source's lifetime, the display-mode guard),
-    and the opaque public `NativeBackend` / `native_backend()` that benches
-    and decorators compose
-  - `platform/`: `Platform` and its parts (`pub(crate)`), chosen once at
-    compile time: `Current` is `windows::Windows` on Windows,
-    `macos::Macos` on macOS and the uninhabited `unsupported::Unsupported`
-    elsewhere. No platform `cfg` above this module, except the viewer's
-    Android 60 fps rule, the `windows` re-export and the macOS Keychain
-    sealer in `trust.rs`. `host_support()` replaces the old `capabilities()`,
-    and on macOS carries `permissions` (`HostPermissions`), which
-    `request_permission(Permission)` asks the owner for; `displays()` lists
-    displays, chosen by `DisplaySelection` with the device name
-    (`\\.\DISPLAYn`, or a Mac display's UUID) as the stable key.
-    `CursorSource` reads the pointer and, where `SHAPES`, its shape;
-    `Injector` takes keys, text (never `\n`, `\r` or `\t`: the neutral
-    `Input::typed` taps Enter and Tab) and, where `PHYSICAL_KEYS`, keys by
-    place. `synthetic.rs` is the test platform (pulled or pushed encoder,
-    shapes, a log of what it typed). `login.rs`, pure and tested on every
-    platform, says what the Windows background service's tick asks about
-    its owner's login: the token and SID in full, a session query every
-    5 s, or nothing. `awake.rs`, pure and tested on every platform too, is
-    when the Windows host keeps the display and the system awake, and the
-    watchdog's loop that decides it: from the first capture after an idle
-    spell until 2 s after the last. How to add Linux or Android is
-    "Platforms" in `docs/remote-desktop.md`
-  - `platform/windows/`: the ordinary desktop, `video/` (Desktop
-    Duplication → D3D11 → Media Foundation H.265 or H.264, the fused
-    `VideoSource`: the `Encoder` in `mod.rs`, its capture thread in
-    `capture_thread.rs`, which thread C arms when its tick finds nothing new
-    and which waits for DXGI's next present, converts it and wakes thread C
-    (on `codec/present_waiter.rs`, neutral and tested everywhere), the
-    Media Foundation encoder in `codec.rs`, whose watcher thread waits for
-    the MFT's events and wakes thread C, the D3D11 video processor in
-    `converter.rs`, which turns, crops or scales each picture into its NV12
-    sample, the HDR tone map in `tonemap.rs`, which draws each picture of an
-    FP16 (Windows HDR) desktop as SDR at the display's SDR white level
-    before the video processor converts it and, failing alike each time,
-    turns FP16 duplication off for the process, the per-adapter H.265 probe in `probe.rs`; H.265 only for a viewer that lists `h265`, on a GPU
-    whose hardware HEVC encoder passes a probe kept per adapter, and one
-    encoder failure turns it off for the process; H.264 in a High profile
-    with CABAC, Baseline where the encoder refuses High or may reorder in
-    it, and for the process once a High encoder failed or reordered in
-    it), `gpu_priority`
-    (the capture device's GPU thread priority and the process's GPU
-    scheduling class, raised while an encoder that asks for it lives),
-    `input` (enigo, and
-    `SendInput` for absolute moves and physical keys' scancodes), `pointer`
-    (what `input` and `cursor` share of a move: the injected pixel until it
-    shows, the move's absolute coordinate, and placing the pointer while a
-    window that UIPI keeps moves from, or that was in front when `SendInput`
-    refused one, stays there), `cursor` (the shape once per
-    new `HCURSOR`: kinds from the `LoadCursorW` handles, bitmaps from
-    `GetIconInfo`/`GetDIBits`), `still`, `waiter`, `timer`, `power` (the
-    display and system power request a watchdog thread holds while capture
-    calls and pointer reads touch it, and the wake of a dark display), `mf`,
-    `dpapi` (the one DPAPI call every Windows store uses), `win32` (the
-    Win32 glue the host and the helper share), `modes.rs` and `helper/`
-  - `platform/macos/` (macOS 12.3 or later; compiled, linked and
-    unit-tested in CI, with capture and streaming verified on an M3 Pro): `mod.rs`
-    (`Macos`, its `support()` and the Screen Recording and Accessibility
-    permissions), `capture.rs` (ScreenCaptureKit, its minimum interval
-    changed live, and the display's refresh) and `encoder.rs`
-    (`VTCompressionSession`, every call on its own submit thread, which
-    thread C hands pictures, bitrates and expected frame rates through a
-    one-slot mailbox;
-    low-latency rate control with QP up to 51, and its dropped pictures
-    counted) fused
-    in `video.rs`, which pushes, holds VideoToolbox to two units in
-    flight and keeps both for a new frame-rate limit; `frame.rs` (a size
-    not a multiple of 16 coded padded to one, the capture drawn into its
-    top left and the SPS cropping the rest); `cadence.rs` (the
-    interval between pictures from the refresh and the pace, and when it
-    changes); `desktop.rs`
-    (displays by UUID, the lock and console check), `geometry.rs` (points
-    and pixels), `input.rs` (`CGEvent`), `clicks.rs`, `keys.rs` (`Key` and
-    HID usages to `kVK_*`), `cursor.rs` (position, and the shape when the
-    cursor seed moves), `pointer.rs` (the move `input.rs` and `cursor.rs`
-    share), `pixels.rs`, `modes.rs` and `mode_list.rs`
-    (app-only Core Graphics modes), `still.rs` (`SCScreenshotManager`),
-    `timer.rs` (App Nap held off), `power.rs` (a sleeping display lit by a
-    declaration of local user activity, not the built-in panel behind a
-    closed lid) and `wake.rs` (its pure rules: at most once every 2 s, and
-    a display that turns off under capture only after 1 s),
-    `waiter.rs` (thread C's wait: a kqueue
-    timer marked `NOTE_CRITICAL`, which the kernel does not coalesce, and a
-    user event for the wake), `keychain.rs`, `cf.rs` (Core Foundation
-    glue, symbols looked up at run time). Its pure modules build and are
-    tested everywhere; `tests.rs` runs only on macOS, and its ignored
-    `video_toolbox_rate_model_*` measure VideoToolbox's rate model, and
-    `video_toolbox_submit_blocking` and `video_toolbox_in_flight` what a
-    submit costs thread C and what VideoToolbox's queue costs a unit,
-    `sck_cadence` how ScreenCaptureKit gates pictures by the interval,
-    `sck_held_back_change` whether it delivers a change it held back, and
-    `sck_display_lookup` what finding a display and reading its refresh
-    cost;
-    `vt_measure.rs`, test-only too, holds the ignored measurements of its
-    rate control (drops, resubmits, 120 FPS, a bitrate cut)
-  - `platform/windows/helper/`: The opt-in UAC/Winlogon service —
-    `service.rs`; the workers it starts (`worker.rs`, `child.rs`) and a
-    worker's binding to the input desktop (`binding.rs`); `pipe.rs`, and
-    `transfer.rs` (the pipes' quotas and the service's relay buffers);
-    `install.rs` and `readiness.rs` (whether the installed helper can be used
-    or is offered Update); `background.rs` and `background/`, its own host
-    and that host's grant at rest; `os/`, its Win32 glue by concern. The
-    service side and the `pb-mapper-desktop-helper` binary need `--features
-    windows-helper`. `HELPER_PROTOCOL` (now 13) and the `.v<n>` pipe names
-    change together; an installed helper of another protocol, or of another
-    build (its executable differs from the one bundled with the app), is
-    offered Update. Protocol 13 adds the background host’s keep-awake setting
-    and an operation to change it during sharing. Starting with protocol 12,
-    the worker pushes between its answers,
-    every record tagged by `kind` (`oop/proto.rs`'s `Record`: `reply`,
-    `unit` with its bytes, `failed`, `pending`, `fresh`, `pointer`); `Request::Stream`
-    turns the pushes for a streaming host on and off; `Request::Video` lost
-    `submit` and `wait_ms`, and its answer dates the picture it submitted
-    (`presented_ago_us`, `presented_count`); `Input::Scroll` inside
-    `Request::Input`, and `StartCaps.hires_wheel`, whether the worker
-    injects it. The worker's loop
-    (`oop/server.rs`'s `work`) waits on the wake its encoder and capture
-    thread share with the exchange, and the app's `RemoteBackend` keeps one
-    I/O thread that demultiplexes answers and pushes in order, so thread C
-    neither polls nor long-polls the worker; a pushed pointer that changed
-    wakes thread C, which samples it at once (`Backend::cursor_changed`).
-    Protocol 11: `Request::Adapter` and `Response.adapter`,
-    the GPU and driver that drive the worker's display (`AdapterKey`, named
-    by the platform through `oop/server.rs`'s `NamedAdapter`), asked only
-    for a viewer that decodes H.265; the `H265` answer names the GPU only
-    when it is that GPU's probe, and `oop/client.rs` keeps it under that GPU
-    for the host's process, so a later worker on it is not asked again.
-    Protocol 10: `Response.submitted`, `false` only in the answer to a
-    capture whose source had no new picture, so thread C keeps its tick
-    armed and polls; absent means the tick was spent. Protocol 9:
-    `HostStatus.viewers` across the background host's status pipe
-    (`HostStatus.viewer` remains the primary entry).
-    Protocol 8: `Request::CursorShape`, `shape_serial` on
-    every answer that observed the pointer once shapes were asked for, the
-    shape's `ShapeHeader` with its bitmap as the byte record (one round trip
-    per new shape), `Input::PhysicalKey` inside `Request::Input`, and
-    `StartCaps.{cursor_shapes, physical_keys}`. Protocol 7:
-    `Start`/`Attach` carry `display_device`;
-    `DisplayModes`, `SetDisplayMode`, `RestoreDisplayMode`; responses carry
-    `failure` (a `FailureKind`), `caps`, `modes`, `restored`. A worker exits 3
-    with modes outstanding, and the service then runs `helper restore
-    <session>` (10 min), as it does at its start for any journal left; it
-    ends that run only once a new worker in the session has attached.
-    `Start` and the display-mode calls are bounded by 20 s
-    (`MODE_TIMEOUT`), every other call by 3 s
-  - `oop/`: the out-of-process backend over any byte transport: `proto`,
-    `ipc` framing, `RemoteBackend` (client, with the I/O thread that owns
-    the transport and keeps what the worker pushed) and `serve<B>`, the
-    worker's loop `work` and `exchange` (worker), tested on every target
-    over `tokio::io::duplex` against the same loop on the synthetic
-    platform. Both ends validate input; neither check may go
-  - `privileged/`: the public helper facade on every target —
-    `support()`, and on Windows `status`, `request_installation`,
-    `background::{configure, adopt, Options::resume, …}` (the app's
-    hand-off to the service) and `background::{readiness, status_of}` (a
-    status read that checks the helper once)
-  - `codec/`: neutral Annex B scanning and keyframe detection
-    (`annexb.rs`, which keeps the parameter sets and sends an H.264 SPS
-    rewritten when it leaves picture reordering open), the H.264 SPS
-    reader and writer that rewrite uses, which also crops an H.264 or
-    H.265 SPS to the top left of a padded picture for the macOS encoder
-    (`sps.rs`), length-prefixed
-    (AVCC/HVCC) samples to Annex B (`avcc.rs`, for VideoToolbox), and the
-    encoder rules both platforms
-    share (`pipeline.rs`: late output, first-submit and output waits,
-    liveness, what an H.265 failure is), when a picture the encoder dropped
-    is sent again and which unit is a duplicate (`resubmit.rs`, used by the
-    macOS encoder); `present_waiter.rs`, the thread a push capture source's
-    pictures come from while thread C's tick wants one (the Windows host's
-    DXGI capture), with thread C's rule for when it needs that source again;
-    `refine.rs`, when a still picture is repeated (a refinement burst at the
-    capture pace after a picture its budget limited stops changing, on an
-    encoder that earned it, then liveness);
-    `rate_fit.rs`, test-only, fits a pace sweep to a rate model for the
-    macOS encoder's measurement and, by path, `video_bench --pace`
-  - `input/`: the input vocabulary a controlling viewer sends (`Input`,
-    `Button`, `Key`, `InputEvent`, `DoubleClickGuard`; `Input` and `Key` are
-    `#[non_exhaustive]`, and `Input::PhysicalKey` carries a USB HID usage,
-    0x04 to 0xE7, sent only to a host that listed `physical_keys`, and
-    `Input::Scroll` 1/120 of a notch, sent only to one that listed
-    `wheel_hires`) and the neutral rules every platform's injector follows:
-    held-input release (`held.rs`, physical keys included), text as runs
-    with one Enter or Tab per line break or tab (`Input::typed`), whole
-    steps out of scroll units (`ScrollCarry`), and cursor confinement, the
-    pointer's shape and the pointer a posted move leaves (`cursor.rs`:
-    `CursorShape`, `CursorKind`, the scale-down to 256 a side; `Pointer`,
-    the injected pixel until the OS shows it, which the Windows and macOS
-    hosts share)
-  - `modes.rs`: display modes, platform-neutral — `Mode`, `ModeList`
-    (`fit_local`: the local size if listed, else the largest inside it
-    within 2 % of its shape), `ModeTarget`, `DisplayModeError`; the journal
-    (`display-modes.json` in the host's state directory, written durably
-    before any change), the per-display claims of one process (the first
-    original and the latest mode set; the last holder restores), `recover`,
-    which replays an entry only in the scope it was made in
-    (`DisplayModes::scope`: the login and the monitor) and drops one for a
-    display that is gone, and `SETTLE` (3 s after a change,
-    `display_changing`)
-  - `platform/windows/modes.rs`: `WinModes` over `EnumDisplaySettingsExW` /
-    `ChangeDisplaySettingsExW` — `CDS_TEST`, then dynamic (`dwFlags` 0),
-    never `CDS_UPDATEREGISTRY` or `CDS_GLOBAL`; a NULL `DEVMODE` puts the
-    registry mode back. `filter_modes` is the pure filter (depth,
-    orientation, ≥ 800×600, 64 at most)
-  - A mode change (远程分辨率, Remote resolution) needs the `display_mode`
-    capability on both ends and control; the owner's
-    `Host::restore_display_mode` needs neither. The host restores at session
-    end, on revoke and on the owner's Restore — never on release, pause or a
-    fresh grant — and never fights a mode the owner set meanwhile.
-    `recover_display_modes(state_dir)` replays a journal a crashed host
-    left; every `Host` start does it too, and after each session, backing
-    off from 2 s to a minute
-  - A display switch (远程显示器, Remote display) needs the `display_switch`
-    capability on both ends and control. Only a `PlatformBackend` built by
-    `open` lists it (the app's own host on macOS and Windows); the helper's
-    worker, `RemoteBackend` and the fallback caps do not.
-    `worker/displays.rs` keeps the room's `DisplayList` (16 at most), read
-    on context changes and every 2 s, only while a viewer reads it, and runs
-    `select_display`: a changed mode goes back, `Backend::select_display`
-    opens the platform's parts again for the new display, and the context
-    check that follows gives every viewer a new generation from an IDR. A
-    new room shares the host's configured display again
-  - `Resolution::default()` is `Native` (the display's own size, up to
-    3840×2160); `ViewerConfig::for_decoders(Decoders, …)` makes the offer —
-    H.265 wherever its decoder exists, then H.264, else JPEG — and
-    `VideoLimits::clamped` fits the limits inside the first decoder's largest
-    picture, long edge against long edge
-  - Hosts start with `Host::builder` / `Host::start(client, HostOptions::new
-    (service))`, whose defaults are the tunnel's: LAN first, then direct,
-    then the relay, and `lan_tcp` on. `Host::{identity, restart_on,
-    switch_display, rename}` and `privileged::background::adopt` hold what
-    the FFI used to
-  - `supervisor.rs`: `RetryPolicy`, the pure `Reconnect` (the app's Dart
-    policy: backoff 1, 2, 4, 8, 15 s within 120 s; `protocol` at most 3 in a
-    row; a 5 s stall; one H.265 → H.264 fallback) and `Supervisor`, which
-    connects, waits on each viewer and keeps the control choice and preset.
-    The app keeps its own Dart policy; this serves SDK integrators
-  - `trust.rs`: `Sealer`, `CurrentUser` (current-user DPAPI under the app's
-    constants), `Keychain` (macOS: AES-256-GCM under a key the login
-    Keychain keeps), `RelayScope`, `Remembered<T>`, `TrustFile<S, T>` — the app's
-    `desktop-trust.dpapi` format plus `display_device` — and
-    `write_durably`, which the display-mode journal also writes through;
-    `F/desktop/trust.rs` is a thin wrapper over `TrustFile<CurrentUser,
-    Settings>`
-  - `watch.rs`: `Host::watch`, `Viewer::watch` — status as a
-    `tokio::sync::watch`, sent when it changes, per-frame fields aside,
-    ending with the host or viewer; and `Host::changes` (`HostChanges`), a
-    wake with no status that the host and its sessions bump where what the
-    status shows changes, so nothing samples an idle host
-  - `mapping.rs`: `DesktopView::display_point`, `Input::text_chunks`
-  - `tests.rs`, `tests/session.rs`: Tests over a real relay and TLS, the second
-    end to end; `slow_link.rs`: the ignored acceptance cases; `test_util.rs`:
-    what the crate's own tests share (`until`, `Presenting`, the `Pixel`
-    backend). `host/`, `session/`, `viewer/` and `worker/` keep their own
-    `tests.rs`
-  - `examples/`: Capture, transport and viewer probes, `video_bench` (the
-    Windows capture and encode benchmark, which also counts the encoder's
-    calls: allocations, time and thread cycles per unit), `host_send_bench`
-    (a relay, a host with a synthetic encoder and a viewer in one process,
-    counting allocations per video unit), `direct_cc_bench` (Cubic against
-    BBR for synthetic video under the host's credit window, over two quinn
-    endpoints with the direct transport joined by the testkit's
-    `lossy_quic_pair`),
-    `pipe_relay_bench` (the helper's
-    unit path through two named pipes and a service-style relay, on Windows:
-    time per unit, pushed as protocol 12 sends it or answered as protocol 11
-    did, and the writes and reads each took), `deployed` (the selftest, native
-    size by default), `input_acceptance/` (native input into a window of its
-    own, on Windows: Unicode text, line breaks, physical keys and an input
-    method's composition, and the pointer's shapes over it) and
-    `display_mode_probe/`, the hardware acceptance of
-    display modes, which changes the display it runs on; `probe_support/`
-    holds what the probes share (their relay configuration, `--name value`
-    options and SDK clients)
+- **The remote desktop** (`pb-mapper-desktop*/`): Endpoint-owned, reached as
+  `pb_mapper::desktop`; how it works is in `docs/remote-desktop.md`. Seven
+  crates, whose graph is under Project Structure; each path below is under
+  its crate's `src/`
+  - **`pb-mapper-desktop-proto/`**: What both ends say to each other, with
+    no I/O and nothing else of pb-mapper
+    - `protocol.rs`, `invite.rs`: Protocol v2 (ALPN `pb-mapper/desktop/2`),
+      the timeouts and bounds both ends keep, `HostOs`, and invitations,
+      which keep their own copy of the relay's temporary-credential prefix
+      (a host test pins it to `pb-mapper-core`'s)
+    - `video.rs`: What a session's video is (`VideoCodec`,
+      `QualityPreset`, `VideoLimits`, `Resolution`, the encoded units) and the
+      bounds they share
+    - `input/`: the input vocabulary a controlling viewer sends (`Input`,
+      `Button`, `Key`, `InputEvent`, `DoubleClickGuard`; `Input` and `Key` are
+      `#[non_exhaustive]`, and `Input::PhysicalKey` carries a USB HID usage,
+      0x04 to 0xE7, sent only to a host that listed `physical_keys`, and
+      `Input::Scroll` 1/120 of a notch, sent only to one that listed
+      `wheel_hires`) and the neutral rules every platform's injector follows:
+      held-input release (`held.rs`, physical keys included), text as runs
+      with one Enter or Tab per line break or tab (`Input::typed`), whole
+      steps out of scroll units (`ScrollCarry`), and cursor confinement, the
+      pointer's shape and the pointer a posted move leaves (`cursor.rs`:
+      `CursorShape`, `CursorKind`, the scale-down to 256 a side; `Pointer`,
+      the injected pixel until the OS shows it, which the Windows and macOS
+      hosts share)
+    - `modes.rs`: display modes as the protocol carries them — `Mode`,
+      `ModeList` (`fit_local`: the local size if listed, else the largest
+      inside it within 2 % of its shape), `ModeTarget`, `DisplayModeError`
+  - **`pb-mapper-desktop-codec/`**: The bitstream and the encoder rules both
+    platforms share, pure and tested on every platform
+    - Neutral Annex B scanning and keyframe detection
+      (`annexb.rs`, which keeps the parameter sets and sends an H.264 SPS
+      rewritten when it leaves picture reordering open), the H.264 SPS
+      reader and writer that rewrite uses, which also crops an H.264 or
+      H.265 SPS to the top left of a padded picture for the macOS encoder
+      (`sps.rs`; `sps/avc.rs` and `sps/hevc.rs` each codec's SPS, `sps/bits.rs`
+      the RBSP's bits), length-prefixed
+      (AVCC/HVCC) samples to Annex B (`avcc.rs`, for VideoToolbox), and the
+      encoder rules both platforms
+      share (`pipeline.rs`: late output, first-submit and output waits,
+      liveness, what an H.265 failure is), when a picture the encoder dropped
+      is sent again and which unit is a duplicate (`resubmit.rs`, used by the
+      macOS encoder); `refine.rs`, when a still picture is repeated (a refinement burst at the
+      capture pace after a picture its budget limited stops changing, on an
+      encoder that earned it, then liveness);
+      `rate_fit.rs`, hidden from the docs, fits a pace sweep to a rate model
+      for the macOS encoder's measurement and `video_bench --pace`
+    - `scale.rs`: How a captured picture becomes the encoded one, pure and
+      tested on every platform: the quarter turn that stands a rotated
+      display's picture upright, the size a turned display is captured at
+      given its mode, the region of the capture each turn keeps, and whether
+      the encoded size is a crop of an odd edge or a scaling
+  - **`pb-mapper-desktop-qos/`**: `credit.rs` (receipt credit), the
+    delay-based QoS controller at the crate root (`presets.rs`,
+    `receipts.rs`, `probes.rs`, `tick.rs`), `receipt_rate.rs` (the
+    receipt-driven rate control that cuts bits per frame within a round
+    trip; `receipt_rate/measure.rs` what the receipts show of the link,
+    `receipt_rate/raise.rs` the raises), `oneway.rs` (the queue toward the
+    viewer from its arrival times), `outgoing.rs` (what the controller reads
+    of the hand-off to B-send) and `sim.rs`, a test-only closed loop of it
+  - **`pb-mapper-desktop-transport/`**: `wire.rs`, `security.rs`: A
+    session's records over TLS, and the host's certificate identity
+    (`HostIdentity`) and its pinning
+  - **`pb-mapper-desktop-host/`**: The host
+    - `host.rs` (`host/builder.rs` its options and builder, `host/acceptor.rs`
+      each connection's handshake and session, `host/room.rs` the sessions
+      that share one thread C, a slot each, with a slot's standby), `session.rs` (B-recv;
+      `session/sender.rs` B-send; `session/shapes.rs` the host's table of the
+      64 pointer-shape slots the viewer holds, in B-send, so a definition is
+      never lost to a newer report), `shared.rs`: The host, its room of up to
+      four concurrent viewers (`MAX_VIEWERS = 4`), and each session's network
+      side, B-recv and B-send over TLS; `shared.rs` states the lock discipline
+      and holds the lock-free room epoch and `PeerCursorSnapshot`
+    - `worker.rs` (`worker/`: capture, the viewers' slots, per-viewer input
+      lanes and control grants, the pointer reports and the other viewers'
+      pointers, the drag-start hold, display modes, the host's displays
+      and a viewer's switch between them, the one-second
+      statistics window and the pace cap at the encoder's throughput),
+      `pacer.rs`, `scheduler.rs`, `lane.rs`: Thread C, the
+      one desktop-bound thread (one capture and encode fanned out across active
+      viewers as `FrameBytes::Owned` for one or zero-copy `FrameBytes::Shared`
+      for several, plus input), its pacing, its one wait, and the input lanes
+      from B-recv
+    - `timer.rs`: Fine process timers, held while a session captures; on
+      Windows `platform/windows/timer.rs` (the power-throttling opt-out and
+      `timeBeginPeriod`), on macOS `platform/macos/timer.rs` (App Nap held
+      off, and the declaration that lit a sleeping display given back; the
+      kernel still coalesces the process's timers, which thread C's own
+      waiter avoids)
+    - `auth.rs`, `idr.rs`, `outgoing.rs`, `status.rs`: The input
+      authorisation ledger, on-demand IDRs, the hand-off from thread C to
+      B-send, and `HostStatus` and what it holds
+    - `backend.rs`: The public seam between thread C and what captures and
+      injects for it: `Backend` (object-safe, not `Send`; `Box<B>` forwards
+      every method under `#[deny(clippy::missing_trait_methods)]`, as every
+      forwarding impl does), `Description`, `BackendCaps`, `HostOs`,
+      `CursorMode`, `Waker`, and typed failures — `BackendError` carries a
+      `FailureKind` inside the `io::Error`, and `failure_kind` reads it back;
+      match kinds, never text
+    - `launch.rs`: `Launch` and `Launcher<B, F>`. One `Launch::prepare` per
+      admitted session is the only dynamic call on a host's session path;
+      thread C is `Engine<B: Backend>` on a concrete backend
+    - `native.rs`: `PlatformBackend<P>`, the neutral glue that drives any
+      platform's parts with static calls (desktop checks, held-input release,
+      input validation, the video source's lifetime, the display-mode guard),
+      and the opaque public `NativeBackend` / `native_backend()` that benches
+      and decorators compose
+    - `platform/`: `Platform` and its parts (`pub(crate)`), chosen once at
+      compile time: `Current` is `windows::Windows` on Windows,
+      `macos::Macos` on macOS and the uninhabited `unsupported::Unsupported`
+      elsewhere. No platform `cfg` above this module, except the viewer's
+      Android 60 fps rule, the `windows` re-export and the macOS Keychain
+      sealer in `trust.rs`. `host_support()` replaces the old `capabilities()`,
+      and on macOS carries `permissions` (`HostPermissions`), which
+      `request_permission(Permission)` asks the owner for; `displays()` lists
+      displays, chosen by `DisplaySelection` with the device name
+      (`\\.\DISPLAYn`, or a Mac display's UUID) as the stable key.
+      `CursorSource` reads the pointer and, where `SHAPES`, its shape;
+      `Injector` takes keys, text (never `\n`, `\r` or `\t`: the neutral
+      `Input::typed` taps Enter and Tab) and, where `PHYSICAL_KEYS`, keys by
+      place. `synthetic.rs` is the test platform (pulled or pushed encoder,
+      shapes, a log of what it typed). `login.rs`, pure and tested on every
+      platform, says what the Windows background service's tick asks about
+      its owner's login: the token and SID in full, a session query every
+      5 s, or nothing. `awake.rs`, pure and tested on every platform too, is
+      when the Windows host keeps the display and the system awake, and the
+      watchdog's loop that decides it: from the first capture after an idle
+      spell until 2 s after the last. How to add Linux or Android is
+      "Platforms" in `docs/remote-desktop.md`
+    - `platform/windows/`: the ordinary desktop, `video/` (Desktop
+      Duplication → D3D11 → Media Foundation H.265 or H.264, the fused
+      `VideoSource`: the `Encoder` in `mod.rs`, opened in `open.rs`, fed in `submit.rs` and
+      drained in `drain.rs`, its capture thread in
+      `capture_thread.rs`, which thread C arms when its tick finds nothing new
+      and which waits for DXGI's next present, converts it and wakes thread C
+      (on `codec/present_waiter.rs`, neutral and tested everywhere), the
+      Media Foundation encoder in `codec.rs`, which `codec/open.rs` finds and
+      sets up and whose watcher thread (`codec/events.rs`) waits for the MFT's
+      events and wakes thread C, the D3D11 video processor in
+      `converter.rs`, which turns, crops or scales each picture into its NV12
+      sample, the HDR tone map in `tonemap.rs`, which draws each picture of an
+      FP16 (Windows HDR) desktop as SDR at the display's SDR white level
+      before the video processor converts it and, failing alike each time,
+      turns FP16 duplication off for the process, the per-adapter H.265 probe in `probe.rs`; H.265 only for a viewer that lists `h265`, on a GPU
+      whose hardware HEVC encoder passes a probe kept per adapter, and one
+      encoder failure turns it off for the process; H.264 in a High profile
+      with CABAC, Baseline where the encoder refuses High or may reorder in
+      it, and for the process once a High encoder failed or reordered in
+      it), `gpu_priority`
+      (the capture device's GPU thread priority and the process's GPU
+      scheduling class, raised while an encoder that asks for it lives),
+      `input` (enigo, and
+      `SendInput` for absolute moves and physical keys' scancodes), `pointer`
+      (what `input` and `cursor` share of a move: the injected pixel until it
+      shows, the move's absolute coordinate, and placing the pointer while a
+      window that UIPI keeps moves from, or that was in front when `SendInput`
+      refused one, stays there), `cursor` (the shape once per
+      new `HCURSOR`: kinds from the `LoadCursorW` handles, bitmaps from
+      `GetIconInfo`/`GetDIBits`), `still`, `waiter`, `timer`, `power` (the
+      display and system power request a watchdog thread holds while capture
+      calls and pointer reads touch it, and the wake of a dark display), `mf`,
+      `dpapi` (the one DPAPI call every Windows store uses), `win32` (the
+      Win32 glue the host and the helper share), `modes.rs` and `helper/`
+    - `platform/macos/` (macOS 12.3 or later; compiled, linked and
+      unit-tested in CI, with capture and streaming verified on an M3 Pro): `mod.rs`
+      (`Macos`, its `support()` and the Screen Recording and Accessibility
+      permissions), `capture.rs` (ScreenCaptureKit, its minimum interval
+      changed live, and the display's refresh; `capture/content.rs` the
+      shareable content, a display's filter and the failures a session reads) and `encoder.rs`
+      (`VTCompressionSession`, its properties in `encoder/session.rs`, every
+      call on its own submit thread (`encoder/submit.rs`), which
+      thread C hands pictures, bitrates and expected frame rates through a
+      one-slot mailbox;
+      low-latency rate control with QP up to 51, its dropped pictures
+      counted, and its output callback in `encoder/output.rs`) fused
+      in `video.rs`, which pushes, holds VideoToolbox to two units in
+      flight and keeps both for a new frame-rate limit; `frame.rs` (a size
+      not a multiple of 16 coded padded to one, the capture drawn into its
+      top left and the SPS cropping the rest); `cadence.rs` (the
+      interval between pictures from the refresh and the pace, and when it
+      changes); `desktop.rs`
+      (displays by UUID, the lock and console check), `geometry.rs` (points
+      and pixels), `input.rs` (`CGEvent`), `clicks.rs`, `keys.rs` (`Key` and
+      HID usages to `kVK_*`), `cursor.rs` (position, and the shape when the
+      cursor seed moves), `pointer.rs` (the move `input.rs` and `cursor.rs`
+      share), `pixels.rs`, `modes.rs` and `mode_list.rs`
+      (app-only Core Graphics modes), `still.rs` (`SCScreenshotManager`),
+      `timer.rs` (App Nap held off), `power.rs` (a sleeping display lit by a
+      declaration of local user activity, not the built-in panel behind a
+      closed lid) and `wake.rs` (its pure rules: at most once every 2 s, and
+      a display that turns off under capture only after 1 s),
+      `waiter.rs` (thread C's wait: a kqueue
+      timer marked `NOTE_CRITICAL`, which the kernel does not coalesce, and a
+      user event for the wake), `keychain.rs`, `cf.rs` (Core Foundation
+      glue, symbols looked up at run time). Its pure modules build and are
+      tested everywhere; `tests.rs` runs only on macOS, and its ignored
+      `video_toolbox_rate_model_*` measure VideoToolbox's rate model, and
+      `video_toolbox_submit_blocking` and `video_toolbox_in_flight` what a
+      submit costs thread C and what VideoToolbox's queue costs a unit,
+      `sck_cadence` how ScreenCaptureKit gates pictures by the interval,
+      `sck_held_back_change` whether it delivers a change it held back, and
+      `sck_display_lookup` what finding a display and reading its refresh
+      cost;
+      `vt_measure.rs`, test-only too, holds the ignored measurements of its
+      rate control (drops, resubmits, 120 FPS, a bitrate cut)
+    - `platform/windows/helper/`: The opt-in UAC/Winlogon service —
+      `service.rs`; the workers it starts (`worker.rs`, `child.rs`) and a
+      worker's binding to the input desktop (`binding.rs`); `pipe.rs`, and
+      `transfer.rs` (the pipes' quotas and the service's relay buffers);
+      `install.rs` and `readiness.rs` (whether the installed helper can be used
+      or is offered Update); `background.rs` and `background/`, its own host
+      and that host's grant at rest; `os/`, its Win32 glue by concern. The
+      service side and the `pb-mapper-desktop-helper` binary need `--features
+      windows-helper`. `HELPER_PROTOCOL` (now 13) and the `.v<n>` pipe names
+      change together; an installed helper of another protocol, or of another
+      build (its executable differs from the one bundled with the app), is
+      offered Update. Protocol 13 adds the background host’s keep-awake setting
+      and an operation to change it during sharing. Starting with protocol 12,
+      the worker pushes between its answers,
+      every record tagged by `kind` (`oop/proto.rs`'s `Record`: `reply`,
+      `unit` with its bytes, `failed`, `pending`, `fresh`, `pointer`); `Request::Stream`
+      turns the pushes for a streaming host on and off; `Request::Video` lost
+      `submit` and `wait_ms`, and its answer dates the picture it submitted
+      (`presented_ago_us`, `presented_count`); `Input::Scroll` inside
+      `Request::Input`, and `StartCaps.hires_wheel`, whether the worker
+      injects it. The worker's loop
+      (`oop/server.rs`'s `work`) waits on the wake its encoder and capture
+      thread share with the exchange, and the app's `RemoteBackend` keeps one
+      I/O thread that demultiplexes answers and pushes in order, so thread C
+      neither polls nor long-polls the worker; a pushed pointer that changed
+      wakes thread C, which samples it at once (`Backend::cursor_changed`).
+      Protocol 11: `Request::Adapter` and `Response.adapter`,
+      the GPU and driver that drive the worker's display (`AdapterKey`, named
+      by the platform through `oop/server.rs`'s `NamedAdapter`), asked only
+      for a viewer that decodes H.265; the `H265` answer names the GPU only
+      when it is that GPU's probe, and `oop/client.rs` keeps it under that GPU
+      for the host's process, so a later worker on it is not asked again.
+      Protocol 10: `Response.submitted`, `false` only in the answer to a
+      capture whose source had no new picture, so thread C keeps its tick
+      armed and polls; absent means the tick was spent. Protocol 9:
+      `HostStatus.viewers` across the background host's status pipe
+      (`HostStatus.viewer` remains the primary entry).
+      Protocol 8: `Request::CursorShape`, `shape_serial` on
+      every answer that observed the pointer once shapes were asked for, the
+      shape's `ShapeHeader` with its bitmap as the byte record (one round trip
+      per new shape), `Input::PhysicalKey` inside `Request::Input`, and
+      `StartCaps.{cursor_shapes, physical_keys}`. Protocol 7:
+      `Start`/`Attach` carry `display_device`;
+      `DisplayModes`, `SetDisplayMode`, `RestoreDisplayMode`; responses carry
+      `failure` (a `FailureKind`), `caps`, `modes`, `restored`. A worker exits 3
+      with modes outstanding, and the service then runs `helper restore
+      <session>` (10 min), as it does at its start for any journal left; it
+      ends that run only once a new worker in the session has attached.
+      `Start` and the display-mode calls are bounded by 20 s
+      (`MODE_TIMEOUT`), every other call by 3 s
+    - `oop/`: the out-of-process backend over any byte transport: `proto`,
+      `ipc` framing, `RemoteBackend` (`client.rs`, with the I/O thread in
+      `client/link.rs` that owns the transport and keeps what the worker
+      pushed) and `serve<B>`, the
+      worker's loop `work` and `exchange` (worker), tested on every target
+      over `tokio::io::duplex` against the same loop on the synthetic
+      platform. Both ends validate input; neither check may go
+    - `privileged/`: the public helper facade on every target —
+      `support()`, and on Windows `status`, `request_installation`,
+      `background::{configure, adopt, Options::resume, …}` (the app's
+      hand-off to the service) and `background::{readiness, status_of}` (a
+      status read that checks the helper once)
+    - `codec/`: The codec crate's modules where the platforms name them,
+      `codec_error`, and `present_waiter.rs`, the thread a push capture
+      source's pictures come from while thread C's tick wants one (the
+      Windows host's DXGI capture), with thread C's rule for when it needs
+      that source again
+    - `modes.rs`: the host's display modes, platform-neutral: the journal
+      (`display-modes.json` in the host's state directory, written durably
+      before any change), the per-display claims of one process (the first
+      original and the latest mode set; the last holder restores), `recover`,
+      which replays an entry only in the scope it was made in
+      (`DisplayModes::scope`: the login and the monitor) and drops one for a
+      display that is gone, and `SETTLE` (3 s after a change,
+      `display_changing`)
+    - `platform/windows/modes.rs`: `WinModes` over `EnumDisplaySettingsExW` /
+      `ChangeDisplaySettingsExW` — `CDS_TEST`, then dynamic (`dwFlags` 0),
+      never `CDS_UPDATEREGISTRY` or `CDS_GLOBAL`; a NULL `DEVMODE` puts the
+      registry mode back. `filter_modes` is the pure filter (depth,
+      orientation, ≥ 800×600, 64 at most)
+    - A mode change (远程分辨率, Remote resolution) needs the `display_mode`
+      capability on both ends and control; the owner's
+      `Host::restore_display_mode` needs neither. The host restores at session
+      end, on revoke and on the owner's Restore — never on release, pause or a
+      fresh grant — and never fights a mode the owner set meanwhile.
+      `recover_display_modes(state_dir)` replays a journal a crashed host
+      left; every `Host` start does it too, and after each session, backing
+      off from 2 s to a minute
+    - A display switch (远程显示器, Remote display) needs the `display_switch`
+      capability on both ends and control. Only a `PlatformBackend` built by
+      `open` lists it (the app's own host on macOS and Windows); the helper's
+      worker, `RemoteBackend` and the fallback caps do not.
+      `worker/displays.rs` keeps the room's `DisplayList` (16 at most), read
+      on context changes and every 2 s, only while a viewer reads it, and runs
+      `select_display`: a changed mode goes back, `Backend::select_display`
+      opens the platform's parts again for the new display, and the context
+      check that follows gives every viewer a new generation from an IDR. A
+      new room shares the host's configured display again
+    - Hosts start with `Host::builder` / `Host::start(client, HostOptions::new
+      (service))`, whose defaults are the tunnel's: LAN first, then direct,
+      then the relay, and `lan_tcp` on. `Host::{identity, restart_on,
+      switch_display, rename}` and `privileged::background::adopt` hold what
+      the FFI used to
+    - `trust.rs`: `Sealer`, `CurrentUser` (current-user DPAPI under the app's
+      constants), `Keychain` (macOS: AES-256-GCM under a key the login
+      Keychain keeps), `RelayScope`, `Remembered<T>`, `TrustFile<S, T>` — the app's
+      `desktop-trust.dpapi` format plus `display_device` — and
+      `write_durably`, which the display-mode journal also writes through;
+      `F/desktop/trust.rs` is a thin wrapper over `TrustFile<CurrentUser,
+      Settings>`
+    - `watch.rs` (and the viewer's): `Host::watch`, `Viewer::watch` — status
+      as a `tokio::sync::watch` (`pb_mapper_core::watch::sampled`), sent when it changes, per-frame fields aside,
+      ending with the host or viewer; and `Host::changes` (`HostChanges`), a
+      wake with no status that the host and its sessions bump where what the
+      status shows changes, so nothing samples an idle host
+  - **`pb-mapper-desktop-viewer/`**: The viewer
+    - `lib.rs` connects (`calls.rs` holds what an app asks of a running
+      viewer, `shared.rs` the state the API, the reader, the writer and the
+      sink share), `session.rs` runs its network session, `standby.rs` the
+      standby on the other path, `config.rs` is what it offers, `outbound.rs`
+      what it sends in priority order, `recovery.rs` and `fps_cap.rs` its
+      keyframe recovery and frame-rate cap, which the window's display bounds
+      (`Viewer::set_display_refresh`), `stats.rs` and `status.rs` what it
+      reports, and `sink.rs` its one hand-off to a native consumer, which is
+      also where a presentation is validated. A direct path's `ViewerLink` carries its
+      `transport`; over TCP its round trips are only the handshake's
+    - `Resolution::default()` is `Native` (the display's own size, up to
+      3840×2160); `ViewerConfig::for_decoders(Decoders, …)` makes the offer —
+      H.265 wherever its decoder exists, then H.264, else JPEG — and
+      `VideoLimits::clamped` fits the limits inside the first decoder's largest
+      picture, long edge against long edge
+    - `supervisor.rs`: `RetryPolicy`, the pure `Reconnect` (the app's Dart
+      policy: backoff 1, 2, 4, 8, 15 s within 120 s; `protocol` at most 3 in a
+      row; a 5 s stall; one H.265 → H.264 fallback) and `Supervisor`, which
+      connects, waits on each viewer and keeps the control choice and preset.
+      The app keeps its own Dart policy; this serves SDK integrators
+    - `mapping.rs`: `DesktopView::display_point`, `Input::text_chunks`
+  - **`pb-mapper-desktop/`**: Every item of the host, the viewer and the
+    protocol at the path it always had, the `pb-mapper-desktop-helper` binary
+    (`src/bin/helper.rs`, with `--features windows-helper`), the end to end
+    session tests and the examples
+    - `tests/session.rs` here and `tests.rs` in the host and the viewer: tests
+      over a real relay and TLS, the first end to end; the viewer's
+      `slow_link.rs`: the ignored acceptance cases; the host's `test_util.rs`
+      and the viewer's `test_support.rs`: what their tests share (`until`,
+      `Presenting`, the `Pixel` backend). The host and the viewer each list
+      the other as a path-only dev-dependency, which publishing drops, so
+      a test can run both ends. Their larger modules keep their own
+      `tests.rs` or `tests/`
+    - `examples/`: Capture, transport and viewer probes, `video_bench` (the
+      Windows capture and encode benchmark, which also counts the encoder's
+      calls: allocations, time and thread cycles per unit), `host_send_bench`
+      (a relay, a host with a synthetic encoder and a viewer in one process,
+      counting allocations per video unit), `direct_cc_bench` (Cubic against
+      BBR for synthetic video under the host's credit window, over two quinn
+      endpoints with the direct transport joined by the testkit's
+      `lossy_quic_pair`),
+      `pipe_relay_bench` (the helper's
+      unit path through two named pipes and a service-style relay, on Windows:
+      time per unit, pushed as protocol 12 sends it or answered as protocol 11
+      did, and the writes and reads each took), `deployed` (the selftest, native
+      size by default), `input_acceptance/` (native input into a window of its
+      own, on Windows: Unicode text, line breaks, physical keys and an input
+      method's composition, and the pointer's shapes over it) and
+      `display_mode_probe/`, the hardware acceptance of
+      display modes, which changes the display it runs on; `probe_support/`
+      holds what the probes share (their relay configuration, `--name value`
+      options and SDK clients)
 
 - **`pb-mapper/`**: The published SDK facade; `desktop` re-exports the
   remote desktop. `examples/desktop_{loopback,host,viewer,control,
@@ -1334,8 +1382,8 @@ docker-compose -f docker/docker-compose.yml up
 - **Widget Tests**: `flutter test` in ui/ directory
 - **Integration Tests**: `crates/pb-mapper-cli/tests/` — end-to-end tests built
   on `pb-mapper-testkit`
-- **Remote desktop (Rust)**: `cargo test -p pb-mapper-desktop -- --ignored
-  --nocapture slow_link` runs the ignored acceptance cases: a synthetic encoder
+- **Remote desktop (Rust)**: `cargo test -p pb-mapper-desktop-viewer --
+  --ignored --nocapture slow_link` runs the ignored acceptance cases: a synthetic encoder
   over a real relay and TLS on a shaped link, and over one direct-style QUIC
   connection through a lossy hop. CI does not run them. The host's
   capture, encoder and helper compile only on Windows, where CI's

@@ -2,6 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+- SDK: the remote desktop is now published as crates of its own. `pb-mapper-desktop-proto` holds the protocol, video, input and display-mode types the host and the viewer share, with no I/O; `pb-mapper-desktop-codec` the Annex B and SPS handling and the encoder rules; `pb-mapper-desktop-qos` the receipt credit and the QoS controller; `pb-mapper-desktop-transport` the records over TLS and the certificate pinning; `pb-mapper-desktop-host` and `pb-mapper-desktop-viewer` the two ends. `pb-mapper-desktop` and `pb_mapper::desktop` re-export every item at the path it had. An app that only views can depend on `pb-mapper-desktop-viewer` alone, without the host's capture, encoder and input dependencies. New: `pb_mapper_core::watch::sampled`, the status watch the host and the viewer share.
+
 ## [0.16.0] - 2026-12-02
 
 - A desktop viewer in control can now choose which of the remote computer's displays it sees and controls, from **Display → Remote display** (on a phone, **More → Remote display**). On a Mac with an external monitor, for example, either screen can be shared without reconnecting, and a screen unplugged while shared can be left for one still attached. The switch is live and applies to everyone viewing that computer; a resolution changed on the previous display goes back first, and once everyone has left, the next connection starts on the display picked on the host's card. Both computers need this version; a Windows computer shared through the desktop service keeps to the display picked on its card. Desktop protocol v2 gains the `display_switch` capability, `StateRecord::displays`, `ViewerMessage::SelectDisplay` and `NoticeCode::DisplaySwitchFailed`; SDK: `Viewer::select_display`, `DisplaySwitchError`, `ViewerStatus::displays`, `desktop::Backend::{displays, select_display}` and `BackendCaps::display_switch`.

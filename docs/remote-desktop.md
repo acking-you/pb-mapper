@@ -1102,7 +1102,15 @@ SoftwareSASGeneration or other security policy is changed.
 
 `pb_mapper::desktop` comes from optional `pb-mapper-desktop`, above
 `pb-mapper-client` in the crate DAG. Ordinary forwarding/relay builds do not
-include desktop capture, codec or input dependencies. Flutter opts in; the SDK
+include desktop capture, codec or input dependencies. `pb-mapper-desktop`
+re-exports three crates at the paths it always had: `pb-mapper-desktop-host`
+(the host and every platform), `pb-mapper-desktop-viewer` and
+`pb-mapper-desktop-proto` (the protocol, video, input and mode types both ends
+share, with no I/O). Below them, `pb-mapper-desktop-codec` holds the bitstream
+and the encoder rules, `pb-mapper-desktop-qos` the receipt credit and the QoS
+controller, and `pb-mapper-desktop-transport` the records over TLS and the
+certificate pinning. The host and the viewer never depend on each other
+outside tests. Flutter opts in; the SDK
 does not require Flutter or a POCOX runtime.
 
 - `Host::builder(HostOptions::new(service))` starts a host:
@@ -1471,10 +1479,13 @@ key codes, click counts, mode lists, un-premultiplying, when a sleeping
 display is lit) build and are tested on every platform.
 
 ```
-crates/pb-mapper-desktop/src/
-  backend.rs  native.rs  launch.rs  modes.rs     the seams and the glue
-  codec/{annexb,avcc,pipeline}.rs                Annex B and AVCC/HVCC, encoder rules
+crates/pb-mapper-desktop-proto/src/
   input/{held,cursor}.rs                         release obligation, confinement, shapes, settling moves
+crates/pb-mapper-desktop-codec/src/
+  {annexb,avcc,pipeline}.rs                      Annex B and AVCC/HVCC, encoder rules
+crates/pb-mapper-desktop-host/src/
+  backend.rs  native.rs  launch.rs  modes.rs     the seams and the glue
+  codec/present_waiter.rs                        a push source's capture thread
   oop/{proto,ipc,client,server}.rs               the out-of-process backend
   platform/mod.rs  unsupported.rs  waiter.rs     traits, Current, facade
   platform/windows/{desktop,input,pointer,cursor,still,waiter,timer,mf,dpapi,modes,win32}.rs
@@ -1991,7 +2002,7 @@ towards it: the viewer cannot tell that crop from a scaling without a new
 field on the wire, and a host that mapped clicks back could no longer reach
 the display's last column or row. The ignored test
 `the_video_processor_turns_crops_and_scales_as_the_geometry_says` (in
-`converter.rs`; `cargo test -p pb-mapper-desktop --all-features --lib
+`converter.rs`; `cargo test -p pb-mapper-desktop-host --all-features --lib
 converter -- --ignored` on a Windows machine with a GPU) checks the turn,
 the crop and a downscale on each hardware adapter's video processor with a
 synthetic picture, without a rotated display. The video processor is asked for
@@ -3210,11 +3221,12 @@ and without, at a nominal 60 FPS and 4 Mbit/s, paced at 60, 30, 15 and 5 FPS
 on synthetic IOSurface pictures covered in fresh grain, so no Screen
 Recording grant is needed. They print, for each step, the pictures submitted
 and the units out, the encoder's dwell and the bitrate against both models;
-the fitted model (the same ±25% classifier, `codec/rate_fit.rs`); the largest
+the fitted model (the same ±25% classifier, `pb-mapper-desktop-codec`'s
+`rate_fit.rs`); the largest
 unit after a 1 s pause; each encoder's `macos_encoder_opened` line; and a
 summary line a case. A case that fits neither model is reported, not failed.
 Run them in release mode on a quiet Mac, one at a time:
-`cargo test --release -p pb-mapper-desktop --lib -- --ignored --nocapture --test-threads=1 video_toolbox_rate_model_h26`.
+`cargo test --release -p pb-mapper-desktop-host --lib -- --ignored --nocapture --test-threads=1 video_toolbox_rate_model_h26`.
 Their pacing follows a Mac host's submit gate (two units in flight, a busy
 submit thread leaving the tick armed).
 
@@ -5068,7 +5080,7 @@ default, never exceeds 60 FPS, so only a Smooth run on a Windows viewer above
 60 Hz compares with the earlier builds' Windows rates below.
 
 The ignored `slow_link` cases
-(`cargo test -p pb-mapper-desktop -- --ignored --nocapture slow_link`) use a
+(`cargo test -p pb-mapper-desktop-viewer -- --ignored --nocapture slow_link`) use a
 real relay and TLS, a shaped viewer link, a synthetic asynchronous H.264 encoder
 (8 ms latency unless stated, output lost after 250 ms, a per-frame budget of
 `bitrate / nominal`) and a simulated decoder. They observe the pipeline, not a
