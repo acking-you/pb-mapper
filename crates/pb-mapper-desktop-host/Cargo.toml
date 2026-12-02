@@ -1,0 +1,93 @@
+[package]
+name = "pb-mapper-desktop-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "The host of pb-mapper's remote desktop: sessions, the capture and encode engine, and the Windows and macOS backends"
+documentation = "https://docs.rs/pb-mapper-desktop-host"
+publish = ["crates-io"]
+
+[package.metadata.docs.rs]
+all-features = true
+targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
+rustdoc-args = ["--cfg", "docsrs"]
+
+[dependencies]
+pb-mapper-client = { workspace = true, features = ["p2p"] }
+pb-mapper-core.workspace = true
+pb-mapper-desktop-codec.workspace = true
+pb-mapper-desktop-proto.workspace = true
+pb-mapper-desktop-qos.workspace = true
+pb-mapper-desktop-transport.workspace = true
+quinn.workspace = true
+rcgen.workspace = true
+tokio-rustls.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# `std`: its errors are `std::error::Error`, kept as the cause of ours.
+ring = { workspace = true, features = ["std"] }
+base64.workspace = true
+parking_lot.workspace = true
+bytes.workspace = true
+subtle.workspace = true
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+pb-mapper-core = { workspace = true, features = ["system-awake"] }
+xcap.workspace = true
+windows-capture.workspace = true
+enigo.workspace = true
+image.workspace = true
+windows = { workspace = true, features = ["Win32_Security", "Win32_Security_Cryptography", "Win32_Security_Authorization", "Win32_System_Pipes", "Win32_System_RemoteDesktop", "Win32_System_JobObjects", "Win32_Storage_FileSystem", "Win32_UI_Accessibility", "Win32_UI_Shell", "Win32_System_Registry", "Win32_System_Services", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_Media_MediaFoundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D_Fxc", "Win32_Devices_Display", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_System_Variant", "Win32_System_Ole", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Shutdown", "Win32_System_Performance", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Power", "Wdk_Graphics_Direct3D"] }
+windows-service = { workspace = true, optional = true }
+# The background service's own log.
+tracing-subscriber = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-foundation.workspace = true
+objc2-core-foundation.workspace = true
+objc2-core-graphics.workspace = true
+objc2-core-media.workspace = true
+objc2-core-video.workspace = true
+objc2-screen-capture-kit.workspace = true
+objc2-video-toolbox.workspace = true
+objc2-app-kit.workspace = true
+objc2-image-io.workspace = true
+block2.workspace = true
+dispatch2.workspace = true
+objc2-security.workspace = true
+# Thread C's kqueue wait.
+libc.workspace = true
+
+[features]
+windows-helper = [
+    "dep:windows-service",
+    "dep:tracing-subscriber",
+    "pb-mapper-client/relay-quic",
+]
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+tracing-subscriber.workspace = true
+pb-mapper-client = { workspace = true, features = ["relay-quic"] }
+pb-mapper-testkit.workspace = true
+pb-mapper-server = { workspace = true, features = ["p2p"] }
+# The viewer this crate's tests connect. Path only, so that publishing strips
+# it: the viewer's own tests use this crate.
+pb-mapper-desktop-viewer = { path = "../pb-mapper-desktop-viewer" }
+
+# The cursor test loads AppKit's application, as the app has one; the
+# padded-frame test decodes what the encoder made, as a viewer does.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-app-kit = { workspace = true, features = ["NSApplication", "NSResponder"] }
+objc2-video-toolbox = { workspace = true, features = ["VTDecompressionSession"] }
+
+[lints]
+workspace = true

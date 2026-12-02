@@ -1,0 +1,40 @@
+[package]
+name = "pb-mapper-desktop-viewer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "The viewer of pb-mapper's remote desktop: a session with a host, its video sink, input and reconnection"
+documentation = "https://docs.rs/pb-mapper-desktop-viewer"
+publish = ["crates-io"]
+
+[dependencies]
+pb-mapper-client = { workspace = true, features = ["p2p"] }
+pb-mapper-core.workspace = true
+pb-mapper-desktop-proto.workspace = true
+pb-mapper-desktop-qos.workspace = true
+pb-mapper-desktop-transport.workspace = true
+quinn.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+parking_lot.workspace = true
+bytes.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+tracing-subscriber.workspace = true
+pb-mapper-client = { workspace = true, features = ["relay-quic"] }
+pb-mapper-testkit.workspace = true
+pb-mapper-server = { workspace = true, features = ["p2p"] }
+# The host this crate's tests connect to. Path only, so that publishing strips
+# it: the host's own tests use this crate.
+pb-mapper-desktop-host = { path = "../pb-mapper-desktop-host" }
+
+[lints]
+workspace = true

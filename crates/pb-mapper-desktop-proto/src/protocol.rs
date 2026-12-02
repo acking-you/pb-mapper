@@ -19,6 +19,58 @@ pub const IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 /// The largest payload record one message carries.
 pub const MAX_PAYLOAD: usize = 4 * 1024 * 1024;
 
+/// The viewer writes at least a `Ping` this often; silence this long is a
+/// dead transport to the host.
+pub const HOST_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+/// How often a host sends `Stats`.
+pub const STATS_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+/// How long `Accepted` waits for a new backend to describe itself: which
+/// display it captures, what it can do and, for a viewer that decodes H.265,
+/// whether it encodes H.265; the viewer waits 5 s for `Accepted`. A slower
+/// answer leaves that session on H.264, its first IDR budgeted for the
+/// viewer's bounds, with the capabilities its launcher falls back to.
+pub const BACKEND_ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+/// The input events the host's lane holds: at least the viewer's input
+/// queue, since a full viewer burst can arrive during one backend call.
+pub const LANE_CAPACITY: usize = 512;
+/// How long a presented frame keeps input admitted after it was produced.
+pub const PRESENTED_FRESH: std::time::Duration = std::time::Duration::from_secs(2);
+/// Produced frames remembered for validation; 2 s at 120 fps.
+pub const RECENT_FRAMES: usize = 256;
+const _: () = assert!(
+    RECENT_FRAMES as u64 >= PRESENTED_FRESH.as_secs() * crate::video::MAX_FPS as u64,
+    "the ledger remembers every frame that can still be fresh"
+);
+
+/// The operating system a host runs on, which it lists as a capability.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum HostOs {
+    Windows,
+    Macos,
+    Linux,
+    Android,
+}
+impl HostOs {
+    /// The capability value a host on this OS lists; a viewer that does not
+    /// know it ignores it.
+    pub fn capability(self) -> &'static str {
+        match self {
+            Self::Windows => "os_windows",
+            Self::Macos => "os_macos",
+            Self::Linux => "os_linux",
+            Self::Android => "os_android",
+        }
+    }
+    /// The OS a host's capability value names.
+    pub fn from_capability(value: &str) -> Option<Self> {
+        [Self::Windows, Self::Macos, Self::Linux, Self::Android]
+            .into_iter()
+            .find(|os| os.capability() == value)
+    }
+}
+
 /// The host captures and injects on a Windows backend that can lock it. The
 /// v2.0 host advertises nothing else: it cannot tell, before thread C builds
 /// the backend, whether the privileged helper (`secure_desktop`) captures.

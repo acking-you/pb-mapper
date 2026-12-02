@@ -185,7 +185,7 @@ mod probe_support;
 use pb_mapper_desktop_codec::rate_fit;
 // Thread C's capture pacer itself.
 #[cfg(windows)]
-#[path = "../src/pacer.rs"]
+#[path = "../../pb-mapper-desktop-host/src/pacer.rs"]
 mod pacer;
 
 #[cfg(windows)]

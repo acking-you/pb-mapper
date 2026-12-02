@@ -103,7 +103,7 @@ pub fn restrict_reorder(nal: &[u8]) -> (SpsReorder, Option<Vec<u8>>) {
 
 /// `sets`, a keyframe's parameter sets of `codec` in decoding order, each
 /// SPS among them showing only the top-left `size` of its coded picture
-/// ([`crop_to`]) and every other set as it is. `None` where there is no SPS
+/// (`crop_to`) and every other set as it is. `None` where there is no SPS
 /// or one does not crop: the parameter sets would not say what the viewer
 /// is to see.
 pub fn crop_sets(codec: VideoCodec, sets: &[&[u8]], size: (u32, u32)) -> Option<Vec<Vec<u8>>> {

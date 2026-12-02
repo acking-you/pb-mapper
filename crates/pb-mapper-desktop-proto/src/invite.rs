@@ -294,7 +294,7 @@ impl Invitation {
 
 /// The prefix of pb-mapper's temporary relay credential, which a user may
 /// paste where an invitation belongs. This crate takes no `pb-mapper-core`
-/// dependency for it: `pb-mapper-desktop`'s tests check the two agree.
+/// dependency for it: `pb-mapper-desktop-host`'s tests check the two agree.
 pub const TEMP_CREDENTIAL_PREFIX: &str = "pbmt1_";
 
 fn fingerprint(certificate: &[u8]) -> [u8; 32] {

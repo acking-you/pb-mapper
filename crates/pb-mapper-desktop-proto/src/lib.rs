@@ -23,8 +23,8 @@ pub use input::{Button, DoubleClickGuard, Input, InputEvent, Key};
 pub use invite::{Invitation, InvitationError, InvitationFormat, valid_service};
 pub use modes::{DisplayModeError, Mode, ModeList, ModeTarget};
 pub use protocol::{
-    Adaptation, DesktopKind, NoticeCode, RateModel, RejectReason, Route, SessionState, StateReason,
-    StopReason, VideoSize,
+    Adaptation, DesktopKind, HostOs, NoticeCode, RateModel, RejectReason, Route, SessionState,
+    StateReason, StopReason, VideoSize,
 };
 pub use video::{
     EncodedFrame, KeyframeReason, QualityPreset, Resolution, VideoCodec, VideoFormat, VideoLimits,

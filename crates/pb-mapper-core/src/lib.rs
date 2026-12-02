@@ -21,6 +21,7 @@ pub mod power;
 pub mod test_support;
 pub mod time;
 pub mod timeout;
+pub mod watch;
 
 /// The width of the length prefix on a framed message.
 pub type DataLenType = u32;
