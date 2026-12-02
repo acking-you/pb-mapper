@@ -116,6 +116,15 @@ tracing-subscriber = { version = "0.3.18", features = [
 ], default-features = true }
 uni-stream = "0.3.5"
 
+# Line tables keep `file:line` in workspace backtraces; dependencies carry no
+# debug info, which shrinks what dev and test builds compile, link and cache.
+# The `test` profile inherits both settings.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 # Used by `js/` (`napi build --profile release-node --strip`) to keep the
 # Node-API cdylib small. The default `release` profile is left alone so the
 # CLI/server compile time does not grow.

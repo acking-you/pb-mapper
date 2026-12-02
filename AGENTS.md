@@ -155,6 +155,12 @@ run.
   narrowest relevant crates and `crates/pb-mapper-cli/tests/*` suites. CI also
   runs `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` and
   `cargo run -p pb-mapper --features desktop --example desktop_loopback`.
+- CI's Rust jobs build with huacnlee/cargo (`scripts/ci/install-cargo-fork.sh`)
+  and run the tests with `cargo nextest run`, one process per test
+  (`.config/nextest.toml`), then the doctests and the `process_environment`
+  binaries with `cargo test`; a test must pass under both runners. Releases
+  build with the stock Cargo; `release.yml` dispatched with
+  `publish_draft=false` builds and checks every archive without publishing.
 - NAT traversal, for changes under `crates/`, `deps/` or `Cargo.*`, on Linux:
   `cargo build -p pb-mapper-cli --features port-mapping`, then
   `sudo python3 scripts/test_nat_traversal.py --binary target/debug/pb-mapper`.

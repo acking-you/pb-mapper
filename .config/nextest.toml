@@ -1,0 +1,6 @@
+# CI runs the tests with cargo-nextest, one process per test.
+
+[profile.default]
+# The harness-free `process_environment` binaries cannot list their cases;
+# `cargo test --test process_environment` runs them.
+default-filter = "not binary(process_environment)"

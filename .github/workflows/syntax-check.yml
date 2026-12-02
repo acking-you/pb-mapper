@@ -1,14 +1,26 @@
 name: Syntax Check
 
+# A branch is checked through its pull request, so a commit runs once, and a
+# newer push to the pull request cancels the older run.
 on:
   push:
-    branches: [ "**" ]
-    tags-ignore: [ "**" ]  # Don't run on tag pushes
+    branches: [ "master" ]
   pull_request:
     branches: [ "master" ]
+  workflow_dispatch:
+
+concurrency:
+  group: syntax-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
+
+env:
+  CARGO_INCREMENTAL: 0  # Incremental state only bloats the caches
+  # For the jobs on huacnlee/cargo; the stock Cargo reads neither.
+  CARGO_FORK_AUTO_UPDATE: "0"
+  CARGO_BUILD_GC_FREQUENCY: always  # Drop replaced units before the cache is saved
 
 jobs:
   # Which half of the repo moved. A Dart-only change has no business spending
@@ -25,8 +37,6 @@ jobs:
       apple: ${{ steps.filter.outputs.apple }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - id: filter
         shell: bash
@@ -42,6 +52,10 @@ jobs:
             base="${{ github.event.pull_request.base.sha }}"
           else
             base="${{ github.event.before }}"
+          fi
+
+          if [ -n "$base" ] && [ "$base" != "0000000000000000000000000000000000000000" ]; then
+            git fetch --no-tags --depth=1 origin "$base" 2>/dev/null || true
           fi
 
           if [ -z "$base" ] \
@@ -110,6 +124,8 @@ jobs:
               # either.
               Cargo.toml|Cargo.lock|rust-toolchain.toml|deps/*|.gitmodules) rust=true; node=true; android=true; linux=true; apple=true ;;
               rustfmt.toml) rust=true ;;
+              # The Rust jobs' cargo, caches and test runner.
+              scripts/ci/*|.github/actions/*|.config/nextest.toml) rust=true ;;
               # Per-crate manifests. `case` patterns match the whole path, so
               # the unanchored entry above only ever catches the root manifest.
               */Cargo.toml|*/Cargo.lock) rust=true ;;
@@ -140,7 +156,7 @@ jobs:
         with:
           submodules: true
           token: ${{ secrets.GITHUB_TOKEN }}
-          fetch-depth: 0
+          fetch-depth: 1
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -148,14 +164,7 @@ jobs:
           toolchain: 1.99.1
           components: clippy, rustfmt
 
-      - name: Cache Rust dependencies
-        uses: actions/cache@v3
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+      - uses: ./.github/actions/huacnlee-cargo
 
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
@@ -163,10 +172,16 @@ jobs:
       # --all-targets, so the test code is linted too. It was excluded before,
       # which left the largest untested-by-clippy surface in the repo.
       - name: Run Clippy
-        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
+      # nextest runs every test in its own process; it cannot list the
+      # harness-free `process_environment` binaries (.config/nextest.toml),
+      # nor run doctests, so those two follow.
       - name: Run tests
-        run: cargo test --workspace --all-features
+        run: |
+          cargo nextest run --workspace --all-features --locked
+          cargo test -p pb-mapper-core -p pb-mapper-auth --test process_environment --locked
+          cargo test --doc --workspace --all-features --locked
 
       # The SDK's desktop quickstart: a relay, a host of a synthetic backend
       # and a viewer in one process, through control, input, a preset change
@@ -193,7 +208,7 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     runs-on: windows-latest
     env:
-      CARGO_INCREMENTAL: 0  # Incremental state only bloats the cached target/
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld
     steps:
       - uses: actions/checkout@v4
         with:
@@ -207,26 +222,17 @@ jobs:
           toolchain: 1.99.1
           components: clippy
 
-      - name: Cache Rust dependencies
-        uses: actions/cache@v3
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target/
-          key: ${{ runner.os }}-cargo-desktop-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-desktop-
+      - uses: ./.github/actions/huacnlee-cargo
 
       # Only the desktop crates and the FFI: the rest of the workspace has a
       # few cfg(windows) lines at most, and its known Windows flakes
       # (pb-mapper-cli's regression tests, pb-mapper-client's direct test)
       # would only add noise.
       - name: Run Clippy
-        run: cargo clippy -p 'pb-mapper-desktop*' -p pb-mapper-ffi --all-targets --all-features -- -D warnings
+        run: cargo clippy -p 'pb-mapper-desktop*' -p pb-mapper-ffi --all-targets --all-features --locked -- -D warnings
 
       - name: Run tests
-        run: cargo test -p 'pb-mapper-desktop*' -p pb-mapper-ffi --all-features
+        run: cargo nextest run -p 'pb-mapper-desktop*' -p pb-mapper-ffi --all-features --locked
 
   # The remote desktop's macOS host (ScreenCaptureKit, VideoToolbox, CGEvent,
   # the Keychain) compiles only on macOS. Its tests need no person: the
@@ -237,8 +243,6 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: macos-latest
-    env:
-      CARGO_INCREMENTAL: 0  # Incremental state only bloats the cached target/
     steps:
       - uses: actions/checkout@v4
         with:
@@ -253,26 +257,17 @@ jobs:
           components: clippy
           targets: aarch64-apple-ios
 
-      - name: Cache Rust dependencies
-        uses: actions/cache@v3
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target/
-          key: ${{ runner.os }}-cargo-desktop-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-desktop-
+      - uses: ./.github/actions/huacnlee-cargo
 
       - name: Run Clippy
-        run: cargo clippy -p 'pb-mapper-desktop*' -p pb-mapper-ffi --all-targets --all-features -- -D warnings
+        run: cargo clippy -p 'pb-mapper-desktop*' -p pb-mapper-ffi --all-targets --all-features --locked -- -D warnings
 
       # The iOS app's library, every crate under it with its iOS cfgs. Here
       # rather than only in ios-app, which builds the whole app and runs
       # when the app or its link changes, not when a crate does.
       - name: Run Clippy for iOS
         if: ${{ !cancelled() }}
-        run: cargo clippy --target aarch64-apple-ios -p pb-mapper-ffi --all-targets --all-features -- -D warnings
+        run: cargo clippy --target aarch64-apple-ios -p pb-mapper-ffi --all-targets --all-features --locked -- -D warnings
 
       # The app runs from macOS 10.15, ScreenCaptureKit arrived in 12.3: the
       # FFI library must link it weakly, or it would not load before 12.3,
@@ -282,8 +277,8 @@ jobs:
       - name: Check ScreenCaptureKit is linked weakly
         if: ${{ !cancelled() }}
         run: |
-          cargo build -p pb-mapper-ffi
-          cargo build -p pb-mapper --features desktop --example desktop_host
+          cargo build -p pb-mapper-ffi --locked
+          cargo build -p pb-mapper --features desktop --example desktop_host --locked
           for binary in target/debug/libpb_mapper_ffi.dylib target/debug/examples/desktop_host; do
             kind="$(otool -l "$binary" \
               | awk '/^ *cmd LC_/ { cmd = $2 } /name .*ScreenCaptureKit/ { print cmd }')"
@@ -293,7 +288,7 @@ jobs:
 
       - name: Run tests
         if: ${{ !cancelled() }}
-        run: cargo test -p 'pb-mapper-desktop*' -p pb-mapper-ffi --all-features
+        run: cargo nextest run -p 'pb-mapper-desktop*' -p pb-mapper-ffi --all-features --locked
 
   node-e2e:
     needs: changes
@@ -311,17 +306,7 @@ jobs:
         with:
           toolchain: 1.99.1
 
-      - name: Cache Rust dependencies
-        uses: actions/cache@v3
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target/
-          key: ${{ runner.os }}-cargo-node-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-node-
-            ${{ runner.os }}-cargo-
+      - uses: Swatinem/rust-cache@v2
 
       - uses: oven-sh/setup-bun@v2
         with:
@@ -368,7 +353,7 @@ jobs:
           cache: true  # Enable Flutter SDK cache
 
       - name: Cache Flutter dependencies
-        uses: actions/cache@v3
+        uses: actions/cache@v4
         with:
           path: |
             ~/.pub-cache
@@ -445,16 +430,7 @@ jobs:
           components: clippy
           targets: aarch64-linux-android
 
-      - name: Cache Rust dependencies
-        uses: actions/cache@v3
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target/
-          key: ${{ runner.os }}-cargo-android-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-android-
+      - uses: Swatinem/rust-cache@v2
 
       # Clippy, not check: the workspace's unwrap/expect denial is a lint, and
       # no other job lints this Android-only code.
@@ -506,16 +482,7 @@ jobs:
         with:
           toolchain: 1.99.1
 
-      - name: Cache Rust dependencies
-        uses: actions/cache@v3
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target/
-          key: ${{ runner.os }}-cargo-linux-app-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-linux-app-
+      - uses: Swatinem/rust-cache@v2
 
       # release-ui's packages for the app, then what the clip test decodes
       # with: gst-libav, the parsers in gst-plugins-bad, ffmpeg for the clips,
@@ -566,8 +533,6 @@ jobs:
     needs: changes
     if: needs.changes.outputs.apple == 'true'
     runs-on: macos-latest
-    env:
-      CARGO_INCREMENTAL: 0  # Incremental state only bloats the cached target/
     steps:
       - uses: actions/checkout@v4
         with:
@@ -580,16 +545,7 @@ jobs:
         with:
           toolchain: 1.99.1
 
-      - name: Cache Rust dependencies
-        uses: actions/cache@v3
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target/
-          key: ${{ runner.os }}-cargo-macos-app-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-macos-app-
+      - uses: Swatinem/rust-cache@v2
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -599,7 +555,7 @@ jobs:
           cache: true
 
       - name: Cache Flutter dependencies
-        uses: actions/cache@v3
+        uses: actions/cache@v4
         with:
           path: ~/.pub-cache
           key: ${{ runner.os }}-flutter-${{ hashFiles('**/pubspec.yaml') }}
@@ -626,8 +582,6 @@ jobs:
     needs: changes
     if: needs.changes.outputs.apple == 'true'
     runs-on: macos-latest
-    env:
-      CARGO_INCREMENTAL: 0  # Incremental state only bloats the cached target/
     steps:
       - uses: actions/checkout@v4
         with:
@@ -641,16 +595,7 @@ jobs:
           toolchain: 1.99.1
           targets: aarch64-apple-ios
 
-      - name: Cache Rust dependencies
-        uses: actions/cache@v3
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target/
-          key: ${{ runner.os }}-cargo-ios-app-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-ios-app-
+      - uses: Swatinem/rust-cache@v2
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -660,7 +605,7 @@ jobs:
           cache: true
 
       - name: Cache Flutter dependencies
-        uses: actions/cache@v3
+        uses: actions/cache@v4
         with:
           path: ~/.pub-cache
           key: ${{ runner.os }}-flutter-${{ hashFiles('**/pubspec.yaml') }}
@@ -699,8 +644,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
+      # With the runner's Ruby and Python, so nothing is installed.
+      - name: Parse the workflows and CI scripts
+        run: |
+          ruby -ryaml -e 'Dir[".github/{workflows,actions/*}/*.yml"].each { |f| YAML.safe_load_file(f) }'
+          for script in scripts/ci/*.sh; do bash -n "$script"; done
       - name: Check release package boundaries
-        run: python -m unittest discover -s scripts/release -p 'test_*.py' -v
+        run: python3 -m unittest discover -s scripts/release -p 'test_*.py' -v
