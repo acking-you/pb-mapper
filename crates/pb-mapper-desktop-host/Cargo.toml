@@ -24,7 +24,6 @@ pb-mapper-desktop-proto.workspace = true
 pb-mapper-desktop-qos.workspace = true
 pb-mapper-desktop-transport.workspace = true
 quinn.workspace = true
-rcgen.workspace = true
 tokio-rustls.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
