@@ -5,8 +5,9 @@
 # `cargo test --test process_environment` runs them.
 default-filter = "not binary(process_environment)"
 
-# These time the present waiter's thread against the 100 ms it has to stop;
-# run alone, other test processes cannot starve it on a small runner.
+# Tests that time a thread against a bound: the present waiter's 100 ms to
+# stop, and the macOS encoder's calls that must not wait on VideoToolbox.
+# Run alone, other test processes cannot starve them on a small runner.
 [[profile.default.overrides]]
-filter = "package(pb-mapper-desktop-host) and test(/present_waiter::/)"
+filter = "package(pb-mapper-desktop-host) and test(/present_waiter::|macos::tests::encoder::/)"
 threads-required = "num-cpus"
