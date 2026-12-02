@@ -4,3 +4,9 @@
 # The harness-free `process_environment` binaries cannot list their cases;
 # `cargo test --test process_environment` runs them.
 default-filter = "not binary(process_environment)"
+
+# These time the present waiter's thread against the 100 ms it has to stop;
+# run alone, other test processes cannot starve it on a small runner.
+[[profile.default.overrides]]
+filter = "package(pb-mapper-desktop-host) and test(/present_waiter::/)"
+threads-required = "num-cpus"
