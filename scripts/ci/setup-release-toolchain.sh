@@ -29,7 +29,13 @@ case "$RUNNER_ARCH" in
   ARM64) arch=arm64v8 ;;
   *) echo "::error::unsupported runner arch $RUNNER_ARCH"; exit 1 ;;
 esac
-cid="$(docker create "ghcr.io/taiki-e/rust-cross-toolchain:$target-dev-$arch")"
+image="ghcr.io/taiki-e/rust-cross-toolchain:$target-dev-$arch"
+for attempt in 1 2 3; do
+  docker pull -q "$image" && break
+  [ "$attempt" = 3 ] && exit 1
+  sleep 10
+done
+cid="$(docker create "$image")"
 tmp="$(mktemp -d)"
 trap 'docker rm -f "$cid" >/dev/null; rm -rf "$tmp"' EXIT
 docker cp "$cid:/$target/." "$tmp/"
