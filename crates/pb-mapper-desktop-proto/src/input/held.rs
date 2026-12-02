@@ -7,14 +7,14 @@ use std::collections::HashSet;
 
 /// A key or button held down by this backend.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Pressed {
+pub enum Pressed {
     Button(Button),
     Key(Key),
     /// A physical key, by its USB HID usage (`Input::PhysicalKey`).
     Physical(u16),
 }
 impl Pressed {
-    pub(crate) fn into_release_input(self) -> crate::Input {
+    pub fn into_release_input(self) -> crate::Input {
         match self {
             Self::Button(button) => crate::Input::Button {
                 button,
@@ -32,7 +32,7 @@ impl Pressed {
 /// keyboard layout change or a failed native key-up.
 #[cfg(any(windows, target_os = "macos", test))]
 #[derive(Default)]
-pub(crate) struct NativeKeys(Vec<NativeHold>);
+pub struct NativeKeys(Vec<NativeHold>);
 
 #[cfg(any(windows, target_os = "macos", test))]
 #[derive(Clone, Copy)]
@@ -44,7 +44,7 @@ struct NativeHold {
 
 #[cfg(any(windows, target_os = "macos", test))]
 impl NativeKeys {
-    pub(crate) fn route(
+    pub fn route(
         &mut self,
         source: Pressed,
         down: bool,
@@ -85,13 +85,13 @@ impl NativeKeys {
         Some((posted, code))
     }
 
-    pub(crate) fn released(&mut self, source: Pressed) {
+    pub fn released(&mut self, source: Pressed) {
         self.0.retain(|held| held.source != source);
     }
 }
 
 #[derive(Default)]
-pub(crate) struct Held {
+pub struct Held {
     buttons: HashSet<Button>,
     keys: HashSet<Key>,
     physical: HashSet<u16>,
@@ -99,11 +99,7 @@ pub(crate) struct Held {
 impl Held {
     /// Text commits Enter or Tab as a key tap. Repeat a key already held
     /// by a controller without releasing its native hold.
-    pub(crate) fn tap(
-        &mut self,
-        key: Key,
-        mut inject: impl FnMut(bool) -> Result<()>,
-    ) -> Result<()> {
+    pub fn tap(&mut self, key: Key, mut inject: impl FnMut(bool) -> Result<()>) -> Result<()> {
         if self.keys.contains(&key) {
             return inject(true);
         }
@@ -112,7 +108,7 @@ impl Held {
     }
 
     /// Press or release `button` through `inject`, which gets `down`.
-    pub(crate) fn button(
+    pub fn button(
         &mut self,
         button: Button,
         down: bool,
@@ -122,7 +118,7 @@ impl Held {
     }
 
     /// Press or release `key` through `inject`, which gets `down`.
-    pub(crate) fn key(
+    pub fn key(
         &mut self,
         key: Key,
         down: bool,
@@ -133,7 +129,7 @@ impl Held {
 
     /// Press or release the physical key `usage` through `inject`, which
     /// gets `down`.
-    pub(crate) fn physical(
+    pub fn physical(
         &mut self,
         usage: u16,
         down: bool,
@@ -144,7 +140,7 @@ impl Held {
 
     /// Release everything held through `release`; whatever fails to release
     /// stays held, for the next release.
-    pub(crate) fn release(&mut self, mut release: impl FnMut(Pressed) -> Result<()>) {
+    pub fn release(&mut self, mut release: impl FnMut(Pressed) -> Result<()>) {
         self.buttons
             .retain(|button| release(Pressed::Button(*button)).is_err());
         self.keys.retain(|key| release(Pressed::Key(*key)).is_err());
@@ -152,11 +148,11 @@ impl Held {
             .retain(|usage| release(Pressed::Physical(*usage)).is_err());
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.buttons.is_empty() && self.keys.is_empty() && self.physical.is_empty()
     }
 
-    pub(crate) fn contains(&self, pressed: Pressed) -> bool {
+    pub fn contains(&self, pressed: Pressed) -> bool {
         match pressed {
             Pressed::Button(button) => self.buttons.contains(&button),
             Pressed::Key(key) => self.keys.contains(&key),
@@ -164,7 +160,7 @@ impl Held {
         }
     }
 
-    pub(crate) fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.buttons.clear();
         self.keys.clear();
         self.physical.clear();

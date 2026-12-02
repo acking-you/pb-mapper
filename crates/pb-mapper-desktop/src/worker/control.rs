@@ -558,15 +558,16 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                 self.backend.input_in_context(context, input)
             }
         };
-        match *input {
-            Input::Button { button, down, .. } => slot.held.button(button, down, inject),
-            Input::Key { key, down } => slot.held.key(key, down, inject),
-            Input::PhysicalKey { usage, down } => slot.held.physical(usage, down, inject),
-            Input::Move { .. }
-            | Input::Wheel { .. }
-            | Input::Scroll { .. }
-            | Input::Text { .. }
-            | Input::Lock {} => self.backend.input_in_context(context, input),
+        use crate::input::ExhaustiveInput;
+        match input.exhaustive() {
+            ExhaustiveInput::Button { button, down, .. } => slot.held.button(button, down, inject),
+            ExhaustiveInput::Key { key, down } => slot.held.key(key, down, inject),
+            ExhaustiveInput::PhysicalKey { usage, down } => slot.held.physical(usage, down, inject),
+            ExhaustiveInput::Move { .. }
+            | ExhaustiveInput::Wheel { .. }
+            | ExhaustiveInput::Scroll { .. }
+            | ExhaustiveInput::Text { .. }
+            | ExhaustiveInput::Lock {} => self.backend.input_in_context(context, input),
         }
     }
 

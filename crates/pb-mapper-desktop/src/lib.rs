@@ -16,8 +16,6 @@ mod codec;
 mod credit;
 mod host;
 mod idr;
-mod input;
-mod invite;
 mod lane;
 mod launch;
 mod mapping;
@@ -31,7 +29,6 @@ mod outgoing;
 mod pacer;
 mod platform;
 pub mod privileged;
-mod protocol;
 mod qos;
 // Neutral: only the Windows host's video processor uses it so far.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -50,14 +47,15 @@ mod test_util;
 mod tests;
 mod timer;
 pub mod trust;
-mod video;
 mod viewer;
 mod watch;
 mod wire;
 mod worker;
 
-use serde::{Deserialize, Serialize};
+use pb_mapper_desktop_proto::{input, invite, protocol, video};
 use std::io;
+
+pub use pb_mapper_desktop_proto::{DesktopContext, Display};
 
 pub use backend::{
     Backend, BackendCaps, BackendError, CursorMode, DRAIN_POLL, Description, FailureKind, HostOs,
@@ -115,26 +113,4 @@ pub type Result<T> = io::Result<T>;
 /// error value, which stays the cause; either way its text is the failure's.
 pub(crate) fn error(e: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
     io::Error::other(e)
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct Display {
-    pub id: u32,
-    pub name: String,
-    /// Physical desktop pixels; coordinates may be negative on secondary displays.
-    pub x: i32,
-    pub y: i32,
-    pub width: u32,
-    pub height: u32,
-}
-
-/// The capture backend's desktop identity, independent of display resolution.
-/// Every switch into/out of a secure desktop must advance `generation`, even
-/// when the same monitor and desktop name are reused.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct DesktopContext {
-    pub display: Display,
-    pub generation: u64,
-    pub desktop: DesktopKind,
 }

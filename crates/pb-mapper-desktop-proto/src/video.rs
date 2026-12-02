@@ -30,14 +30,14 @@ pub enum QualityPreset {
 }
 
 /// The largest picture a session encodes: 3840x2160.
-pub(crate) const MAX_VIDEO_WIDTH: u32 = 3840;
-pub(crate) const MAX_VIDEO_HEIGHT: u32 = 2160;
+pub const MAX_VIDEO_WIDTH: u32 = 3840;
+pub const MAX_VIDEO_HEIGHT: u32 = 2160;
 /// The smallest side of a viewer's limits.
-pub(crate) const MIN_VIDEO_SIDE: u32 = 2;
+pub const MIN_VIDEO_SIDE: u32 = 2;
 /// The frame rates a viewer's limits may ask for.
-pub(crate) const MIN_VIEWER_FPS: u32 = 30;
+pub const MIN_VIEWER_FPS: u32 = 30;
 /// The highest frame rate anything paces at.
-pub(crate) const MAX_FPS: u32 = 120;
+pub const MAX_FPS: u32 = 120;
 
 /// Renderer limits, fixed for the session. Encoded dimensions preserve the
 /// display's aspect ratio and never upscale; `Display` remains in physical
@@ -109,7 +109,7 @@ impl VideoLimits {
 /// hold a 60 or 120 Hz host a frame a second below its own rate, within
 /// `MIN_VIEWER_FPS..=MAX_FPS`. `None` for a rate that is not finite and
 /// positive.
-pub(crate) fn refresh_fps(refresh_hz: f64) -> Option<u32> {
+pub fn refresh_fps(refresh_hz: f64) -> Option<u32> {
     (refresh_hz.is_finite() && refresh_hz > 0.0).then(|| {
         refresh_hz
             .round()

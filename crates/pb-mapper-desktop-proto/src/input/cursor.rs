@@ -11,7 +11,7 @@ use std::{io, sync::Arc};
     not(any(windows, target_os = "macos", test)),
     expect(dead_code, reason = "for the hosts that post moves")
 )]
-pub(crate) const SETTLE: std::time::Duration = std::time::Duration::from_millis(250);
+pub const SETTLE: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// The last move an injector posted, until the OS shows it. Both hosts post
 /// a move the OS applies after the call returns (`CGEventPost`,
@@ -29,7 +29,7 @@ pub(crate) const SETTLE: std::time::Duration = std::time::Duration::from_millis(
     expect(dead_code, reason = "for the hosts that post moves")
 )]
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Pointer {
+pub struct Pointer {
     /// Absolute pixel, and when it was posted.
     moved: Option<((i32, i32), std::time::Instant)>,
     /// What the last read showed (`Some(None)`: a pointer not on the bound
@@ -46,9 +46,9 @@ pub(crate) struct Pointer {
     expect(dead_code, reason = "for the hosts that post moves")
 )]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Settled {
+pub struct Settled {
     /// The pointer to report: the injected pixel until a read shows it.
-    pub(crate) at: Option<(i32, i32)>,
+    pub at: Option<(i32, i32)>,
     /// The injected pixel, when this read ended its settle window with the
     /// pointer more than a pixel from it and where the last read before the
     /// window's first move found it: no move posted in the window took
@@ -56,7 +56,7 @@ pub(crate) struct Settled {
     /// or was stopped short, someone at the host), one that ends within a
     /// pixel of the target, or a window opened before any read says nothing
     /// of the moves.
-    pub(crate) unmoved: Option<(i32, i32)>,
+    pub unmoved: Option<(i32, i32)>,
 }
 
 #[cfg_attr(
@@ -66,7 +66,7 @@ pub(crate) struct Settled {
 impl Pointer {
     /// A move to absolute pixel `to` was posted at `now`; the first one
     /// since the last window closed opens a window from the last read.
-    pub(crate) fn moved(&mut self, to: (i32, i32), now: std::time::Instant) {
+    pub fn moved(&mut self, to: (i32, i32), now: std::time::Instant) {
         if self.moved.is_none() {
             self.from = self.shown;
         }
@@ -75,7 +75,7 @@ impl Pointer {
 
     /// The pointer to report at `now`, given the absolute pixel the OS shows
     /// (`None`: not on the bound display).
-    pub(crate) fn settle(&mut self, shown: Option<(i32, i32)>, now: std::time::Instant) -> Settled {
+    pub fn settle(&mut self, shown: Option<(i32, i32)>, now: std::time::Instant) -> Settled {
         self.shown = Some(shown);
         let Some((to, at)) = self.moved else {
             return Settled {
@@ -197,7 +197,7 @@ impl CursorShape {
     }
 
     /// The bitmap's length for a shape of that size.
-    pub(crate) fn bytes(width: u32, height: u32) -> usize {
+    pub fn bytes(width: u32, height: u32) -> usize {
         width as usize * height as usize * 4
     }
 
@@ -206,7 +206,7 @@ impl CursorShape {
     /// accessibility size and scale. A larger one is not read, so a program
     /// that sets a huge cursor costs the host nothing per tick, and the
     /// viewer keeps the last shape.
-    pub(crate) const MAX_READ_SIDE: u32 = Self::MAX_SIDE * 4;
+    pub const MAX_READ_SIDE: u32 = Self::MAX_SIDE * 4;
 
     /// Whether a platform may read a pointer image of that size: before it
     /// allocates or copies a pixel. `InvalidData` for an empty or too large
@@ -215,7 +215,7 @@ impl CursorShape {
         not(any(windows, target_os = "macos", test)),
         expect(dead_code, reason = "for the platforms that read pointer bitmaps")
     )]
-    pub(crate) fn readable(width: u32, height: u32) -> io::Result<()> {
+    pub fn readable(width: u32, height: u32) -> io::Result<()> {
         let side = 1..=Self::MAX_READ_SIDE;
         if side.contains(&width) && side.contains(&height) {
             return Ok(());
@@ -233,7 +233,7 @@ impl CursorShape {
         not(any(windows, target_os = "macos", test)),
         expect(dead_code, reason = "for the platforms that read pointer bitmaps")
     )]
-    pub(crate) fn fitted(
+    pub fn fitted(
         kind: CursorKind,
         width: u32,
         height: u32,
@@ -280,7 +280,7 @@ impl CursorShape {
     }
     /// The same bitmap, not merely an equal one: a cheap identity check
     /// before comparing content.
-    pub(crate) fn shares_bitmap(&self, other: &Self) -> bool {
+    pub fn shares_bitmap(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.rgba, &other.rgba)
     }
 }
@@ -329,7 +329,7 @@ fn shrink(rgba: &[u8], from: (u32, u32), to: (u32, u32)) -> Vec<u8> {
 /// The pointer at `(x, y)`, absolute physical virtual-desktop pixels, relative
 /// to `display`. A hidden pointer, or one on another display, reports nothing:
 /// its position elsewhere is not disclosed.
-pub(crate) fn confine(display: &Display, (x, y): (i32, i32), showing: bool) -> CursorPosition {
+pub fn confine(display: &Display, (x, y): (i32, i32), showing: bool) -> CursorPosition {
     let x = i64::from(x) - i64::from(display.x);
     let y = i64::from(y) - i64::from(display.y);
     if !showing || x < 0 || y < 0 || x >= i64::from(display.width) || y >= i64::from(display.height)

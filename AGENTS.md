@@ -90,6 +90,14 @@ Rules for changing this repository. `CLAUDE.md` is a symlink to this file.
 - Read [docs/rust-engineering-guide.md](docs/rust-engineering-guide.md) before
   writing or changing Rust; where it differs from this file or the
   repository's lints, they win.
+- Crates first: a new subsystem, platform backend or reusable component gets
+  its own workspace crate, not a `mod` in an existing one; a `mod` is for code
+  too small or too entangled to stand alone. Move what two crates share down
+  into the lowest crate both use, never depend upward, and re-export moved
+  items at their old paths.
+- Keep files short: split a file past about 1000 lines along its
+  responsibilities, and a test file by what its tests cover; never cut at a
+  line count alone.
 - Lints: `unwrap_used` and `expect_used` are denied workspace-wide, and a new
   crate takes `[lints] workspace = true`. `#[cfg(test)]` code is exempt through
   `clippy.toml` and needs no attribute; `pb-mapper-testkit` and each `tests/`

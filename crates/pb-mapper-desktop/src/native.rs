@@ -378,33 +378,40 @@ impl<P: Platform> Backend for PlatformBackend<P> {
         // Do not rebind to another desktop below this point. A desktop switch
         // invalidates this operation instead of replaying it on the new desktop.
         let input = &mut self.parts.input;
-        match event {
-            Input::Move { x, y } => {
+        use crate::input::ExhaustiveInput;
+        match &event.exhaustive() {
+            ExhaustiveInput::Move { x, y } => {
                 let display = &expected.display;
                 input.pointer(display.x + *x as i32, display.y + *y as i32)
             }
-            Input::Button { button, down, .. } => self
-                .held
-                .button(*button, *down, |down| input.button(*button, down)),
-            Input::Wheel {
+            ExhaustiveInput::Button { button, down, .. } => {
+                self.held
+                    .button(*button, *down, |down| input.button(*button, down))
+            }
+            ExhaustiveInput::Wheel {
                 horizontal,
                 vertical,
             } => input.wheel(*horizontal, *vertical),
-            Input::Key { key, down } => self.held.key(*key, *down, |down| input.key(*key, down)),
-            Input::Text { text } => {
+            ExhaustiveInput::Key { key, down } => {
+                self.held.key(*key, *down, |down| input.key(*key, down))
+            }
+            ExhaustiveInput::Text { text } => {
                 let held = &mut self.held;
                 Input::typed(text, |typed| match typed {
                     Typed::Chars(chars) => input.text(chars),
                     Typed::Key(key) => held.tap(key, |down| input.key(key, down)),
                 })
             }
-            Input::PhysicalKey { usage, down } if <P::Input as Injector>::PHYSICAL_KEYS => self
-                .held
-                .physical(*usage, *down, |down| input.physical_key(*usage, down)),
-            Input::PhysicalKey { .. } => {
+            ExhaustiveInput::PhysicalKey { usage, down }
+                if <P::Input as Injector>::PHYSICAL_KEYS =>
+            {
+                self.held
+                    .physical(*usage, *down, |down| input.physical_key(*usage, down))
+            }
+            ExhaustiveInput::PhysicalKey { .. } => {
                 Err(BackendError::new(FailureKind::Unsupported, "physical keys").into())
             }
-            Input::Scroll {
+            ExhaustiveInput::Scroll {
                 horizontal,
                 vertical,
                 continuous,
@@ -413,7 +420,7 @@ impl<P: Platform> Backend for PlatformBackend<P> {
             }
             // A host that did not list `wheel_hires` is sent none; one that
             // comes anyway scrolls whole notches, the rest kept for the next.
-            Input::Scroll {
+            ExhaustiveInput::Scroll {
                 horizontal,
                 vertical,
                 ..
@@ -426,8 +433,8 @@ impl<P: Platform> Backend for PlatformBackend<P> {
             },
             // The interactive session's own lock; the desktop switch that
             // follows invalidates the generation through the context check.
-            Input::Lock {} if input.can_lock() => input.lock(),
-            Input::Lock {} => {
+            ExhaustiveInput::Lock {} if input.can_lock() => input.lock(),
+            ExhaustiveInput::Lock {} => {
                 Err(BackendError::new(FailureKind::Unsupported, "lock the desktop").into())
             }
         }

@@ -851,15 +851,16 @@ impl Viewer {
             if self.cancel.is_cancelled() || state.stopped.is_some() {
                 return Err(InputError::Closed);
             }
-            let offered = |input: &Input| match input {
-                Input::PhysicalKey { .. } => state.listed(CAPABILITY_PHYSICAL_KEYS),
-                Input::Scroll { .. } => state.listed(CAPABILITY_WHEEL_HIRES),
-                Input::Move { .. }
-                | Input::Button { .. }
-                | Input::Wheel { .. }
-                | Input::Key { .. }
-                | Input::Text { .. }
-                | Input::Lock {} => true,
+            use crate::input::ExhaustiveInput;
+            let offered = |input: &Input| match input.exhaustive() {
+                ExhaustiveInput::PhysicalKey { .. } => state.listed(CAPABILITY_PHYSICAL_KEYS),
+                ExhaustiveInput::Scroll { .. } => state.listed(CAPABILITY_WHEEL_HIRES),
+                ExhaustiveInput::Move { .. }
+                | ExhaustiveInput::Button { .. }
+                | ExhaustiveInput::Wheel { .. }
+                | ExhaustiveInput::Key { .. }
+                | ExhaustiveInput::Text { .. }
+                | ExhaustiveInput::Lock {} => true,
             };
             if !inputs.iter().all(offered) {
                 return Err(InputError::NotOffered);

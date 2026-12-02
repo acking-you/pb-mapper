@@ -1,6 +1,6 @@
 //! Mapping the picture to input: a point in the video to a pointer on the
 //! host's display, and text to input chunks the host accepts.
-use crate::{DesktopView, Input, input::TEXT_INPUT_MAX};
+use crate::{DesktopView, Input};
 
 impl DesktopView {
     /// The pointer move to the display pixel under `(nx, ny)`, a point in
@@ -22,26 +22,9 @@ impl DesktopView {
     }
 }
 
-impl Input {
-    /// `text` as the `Input::Text` events the host accepts: at most 1024
-    /// UTF-8 bytes each, split between characters, with NUL left out. Empty
-    /// text makes none. Each is one batch for [`crate::Viewer::input`].
-    pub fn text_chunks(text: &str) -> impl Iterator<Item = Input> + '_ {
-        let mut chars = text.chars().filter(|c| *c != '\0').peekable();
-        std::iter::from_fn(move || {
-            let mut chunk = String::new();
-            while let Some(c) = chars.next_if(|c| chunk.len() + c.len_utf8() <= TEXT_INPUT_MAX) {
-                chunk.push(c);
-            }
-            (!chunk.is_empty()).then_some(Input::Text { text: chunk })
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Display;
 
     #[test]
     fn a_video_point_lands_on_the_display_pixel_under_it() {
@@ -63,35 +46,5 @@ mod tests {
         assert_eq!(mv(-0.1, 0.0), Some((0, 0)));
         assert_eq!(mv(f32::NAN, 0.5), None);
         assert!(DesktopView::default().display_point(0.5, 0.5).is_none());
-    }
-
-    #[test]
-    fn text_splits_between_characters_within_the_host_limit() {
-        let display = Display {
-            id: 0,
-            name: String::new(),
-            x: 0,
-            y: 0,
-            width: 1,
-            height: 1,
-        };
-        // 3-byte characters do not divide 1024: a split mid-character would
-        // be invalid UTF-8, and NUL would be refused.
-        let text = format!("{}\0{}", "語".repeat(400), "a".repeat(30));
-        let chunks: Vec<String> = Input::text_chunks(&text)
-            .map(|input| {
-                input.validate(&display).unwrap();
-                match input {
-                    Input::Text { text } => text,
-                    _ => unreachable!(),
-                }
-            })
-            .collect();
-        assert_eq!(
-            chunks.iter().map(String::len).collect::<Vec<_>>(),
-            [1023, 207]
-        );
-        assert_eq!(chunks.concat(), text.replace('\0', ""));
-        assert_eq!(Input::text_chunks("\0").count(), 0);
     }
 }

@@ -3176,6 +3176,7 @@ dependencies = [
  "parking_lot",
  "pb-mapper-client",
  "pb-mapper-core",
+ "pb-mapper-desktop-proto",
  "pb-mapper-server",
  "pb-mapper-testkit",
  "quinn-plus",
@@ -3193,6 +3194,17 @@ dependencies = [
  "windows-capture",
  "windows-service",
  "xcap",
+]
+
+[[package]]
+name = "pb-mapper-desktop-proto"
+version = "0.16.0"
+dependencies = [
+ "base64 0.23.1",
+ "ring",
+ "serde",
+ "serde_json",
+ "subtle",
 ]
 
 [[package]]

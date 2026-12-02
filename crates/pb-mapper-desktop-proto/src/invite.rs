@@ -23,9 +23,9 @@ use serde::Deserialize;
 use subtle::ConstantTimeEq;
 
 /// What every desktop service name starts with.
-pub(crate) const SERVICE_PREFIX: &str = "desktop:";
+pub const SERVICE_PREFIX: &str = "desktop:";
 /// The longest service name, its prefix included.
-pub(crate) const MAX_SERVICE_LEN: usize = 128;
+pub const MAX_SERVICE_LEN: usize = 128;
 /// Whether `service` names a desktop service: `desktop:`, then 1 to 120
 /// ASCII letters, digits, periods, underscores, colons or hyphens.
 pub fn valid_service(service: &str) -> bool {
@@ -141,7 +141,7 @@ struct V1 {
 
 impl Invitation {
     /// A host's own invitation for `service`. `certificate` is its DER.
-    pub(crate) fn new(
+    pub fn new(
         service: String,
         certificate: &[u8],
         token: [u8; 32],
@@ -287,10 +287,15 @@ impl Invitation {
     }
 
     /// The 43-character base64url token the viewer authenticates with.
-    pub(crate) fn token_text(&self) -> String {
+    pub fn token_text(&self) -> String {
         URL_SAFE_NO_PAD.encode(self.token.0)
     }
 }
+
+/// The prefix of pb-mapper's temporary relay credential, which a user may
+/// paste where an invitation belongs. This crate takes no `pb-mapper-core`
+/// dependency for it: `pb-mapper-desktop-host` checks the two agree.
+pub const TEMP_CREDENTIAL_PREFIX: &str = "pbmt1_";
 
 fn fingerprint(certificate: &[u8]) -> [u8; 32] {
     let mut fingerprint = [0; 32];
@@ -300,7 +305,7 @@ fn fingerprint(certificate: &[u8]) -> [u8; 32] {
 
 /// A temporary credential, or the base64 JSON setup string the app exports.
 fn is_setup_string(text: &str) -> bool {
-    if text.starts_with(pb_mapper_core::checksum::TEMP_CREDENTIAL_PREFIX) {
+    if text.starts_with(TEMP_CREDENTIAL_PREFIX) {
         return true;
     }
     let lenient = GeneralPurposeConfig::new()
@@ -319,12 +324,15 @@ fn is_setup_string(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::HostIdentity;
+
+    /// A host's certificate DER and grant, as `HostIdentity` keeps them; the
+    /// invitation only hashes the one and carries the other.
+    const CERTIFICATE: &[u8] = b"a host certificate's DER";
+    const TOKEN: [u8; 32] = [7; 32];
 
     #[test]
     fn pbd1_round_trip_rejects_tamper_and_setup_strings() {
-        let identity = HostIdentity::generate().unwrap();
-        let invitation = identity.invitation("desktop:my-computer".into()).unwrap();
+        let invitation = Invitation::new("desktop:my-computer".into(), CERTIFICATE, TOKEN).unwrap();
         let text = invitation.encode();
         assert!(text.starts_with(PREFIX));
         assert_eq!(text.len(), 115);
@@ -384,13 +392,11 @@ mod tests {
 
         // A v1 invitation pins the SHA-256 of its decoded certificate DER: the
         // same identity as its pbd1 re-encoding.
-        let secret: serde_json::Value =
-            serde_json::from_slice(&identity.encode_secret().unwrap()).unwrap();
         let v1 = serde_json::json!({
             "version": 1,
             "service": "desktop:my-computer",
-            "certificate": secret["certificate"],
-            "token": secret["token"],
+            "certificate": URL_SAFE_NO_PAD.encode(CERTIFICATE),
+            "token": URL_SAFE_NO_PAD.encode(TOKEN),
         })
         .to_string();
         let legacy = Invitation::decode(&v1).unwrap();

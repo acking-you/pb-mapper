@@ -22,6 +22,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 [dependencies]
 pb-mapper-client = { workspace = true, features = ["p2p"] }
 pb-mapper-core.workspace = true
+pb-mapper-desktop-proto.workspace = true
 quinn.workspace = true
 rcgen.workspace = true
 tokio-rustls.workspace = true

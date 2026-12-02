@@ -16,87 +16,87 @@ use serde::{Deserialize, Serialize};
 /// The host captures and injects on a Windows backend that can lock it. The
 /// v2.0 host advertises nothing else: it cannot tell, before thread C builds
 /// the backend, whether the privileged helper (`secure_desktop`) captures.
-pub(crate) const CAPABILITY_LOCK: &str = "lock";
+pub const CAPABILITY_LOCK: &str = "lock";
 /// The viewer reads `Stats::encoder_dwell_ms`; a host writes it to no other.
-pub(crate) const CAPABILITY_ENCODER_DWELL: &str = "encoder_dwell";
+pub const CAPABILITY_ENCODER_DWELL: &str = "encoder_dwell";
 /// The viewer reads `Cursor::input_sequence`; a host writes it to no other.
-pub(crate) const CAPABILITY_CURSOR_SEQUENCE: &str = "cursor_sequence";
+pub const CAPABILITY_CURSOR_SEQUENCE: &str = "cursor_sequence";
 /// From a viewer: it can decode `VideoCodec::H265`. A host that can encode it
 /// then answers `Accepted { codec: h265 }`; no other host ever sees the
 /// value, which is never in `codecs`.
-pub(crate) const CAPABILITY_H265: &str = "h265";
+pub const CAPABILITY_H265: &str = "h265";
 /// From a viewer: `limits.max_fps` is a frame rate its user chose, which
 /// replaces every quality preset's own ceiling for the session.
-pub(crate) const CAPABILITY_FPS_OVERRIDE: &str = "fps_override";
+pub const CAPABILITY_FPS_OVERRIDE: &str = "fps_override";
 /// Both ways: this end speaks display modes. A host lists it when its
 /// backend can change its display's mode; a viewer that listed it reads
 /// `StateRecord::modes`, `DisplayModeFailed` and `DisplayChanging`, and
 /// sends `DisplayMode` and `RestoreDisplayMode` only to a host that did.
-pub(crate) const CAPABILITY_DISPLAY_MODE: &str = "display_mode";
+pub const CAPABILITY_DISPLAY_MODE: &str = "display_mode";
 /// From a host: it injects `Input::PhysicalKey`. A viewer sends that input
 /// to no other host.
-pub(crate) const CAPABILITY_PHYSICAL_KEYS: &str = "physical_keys";
+pub const CAPABILITY_PHYSICAL_KEYS: &str = "physical_keys";
 /// Both ways: this end speaks pointer shapes. A host lists it when its
 /// backend reports them; only when both listed it does the host write
 /// `CursorShape` and `Cursor::shape`.
-pub(crate) const CAPABILITY_CURSOR_SHAPE: &str = "cursor_shape";
+pub const CAPABILITY_CURSOR_SHAPE: &str = "cursor_shape";
 /// Both ways: this end speaks peer cursors. Only when both listed it does
 /// the host write `PeerCursor`.
-pub(crate) const CAPABILITY_PEER_CURSORS: &str = "peer_cursors";
+pub const CAPABILITY_PEER_CURSORS: &str = "peer_cursors";
 /// Both ways: this end speaks arrival times. Only when both listed it does
 /// the viewer write `Received::at_us` and `ProbeEcho::at_us`, and the host
 /// write `StatsRecord::forward_queue_ms` and `reverse_queue_ms`.
-pub(crate) const CAPABILITY_ARRIVAL_TIME: &str = "arrival_time";
+pub const CAPABILITY_ARRIVAL_TIME: &str = "arrival_time";
 /// Both ways: this end speaks keyframe sequences. Only when both listed it
 /// does the viewer write `Keyframe::after_seq`.
-pub(crate) const CAPABILITY_KEYFRAME_SEQ: &str = "keyframe_seq";
+pub const CAPABILITY_KEYFRAME_SEQ: &str = "keyframe_seq";
 /// From a host: it injects `Input::Scroll`, 1/120 of a notch at a time. A
 /// viewer sends that input to no other host.
-pub(crate) const CAPABILITY_WHEEL_HIRES: &str = "wheel_hires";
+pub const CAPABILITY_WHEEL_HIRES: &str = "wheel_hires";
 /// Both ways: this end speaks standby sessions. Only when both listed it
 /// does the host write `Accepted::ticket`, and only to a host whose
 /// `Accepted` listed it does the viewer write `Authenticate::standby_for`.
-pub(crate) const CAPABILITY_STANDBY: &str = "standby";
+pub const CAPABILITY_STANDBY: &str = "standby";
 /// Both ways: this end speaks remote lock-screen wake and password unlock.
 /// Only when both listed it may the viewer write `ViewerMessage::Unlock`, and
 /// only then does the host write `NoticeCode::UnlockFailed`.
-pub(crate) const CAPABILITY_UNLOCK: &str = "unlock";
+pub const CAPABILITY_UNLOCK: &str = "unlock";
 /// Both ways: this end speaks display switching. A host lists it when its
 /// backend can share another of its displays within the session; only when
 /// both listed it does the host write `StateRecord::displays` and
 /// `NoticeCode::DisplaySwitchFailed`, and may the viewer write
 /// `ViewerMessage::SelectDisplay`.
-pub(crate) const CAPABILITY_DISPLAY_SWITCH: &str = "display_switch";
-pub(crate) const MAX_CAPABILITIES: usize = 16;
-pub(crate) const UNLOCK_PASSWORD_MAX: usize = 256;
+pub const CAPABILITY_DISPLAY_SWITCH: &str = "display_switch";
+pub const MAX_CAPABILITIES: usize = 16;
+pub const UNLOCK_PASSWORD_MAX: usize = 256;
 /// Displays a `StateRecord::displays` lists at most.
-pub(crate) const MAX_DISPLAYS: usize = 16;
+pub const MAX_DISPLAYS: usize = 16;
 /// The longest `Display::name` a display list carries, in bytes: a macOS
 /// display's UUID and a Windows device name are far shorter.
-pub(crate) const DISPLAY_NAME_MAX: usize = 256;
+pub const DISPLAY_NAME_MAX: usize = 256;
 
 /// Viewers a host serves at once.
-pub(crate) const MAX_VIEWERS: usize = 4;
+pub const MAX_VIEWERS: usize = 4;
 /// Other viewers' pointers a viewer can see at once.
-pub(crate) const MAX_PEER_CURSORS: usize = MAX_VIEWERS - 1;
+pub const MAX_PEER_CURSORS: usize = MAX_VIEWERS - 1;
 
 /// The shape slots of a session. A `CursorShape` defines or overwrites one;
 /// the host chooses which, and a viewer keeps exactly this many, so neither
 /// table grows and nothing is ever evicted by message.
-pub(crate) const CURSOR_SLOTS: usize = 64;
+pub const CURSOR_SLOTS: usize = 64;
 
 /// A shape slot: a number below `CURSOR_SLOTS`, any other a protocol error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "u8", into = "u8")]
-pub(crate) struct ShapeSlot(u8);
+pub struct ShapeSlot(u8);
 impl ShapeSlot {
-    pub(crate) fn new(index: usize) -> Option<Self> {
+    pub fn new(index: usize) -> Option<Self> {
         u8::try_from(index)
             .ok()
             .filter(|index| usize::from(*index) < CURSOR_SLOTS)
             .map(Self)
     }
-    pub(crate) fn index(self) -> usize {
+    pub fn index(self) -> usize {
         self.0.into()
     }
 }
@@ -115,17 +115,17 @@ impl From<ShapeSlot> for u8 {
 /// A viewer slot in a multi-viewer host room (`0..MAX_VIEWERS`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "u8", into = "u8")]
-pub(crate) struct PeerSlot(u8);
+pub struct PeerSlot(u8);
 impl PeerSlot {
-    pub(crate) const FIRST: Self = Self(0);
+    pub const FIRST: Self = Self(0);
 
-    pub(crate) fn new(index: usize) -> Option<Self> {
+    pub fn new(index: usize) -> Option<Self> {
         u8::try_from(index)
             .ok()
             .filter(|index| usize::from(*index) < MAX_VIEWERS)
             .map(Self)
     }
-    pub(crate) fn index(self) -> usize {
+    pub fn index(self) -> usize {
         self.0.into()
     }
 }
@@ -144,15 +144,15 @@ impl From<PeerSlot> for u8 {
 /// A peer cursor palette index (`0..MAX_VIEWERS`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "u8", into = "u8")]
-pub(crate) struct PeerColor(u8);
+pub struct PeerColor(u8);
 impl PeerColor {
-    pub(crate) fn new(index: usize) -> Option<Self> {
+    pub fn new(index: usize) -> Option<Self> {
         u8::try_from(index)
             .ok()
             .filter(|index| usize::from(*index) < MAX_VIEWERS)
             .map(Self)
     }
-    pub(crate) fn as_u8(self) -> u8 {
+    pub fn as_u8(self) -> u8 {
         self.0
     }
 }
@@ -172,9 +172,9 @@ impl From<PeerColor> for u8 {
 /// bytes with no line breaks or NUL, redacted in `Debug`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
-pub(crate) struct UnlockSecret(String);
+pub struct UnlockSecret(String);
 impl UnlockSecret {
-    pub(crate) fn new(password: String) -> Result<Self, &'static str> {
+    pub fn new(password: String) -> Result<Self, &'static str> {
         if password.is_empty() || password.len() > UNLOCK_PASSWORD_MAX {
             return Err("unlock password length out of bounds");
         }
@@ -183,7 +183,7 @@ impl UnlockSecret {
         }
         Ok(Self(password))
     }
-    pub(crate) fn as_str(&self) -> &str {
+    pub fn as_str(&self) -> &str {
         &self.0
     }
 }
@@ -209,9 +209,9 @@ impl From<UnlockSecret> for String {
 /// two with one id. Decoding refuses any other list.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Vec<Display>", into = "Vec<Display>")]
-pub(crate) struct DisplayList(Vec<Display>);
+pub struct DisplayList(Vec<Display>);
 impl DisplayList {
-    pub(crate) fn new(displays: Vec<Display>) -> Result<Self, &'static str> {
+    pub fn new(displays: Vec<Display>) -> Result<Self, &'static str> {
         if !(1..=MAX_DISPLAYS).contains(&displays.len()) {
             return Err("display list length out of bounds");
         }
@@ -230,7 +230,7 @@ impl DisplayList {
     /// What a host's backend listed, as far as a list carries it: the
     /// displays of a size the protocol takes, the first 16 of them; `None`
     /// when none is left.
-    pub(crate) fn listed(mut displays: Vec<Display>) -> Option<Self> {
+    pub fn listed(mut displays: Vec<Display>) -> Option<Self> {
         displays.retain(Self::carries);
         let mut unique = Vec::with_capacity(displays.len().min(MAX_DISPLAYS));
         for display in displays {
@@ -250,10 +250,10 @@ impl DisplayList {
             && side.contains(&display.height)
             && display.name.len() <= DISPLAY_NAME_MAX
     }
-    pub(crate) fn as_slice(&self) -> &[Display] {
+    pub fn as_slice(&self) -> &[Display] {
         &self.0
     }
-    pub(crate) fn get(&self, id: u32) -> Option<&Display> {
+    pub fn get(&self, id: u32) -> Option<&Display> {
         self.0.iter().find(|display| display.id == id)
     }
 }
@@ -271,7 +271,7 @@ impl From<DisplayList> for Vec<Display> {
 
 /// Capability lists hold at most 16 values of `[a-z0-9_]{1,32}`. A receiver
 /// ignores values it does not know, but a malformed list is a protocol error.
-pub(crate) fn valid_capabilities(capabilities: &[String]) -> bool {
+pub fn valid_capabilities(capabilities: &[String]) -> bool {
     capabilities.len() <= MAX_CAPABILITIES
         && capabilities.iter().all(|value| {
             (1..=32).contains(&value.len())
@@ -283,7 +283,7 @@ pub(crate) fn valid_capabilities(capabilities: &[String]) -> bool {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum ViewerMessage {
+pub enum ViewerMessage {
     /// First and only first message. The host answers `Accepted` or `Rejected`.
     Authenticate {
         /// The 43-character base64url form of the invitation's 32-byte token.
@@ -382,7 +382,7 @@ pub enum Route {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum HostMessage {
+pub enum HostMessage {
     Accepted {
         codec: VideoCodec,
         limits: VideoLimits,
@@ -473,7 +473,7 @@ pub(crate) enum HostMessage {
 /// What a `Stats` message carries.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct StatsRecord {
+pub struct StatsRecord {
     pub capture_fps: f32,
     pub pace_fps: u32,
     pub target_fps: u32,
@@ -517,7 +517,7 @@ pub(crate) struct StatsRecord {
 /// What a `State` message carries.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct StateRecord {
+pub struct StateRecord {
     pub state: SessionState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<StateReason>,
@@ -550,7 +550,7 @@ pub(crate) struct StateRecord {
 /// anything else.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "UncheckedShapeRecord")]
-pub(crate) struct ShapeRecord {
+pub struct ShapeRecord {
     pub id: ShapeSlot,
     pub kind: CursorKind,
     pub hot_x: u16,
@@ -560,7 +560,7 @@ pub(crate) struct ShapeRecord {
 }
 impl ShapeRecord {
     /// The record that defines `shape` in `id`.
-    pub(crate) fn new(id: ShapeSlot, shape: &CursorShape) -> Self {
+    pub fn new(id: ShapeSlot, shape: &CursorShape) -> Self {
         let side = |value: u32| u16::try_from(value).unwrap_or(u16::MAX);
         let (hot_x, hot_y) = shape.hotspot();
         Self {
@@ -573,11 +573,11 @@ impl ShapeRecord {
         }
     }
     /// The length its payload must have.
-    pub(crate) fn payload_len(&self) -> usize {
+    pub fn payload_len(&self) -> usize {
         CursorShape::bytes(self.width.into(), self.height.into())
     }
     /// The shape it defines, with its payload.
-    pub(crate) fn shape(&self, rgba: &[u8]) -> std::io::Result<CursorShape> {
+    pub fn shape(&self, rgba: &[u8]) -> std::io::Result<CursorShape> {
         CursorShape::new(
             self.kind,
             self.width.into(),
