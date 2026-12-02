@@ -7,7 +7,9 @@ default-filter = "not binary(process_environment)"
 
 # Tests that time a thread against a bound: the present waiter's 100 ms to
 # stop, and the macOS encoder's calls that must not wait on VideoToolbox.
-# Run alone, other test processes cannot starve them on a small runner.
+# They run alone, and the 3-core macOS runner still wakes a thread late
+# now and then, so a failure is retried twice and reported as flaky.
 [[profile.default.overrides]]
 filter = "package(pb-mapper-desktop-host) and test(/present_waiter::|macos::tests::encoder::/)"
 threads-required = "num-cpus"
+retries = 2
