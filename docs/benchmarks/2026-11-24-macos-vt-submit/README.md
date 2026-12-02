@@ -12,12 +12,12 @@ wakes thread C. A Mac host also holds VideoToolbox to two units in flight
 
 ## How it was measured
 
-Two ignored tests in `crates/pb-mapper-desktop/src/platform/macos/tests.rs`
+Two ignored tests in `crates/pb-mapper-desktop-host/src/platform/macos/tests/submit.rs`
 drive a real VideoToolbox session. They need no Screen Recording grant:
 
 ```
-cargo test --release -p pb-mapper-desktop --lib -- --ignored --nocapture --test-threads=1 video_toolbox_submit_blocking
-cargo test --release -p pb-mapper-desktop --lib -- --ignored --nocapture --test-threads=1 video_toolbox_in_flight
+cargo test --release -p pb-mapper-desktop-host --lib -- --ignored --nocapture --test-threads=1 video_toolbox_submit_blocking
+cargo test --release -p pb-mapper-desktop-host --lib -- --ignored --nocapture --test-threads=1 video_toolbox_in_flight
 ```
 
 Each case paces one low-latency encoder the way thread C paces it:
