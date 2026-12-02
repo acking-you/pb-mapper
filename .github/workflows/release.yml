@@ -78,7 +78,7 @@ jobs:
         run: bash scripts/ci/setup-release-toolchain.sh "${{ matrix.platform.target }}"
 
       # A tag can restore only its own caches and master's, so it saves none.
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/rust-cache
         with:
           key: ${{ matrix.platform.target }}
           cache-workspace-crates: true

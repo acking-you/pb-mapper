@@ -1,0 +1,28 @@
+name: rust-cache on the pinned toolchain
+description: >-
+  Swatinem/rust-cache, after removing every toolchain but the pinned one:
+  rust-cache keys on all installed toolchains, and the runner's own stable
+  changes with its image, which would miss the cache while images roll out.
+inputs:
+  key:
+    default: ""
+  cache-workspace-crates:
+    default: "false"
+  save-if:
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - name: Remove unpinned toolchains
+      shell: bash
+      run: |
+        pinned="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+        for toolchain in $(rustup toolchain list --quiet); do
+          case "$toolchain" in "${pinned:?}"-*) ;; *) rustup toolchain uninstall "$toolchain" ;; esac
+        done
+
+    - uses: Swatinem/rust-cache@v2
+      with:
+        key: ${{ inputs.key }}
+        cache-workspace-crates: ${{ inputs.cache-workspace-crates }}
+        save-if: ${{ inputs.save-if }}
