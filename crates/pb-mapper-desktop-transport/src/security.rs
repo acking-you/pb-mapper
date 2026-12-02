@@ -10,12 +10,12 @@ use serde::{Deserialize, Serialize};
 use std::{io, sync::Arc};
 use subtle::ConstantTimeEq;
 
-pub(crate) const NAME: &str = "desktop.pb-mapper.invalid";
+pub const NAME: &str = "desktop.pb-mapper.invalid";
 /// Each side offers only this version, so a peer of another version fails the
 /// TLS handshake cleanly instead of mid-session.
-pub(crate) const ALPN: &[u8] = b"pb-mapper/desktop/2";
+pub const ALPN: &[u8] = b"pb-mapper/desktop/2";
 
-pub(crate) fn secret() -> Result<String> {
+pub fn secret() -> Result<String> {
     use ring::rand::{SecureRandom, SystemRandom};
     let mut bytes = [0; 32];
     SystemRandom::new().fill(&mut bytes).map_err(error)?;
@@ -75,7 +75,7 @@ impl HostIdentity {
             .ok_or_else(|| error("invalid stored desktop grant"))?;
         Invitation::new(service, &certificate, token).map_err(io::Error::other)
     }
-    pub(crate) fn acceptor(&self) -> Result<tokio_rustls::TlsAcceptor> {
+    pub fn acceptor(&self) -> Result<tokio_rustls::TlsAcceptor> {
         Ok(tokio_rustls::TlsAcceptor::from(Arc::new(
             self.server_config(vec![])?,
         )))
@@ -121,7 +121,7 @@ impl HostIdentity {
 
 /// A viewer pinned to `fingerprint`, the SHA-256 of the host certificate DER
 /// carried by the invitation.
-pub(crate) fn client(fingerprint: [u8; 32]) -> Result<tokio_rustls::TlsConnector> {
+pub fn client(fingerprint: [u8; 32]) -> Result<tokio_rustls::TlsConnector> {
     Ok(tokio_rustls::TlsConnector::from(Arc::new(client_config(
         fingerprint,
     )?)))
@@ -146,7 +146,7 @@ fn client_config(fingerprint: [u8; 32]) -> Result<rustls::ClientConfig> {
 
 /// The host presented a certificate other than the pinned one, or a chain.
 #[derive(Debug)]
-pub(crate) struct IdentityChanged;
+pub struct IdentityChanged;
 impl std::fmt::Display for IdentityChanged {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("desktop identity changed")
@@ -156,7 +156,7 @@ impl std::error::Error for IdentityChanged {}
 
 /// The TLS handshake failures a viewer reports as their own error codes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum HandshakeFailure {
+pub enum HandshakeFailure {
     /// The certificate is not the invitation's: revoked trust or an impostor.
     IdentityChanged,
     /// The peer speaks another desktop protocol version.
@@ -164,7 +164,7 @@ pub(crate) enum HandshakeFailure {
 }
 
 /// Classify a failed TLS connect or accept (tokio-rustls wraps the rustls error).
-pub(crate) fn handshake_failure(failure: &io::Error) -> Option<HandshakeFailure> {
+pub fn handshake_failure(failure: &io::Error) -> Option<HandshakeFailure> {
     use rustls::{AlertDescription, CertificateError, Error};
     match failure.get_ref()?.downcast_ref::<Error>()? {
         Error::InvalidCertificate(CertificateError::Other(other))
@@ -226,7 +226,7 @@ impl ServerCertVerifier for Pinned {
 }
 
 #[cfg(test)]
-pub(crate) fn server() -> Result<(tokio_rustls::TlsAcceptor, [u8; 32])> {
+pub fn server() -> Result<(tokio_rustls::TlsAcceptor, [u8; 32])> {
     let identity = HostIdentity::generate()?;
     let fingerprint = identity.invitation("desktop:test".into())?.fingerprint;
     Ok((identity.acceptor()?, fingerprint))

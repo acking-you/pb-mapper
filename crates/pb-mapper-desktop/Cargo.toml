@@ -24,6 +24,7 @@ pb-mapper-client = { workspace = true, features = ["p2p"] }
 pb-mapper-core.workspace = true
 pb-mapper-desktop-proto.workspace = true
 pb-mapper-desktop-qos.workspace = true
+pb-mapper-desktop-transport.workspace = true
 quinn.workspace = true
 rcgen.workspace = true
 tokio-rustls.workspace = true

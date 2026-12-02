@@ -4,13 +4,13 @@ use serde::{Serialize, de::DeserializeOwned};
 use std::{fmt, io, time::Duration};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub(crate) use crate::protocol::IO_TIMEOUT;
+pub use pb_mapper_desktop_proto::protocol::{IO_TIMEOUT, MAX_PAYLOAD};
 
 /// Why a message could not be read or written. The host and the viewer tell
 /// a peer that broke the framing from a transport that failed by the
 /// variant; `io::Error::from` gives the error each one always was.
 #[derive(Debug)]
-pub(crate) enum WireError {
+pub enum WireError {
     /// A record breaks the framing: a header too large or not a message,
     /// or a payload size out of bounds.
     Framing(&'static str),
@@ -48,7 +48,6 @@ impl fmt::Display for WireError {
 /// `MAX_HEADER`, and after `HostMessage::Video` and `HostMessage::CursorShape`
 /// only, one payload record of 1..=`MAX_PAYLOAD` bytes.
 const MAX_HEADER: usize = 8192;
-pub(crate) const MAX_PAYLOAD: usize = 4 * 1024 * 1024;
 /// Writes and payload reads get `IO_TIMEOUT` plus the time this rate needs, so
 /// a large IDR on a slow cellular link is not mistaken for a dead peer.
 const WRITE_FLOOR_BPS: u64 = 1_000_000;
@@ -66,7 +65,7 @@ fn timed_out() -> io::Error {
 }
 
 /// One message, as `write_message_with` writes it.
-pub(crate) async fn write_message<W: AsyncWrite + Unpin, T: Serialize>(
+pub async fn write_message<W: AsyncWrite + Unpin, T: Serialize>(
     w: &mut W,
     header: &T,
     payload: Option<&[u8]>,
@@ -79,7 +78,7 @@ pub(crate) async fn write_message<W: AsyncWrite + Unpin, T: Serialize>(
 /// within `write_timeout`. `records` holds everything but the payload; a
 /// writer that keeps it across messages allocates nothing for them, and the
 /// payload is not copied.
-pub(crate) async fn write_message_with<W: AsyncWrite + Unpin, T: Serialize>(
+pub async fn write_message_with<W: AsyncWrite + Unpin, T: Serialize>(
     w: &mut W,
     records: &mut Vec<u8>,
     header: &T,
@@ -113,7 +112,7 @@ pub(crate) async fn write_message_with<W: AsyncWrite + Unpin, T: Serialize>(
 }
 
 /// The next header, as `read_header_with` reads it.
-pub(crate) async fn read_header<R: AsyncRead + Unpin, T: DeserializeOwned>(
+pub async fn read_header<R: AsyncRead + Unpin, T: DeserializeOwned>(
     r: &mut R,
     timeout: Duration,
 ) -> Result<Option<T>, WireError> {
@@ -123,7 +122,7 @@ pub(crate) async fn read_header<R: AsyncRead + Unpin, T: DeserializeOwned>(
 /// The next header, waiting at most `timeout` for it. `None` is a clean EOF
 /// between messages; EOF inside a record is an error. Its record is read into
 /// `record`, which a reader that keeps it reuses.
-pub(crate) async fn read_header_with<R: AsyncRead + Unpin, T: DeserializeOwned>(
+pub async fn read_header_with<R: AsyncRead + Unpin, T: DeserializeOwned>(
     r: &mut R,
     record: &mut Vec<u8>,
     timeout: Duration,
@@ -166,15 +165,13 @@ async fn read_record<R: AsyncRead + Unpin>(
 }
 
 /// The payload record that follows a `Video` header, read without a copy.
-pub(crate) async fn read_payload<R: AsyncRead + Unpin>(
-    r: &mut R,
-) -> Result<bytes::Bytes, WireError> {
+pub async fn read_payload<R: AsyncRead + Unpin>(r: &mut R) -> Result<bytes::Bytes, WireError> {
     read_payload_within(r, 1..=MAX_PAYLOAD).await
 }
 
 /// The payload record of a header that fixed its length, `len`: any other
 /// length breaks the framing, before a byte of it is read.
-pub(crate) async fn read_payload_of<R: AsyncRead + Unpin>(
+pub async fn read_payload_of<R: AsyncRead + Unpin>(
     r: &mut R,
     len: usize,
 ) -> Result<bytes::Bytes, WireError> {
@@ -209,7 +206,7 @@ async fn read_payload_within<R: AsyncRead + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::{HostMessage, ViewerMessage};
+    use pb_mapper_desktop_proto::protocol::{HostMessage, ViewerMessage};
 
     async fn tls_pair() -> (
         tokio_rustls::client::TlsStream<tokio::io::DuplexStream>,

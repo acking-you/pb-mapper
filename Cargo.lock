@@ -3178,6 +3178,7 @@ dependencies = [
  "pb-mapper-core",
  "pb-mapper-desktop-proto",
  "pb-mapper-desktop-qos",
+ "pb-mapper-desktop-transport",
  "pb-mapper-server",
  "pb-mapper-testkit",
  "quinn-plus",
@@ -3215,6 +3216,23 @@ dependencies = [
  "pb-mapper-core",
  "pb-mapper-desktop-proto",
  "tracing",
+]
+
+[[package]]
+name = "pb-mapper-desktop-transport"
+version = "0.16.0"
+dependencies = [
+ "base64 0.23.1",
+ "bytes",
+ "pb-mapper-desktop-proto",
+ "quinn-plus",
+ "rcgen-plus",
+ "ring",
+ "serde",
+ "serde_json",
+ "subtle",
+ "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]

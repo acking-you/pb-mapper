@@ -31,7 +31,6 @@ pub mod privileged;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod scale;
 mod scheduler;
-mod security;
 mod session;
 mod shared;
 #[cfg(test)]
@@ -46,11 +45,11 @@ mod timer;
 pub mod trust;
 mod viewer;
 mod watch;
-mod wire;
 mod worker;
 
 use pb_mapper_desktop_proto::{input, invite, protocol, video};
 use pb_mapper_desktop_qos::{self as qos, credit};
+use pb_mapper_desktop_transport::{security, wire};
 use std::io;
 
 pub use pb_mapper_desktop_proto::{DesktopContext, Display};
