@@ -1,4 +1,4 @@
-use super::{samples::*, *};
+use super::{avc::PicOrder, samples::*, *};
 
 /// Every sample, and every rewrite, reads whole and writes back byte
 /// for byte: each field is read where the encoder wrote it.

@@ -63,6 +63,11 @@
 //!
 //! The history is a ring reserved once: a receipt allocates nothing.
 
+mod measure;
+mod raise;
+
+pub use self::raise::Lift;
+use self::{measure::*, raise::*};
 use crate::{credit::Receipt, video::MAX_FPS};
 use std::{
     collections::VecDeque,
@@ -266,15 +271,6 @@ pub struct Inputs {
     pub restore_bps: Option<f64>,
 }
 
-/// A raise the QoS tick applies.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Lift {
-    /// The expected rate to raise to, in bit/s.
-    pub to: f64,
-    /// A light picture: only the pace cap may rise, never bits per frame.
-    pub pace_only: bool,
-}
-
 /// The controller's values for the trace.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReceiptRateView {
@@ -285,22 +281,6 @@ pub struct ReceiptRateView {
     pub cuts: u64,
     /// An episode is under way.
     pub episode: bool,
-}
-
-/// The standing queue, and what the receipts it is judged on show.
-#[derive(Clone, Copy, Debug)]
-struct Measure {
-    standing: Duration,
-    /// The standing queue over the receipts before those.
-    before: Option<Duration>,
-    busy: Option<u64>,
-    /// A receipt the standing queue is judged on was behind an IDR.
-    behind_idr: bool,
-    /// The least delay of those receipts less each unit's transfer, which a
-    /// rebase takes ...
-    least: Duration,
-    /// ... and the newest receipt's, which lowers it.
-    newest: Duration,
 }
 
 /// A cut, or a drain, holding the next decision.
@@ -326,28 +306,6 @@ struct Episode {
     target: f64,
 }
 
-/// Where a recovery stands.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Climb {
-    #[default]
-    Idle,
-    /// Due once the queue has been clear for `RECOVER_QUIET`.
-    Armed,
-    Climbing,
-}
-
-/// The climb back after congestion.
-#[derive(Clone, Copy, Debug, Default)]
-struct Recovery {
-    /// `RECOVER_SHARE` × the expected rate before the congestion began,
-    /// until a raise reaches it.
-    to: Option<f64>,
-    climb: Climb,
-    /// A climb was cut short below `to`: none again until a raise passes
-    /// `CAPACITY_CLEAR` × the capacity, which shows the link carries more.
-    cut_short: bool,
-}
-
 /// One stall: where it began on the receipts' clock, and how much longer
 /// than a frame interval it lasted.
 #[derive(Clone, Copy, Debug, Default)]
@@ -364,14 +322,6 @@ struct StallCuts {
     share: f64,
     /// Two cuts left the stalls as they were: they are not the host's.
     excused: bool,
-}
-
-/// What the raises have built up since they last applied one.
-#[derive(Clone, Copy, Debug, Default)]
-struct Raise {
-    since: Option<Instant>,
-    share: f64,
-    added: f64,
 }
 
 pub struct ReceiptRate {
@@ -754,14 +704,6 @@ impl ReceiptRate {
         Verdict::Rebased(least)
     }
 
-    /// An episode ended: climb back, unless the last climb was cut short.
-    fn arm_recovery(&mut self) {
-        let recovery = &mut self.recovery;
-        if recovery.to.is_some() && !recovery.cut_short {
-            recovery.climb = Climb::Armed;
-        }
-    }
-
     /// Whether a hold still stands at `now`; one that passed is dropped.
     fn held(&mut self, now: Instant, used: Option<f64>) -> bool {
         let Some(hold) = self.hold else {
@@ -776,103 +718,6 @@ impl ReceiptRate {
             self.hold = None;
         }
         held
-    }
-
-    /// The QoS tick: the expected rate to raise to, if a raise is due. Raises
-    /// need fresh receipts, no hold, episode or recurring stalls, a standing
-    /// queue under `QUEUE_LOW`, and a baseline that has not just risen. A
-    /// light picture, which uses less than `RAISE_USED_MIN` of the expected
-    /// rate, raises only the pace cap, while one is set: it costs little at
-    /// the full pace, and a queue it builds is cut within a round trip. One
-    /// that spends more than expected is raised as any other, and what it
-    /// sends may clear the capacity. Below `restore_bps`, once the queue has
-    /// been quiet for `RECOVER_QUIET`, raises climb at `RECOVER_PER_S` up to
-    /// it, a light picture's bits per frame too: where the session would
-    /// have started but for the closed session's rate.
-    pub fn raise(&mut self, now: Instant, inputs: Inputs) -> Option<Lift> {
-        let expected = inputs.expected_bps;
-        let used = self.used_bps().map(|used| used as f64);
-        let light = used.is_some_and(|used| used < RAISE_USED_MIN * expected);
-        let quiet = self
-            .quiet_since
-            .is_some_and(|quiet| now.saturating_duration_since(quiet) >= RECOVER_QUIET);
-        let restoring = inputs.restore_bps.filter(|to| quiet && expected < *to);
-        let clear = self.fresh(now)
-            && self
-                .base(inputs.base)
-                .and_then(|base| self.measure(base, frame_interval(inputs.pace)))
-                .is_some_and(|measure| measure.standing < QUEUE_LOW)
-            && self.episode.is_none()
-            && !self.held(now, used)
-            && self
-                .last
-                .is_none_or(|(at, _)| !self.stalled(at).0 || self.stall_cuts.excused)
-            && self
-                .rebased_at
-                .is_none_or(|at| now.saturating_duration_since(at) >= RAISE_AFTER_REBASE)
-            && expected > 0.0
-            && used.is_some()
-            && (!light || inputs.capped || restoring.is_some());
-        if !clear {
-            self.raise = Raise::default();
-            return None;
-        }
-        let recovery = &mut self.recovery;
-        if recovery.to.is_some_and(|to| expected >= to) {
-            *recovery = Recovery::default();
-        } else if recovery.climb == Climb::Armed && quiet {
-            recovery.climb = Climb::Climbing;
-        }
-        let climbing = recovery.to.filter(|_| recovery.climb == Climb::Climbing);
-        let per_s = if climbing.is_some() || restoring.is_some() {
-            RECOVER_PER_S
-        } else if self
-            .capacity
-            .is_some_and(|capacity| expected >= NEAR_CAPACITY * capacity)
-        {
-            RAISE_NEAR_PER_S
-        } else {
-            RAISE_PER_S
-        };
-        let since = self.raise.since.replace(now)?;
-        let dt = now
-            .saturating_duration_since(since)
-            .min(RAISE_DT_MAX)
-            .as_secs_f64();
-        self.raise.share += per_s * dt;
-        self.raise.added += RAISE_ADD_BPS * dt;
-        if self.raise.share * expected + self.raise.added < RAISE_APPLY * expected {
-            return None;
-        }
-        let mut next = expected * (1.0 + self.raise.share) + self.raise.added;
-        self.raise.share = 0.0;
-        self.raise.added = 0.0;
-        if let Some(to) = climbing
-            && next >= to
-        {
-            next = to.max(expected);
-            self.recovery = Recovery::default();
-        }
-        if let Some(to) = restoring {
-            next = next.min(to);
-        }
-        // Well past the last capacity with no queue: the link carries more
-        // now, as when a limit lifts, and a climb cut short may climb again.
-        // What it carries is the used rate when that is higher, as for an
-        // encoder that spends more than it is asked for.
-        let carried = next * used.map_or(1.0, |used| (used / expected).max(1.0));
-        if self
-            .capacity
-            .is_some_and(|capacity| carried > CAPACITY_CLEAR * capacity)
-        {
-            self.capacity = None;
-            self.recovery.cut_short = false;
-            self.arm_recovery();
-        }
-        Some(Lift {
-            to: next,
-            pace_only: light && restoring.is_none(),
-        })
     }
 
     /// A receipt came within `HISTORY` of `now`.
@@ -905,130 +750,6 @@ impl ReceiptRate {
     pub fn sampled_since(&self, since: Instant) -> bool {
         self.measured.is_some_and(|measured| measured >= since)
     }
-
-    /// The values at `now` for the trace. Without a receipt in the last
-    /// second only the counts are set.
-    pub fn view(&self, now: Instant, base: Option<Duration>, pace: u32) -> ReceiptRateView {
-        let counts = ReceiptRateView {
-            cuts: self.cuts,
-            episode: self.episode.is_some(),
-            ..ReceiptRateView::default()
-        };
-        if !self.fresh(now) {
-            return counts;
-        }
-        let measure = self
-            .base(base)
-            .and_then(|base| self.measure(base, frame_interval(pace)));
-        ReceiptRateView {
-            standing: measure.map(|measure| measure.standing),
-            busy_bps: measure.and_then(|measure| measure.busy),
-            used_bps: self.used_bps(),
-            ..counts
-        }
-    }
-
-    /// The standing queue and what it is judged on; `None` while the history
-    /// is shorter than its window.
-    fn measure(&self, base: Duration, frame: Duration) -> Option<Measure> {
-        let window = self.standing_window(frame)?;
-        let baseline = self.baseline(base);
-        let busy = self.busy_bps(baseline, frame);
-        let allowance =
-            |sample: &Sample| busy.map_or(frame, |busy| transfer(sample.bytes, busy).min(frame));
-        let newest = || self.samples.iter().rev().take(window);
-        let standing = queue(newest(), baseline, allowance)?;
-        let before = (self.samples.len() >= 2 * window)
-            .then(|| {
-                queue(
-                    self.samples.iter().rev().skip(window).take(window),
-                    baseline,
-                    allowance,
-                )
-            })
-            .flatten();
-        let excess = |sample: &Sample| sample.delay.saturating_sub(allowance(sample));
-        Some(Measure {
-            standing,
-            before,
-            busy,
-            behind_idr: newest().any(|sample| sample.behind_idr),
-            least: newest().map(excess).min()?,
-            newest: self.samples.back().map(excess)?,
-        })
-    }
-
-    /// How many of the newest receipts a standing queue is judged on; `None`
-    /// while the history is shorter.
-    fn standing_window(&self, frame: Duration) -> Option<usize> {
-        let span = (frame * STANDING_FRAMES).clamp(STANDING_SPAN_MIN, STANDING_SPAN_MAX);
-        let newest = self.samples.back()?.at;
-        self.samples
-            .iter()
-            .rev()
-            .enumerate()
-            .find(|(index, sample)| {
-                index + 1 >= STANDING_RECEIPTS && newest.saturating_sub(sample.at) >= span
-            })
-            .map(|(index, _)| index + 1)
-    }
-
-    /// The median rate, lower of two, over the newest samples across which
-    /// the link stayed busy.
-    fn busy_bps(&self, baseline: Duration, frame: Duration) -> Option<u64> {
-        let compressed = frame / COMPRESSED_DIVISOR;
-        let mut rates = [0u64; BUSY_SAMPLES];
-        let mut found = 0;
-        // Receipts compressed onto the newest of their group: its bytes, and
-        // its delay and time, which end the sample.
-        let mut group: Option<(u64, &Sample)> = None;
-        for (later, earlier) in self
-            .samples
-            .iter()
-            .rev()
-            .zip(self.samples.iter().rev().skip(1))
-        {
-            let (bytes, end) = group.map_or((later.bytes, later), |(bytes, end)| {
-                (bytes.saturating_add(later.bytes), end)
-            });
-            if later.at.saturating_sub(earlier.at) < compressed {
-                group = Some((bytes, end));
-                continue;
-            }
-            group = None;
-            let gap = end.at.saturating_sub(earlier.at);
-            if end.delay.saturating_sub(baseline) < gap {
-                continue;
-            }
-            let Some(slot) = rates.get_mut(found) else {
-                break;
-            };
-            *slot = bits_per_second(bytes, gap);
-            found += 1;
-        }
-        if found < BUSY_SAMPLES_MIN {
-            return None;
-        }
-        let rates = rates.get_mut(..found)?;
-        rates.sort_unstable();
-        rates.get((found - 1) / 2).copied()
-    }
-
-    /// Bits per second over the history, from its first receipt to its last.
-    fn used_bps(&self) -> Option<u64> {
-        let first = self.samples.front()?.at;
-        let span = self.samples.back()?.at.saturating_sub(first);
-        if span < USED_SPAN_MIN {
-            return None;
-        }
-        // The first receipt's bytes crossed before the span began.
-        let bytes = self
-            .samples
-            .iter()
-            .skip(1)
-            .fold(0u64, |bytes, sample| bytes.saturating_add(sample.bytes));
-        Some(bits_per_second(bytes, span))
-    }
 }
 
 /// How long a cut or a drain holds: a round trip and the queue, within
@@ -1036,44 +757,6 @@ impl ReceiptRate {
 fn hold_time(inputs: Inputs, standing: Duration) -> Duration {
     let rtt = inputs.rtt.or(inputs.base).unwrap_or(HOLD_MIN);
     (rtt + standing).clamp(HOLD_MIN, HOLD_MAX)
-}
-
-/// One frame interval at `pace` fps; a second while nothing is paced.
-fn frame_interval(pace: u32) -> Duration {
-    Duration::from_secs(1) / pace.max(1)
-}
-
-/// The least delay above `baseline` of `samples`, each less its
-/// `allowance`.
-fn queue<'a>(
-    samples: impl Iterator<Item = &'a Sample>,
-    baseline: Duration,
-    allowance: impl Fn(&Sample) -> Duration,
-) -> Option<Duration> {
-    samples
-        .map(|sample| {
-            sample
-                .delay
-                .saturating_sub(baseline)
-                .saturating_sub(allowance(sample))
-        })
-        .min()
-}
-
-/// How long `bytes` take at `bps`.
-fn transfer(bytes: u64, bps: u64) -> Duration {
-    let nanos = (u128::from(bytes) * 8_000_000_000)
-        .checked_div(u128::from(bps))
-        .unwrap_or(u128::MAX);
-    Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX))
-}
-
-/// `bytes` over `span`, in bits per second.
-fn bits_per_second(bytes: u64, span: Duration) -> u64 {
-    let bps = (u128::from(bytes) * 8_000_000_000)
-        .checked_div(span.as_nanos())
-        .unwrap_or(u128::MAX);
-    u64::try_from(bps).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]

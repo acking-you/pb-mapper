@@ -6,9 +6,9 @@
 //! produced bitrates lie closer to, as log ratios summed over the steps, and
 //! it holds when every step lies within 25% of it.
 //!
-//! Measurement support, built for tests only and never shipped: the macOS
-//! encoder's measurement uses it, and `examples/video_bench.rs` includes this
-//! file by path for `--pace`, so it names nothing of this crate.
+//! Measurement support, hidden from the docs: the macOS encoder's
+//! measurement uses it, and so does `video_bench` for `--pace`. It names
+//! nothing else of this crate.
 
 /// One step: what it produced against each model's expectation.
 #[derive(Clone, Copy, Debug)]

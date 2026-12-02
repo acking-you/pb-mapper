@@ -42,15 +42,25 @@
 //! until their own 60 s minimum catches up, so both controllers read one
 //! baseline.
 
-mod receipt_rate;
-#[cfg(test)]
-mod sim;
-
-use self::receipt_rate::{Inputs, Lift, ReceiptRate, ReceiptRateView, Verdict};
 pub mod credit;
 pub mod oneway;
 pub mod outgoing;
+mod presets;
+mod probes;
+mod receipt_rate;
+mod receipts;
+#[cfg(test)]
+mod sim;
+mod tick;
 
+pub use self::presets::{ceiling_fps, scaled_size};
+use self::{
+    presets::*,
+    probes::*,
+    receipt_rate::{Inputs, Lift, ReceiptRate, ReceiptRateView, Verdict},
+    receipts::*,
+    tick::*,
+};
 use crate::{
     credit::{ACK_QUEUE_LIMIT, CreditView, Receipt},
     outgoing::ProducedSnapshot,
@@ -64,19 +74,6 @@ use std::{
     collections::VecDeque,
     time::{Duration, Instant},
 };
-
-mod presets;
-use presets::*;
-pub use presets::{ceiling_fps, scaled_size};
-
-mod receipts;
-use receipts::*;
-
-mod probes;
-use probes::*;
-
-mod tick;
-use tick::*;
 
 pub const PROBE_INTERVAL: Duration = Duration::from_secs(1);
 /// The probe interval on a short path, where recovery may be quick.

@@ -3,7 +3,7 @@
 use super::{
     Runtime,
     codec::{Codec, EncoderSettings, luid_value},
-    device_manager,
+    open::device_manager,
 };
 use crate::{Result, VideoCodec, error};
 use std::time::Instant;

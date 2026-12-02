@@ -228,6 +228,66 @@ impl<B: Backend, K: Clock> Engine<B, K> {
             }
         }
     }
+
+    pub(crate) fn has_peer_cursor_observer(&self, mover_idx: usize) -> bool {
+        self.slots
+            .iter()
+            .enumerate()
+            .any(|(idx, slot)| idx != mover_idx && slot.as_ref().is_some_and(|s| s.peer_cursors))
+    }
+
+    pub(super) fn any_peer_cursor_reader(&self) -> bool {
+        self.slots.iter().flatten().any(|slot| slot.peer_cursors)
+    }
+
+    pub(crate) fn publish_peer_cursor(&mut self, idx: usize, x: i32, y: i32) {
+        let Some(slot) = &self.slots[idx] else {
+            return;
+        };
+        let color = slot.color;
+        let prev = self.peer_cursors_local.entries[idx];
+        if prev.visible && prev.color == color && prev.x == x && prev.y == y {
+            return;
+        }
+        self.peer_cursor_seq += 1;
+        self.peer_cursors_local.entries[idx] = crate::shared::PeerCursorEntry {
+            seq: self.peer_cursor_seq,
+            color,
+            x,
+            y,
+            visible: true,
+        };
+        if self.has_peer_cursor_observer(idx) {
+            self.room.peer_cursors.send_replace(self.peer_cursors_local);
+        }
+    }
+
+    pub(crate) fn hide_peer_cursor(&mut self, idx: usize) {
+        if !self.peer_cursors_local.entries[idx].visible {
+            return;
+        }
+        self.peer_cursor_seq += 1;
+        self.peer_cursors_local.entries[idx].seq = self.peer_cursor_seq;
+        self.peer_cursors_local.entries[idx].visible = false;
+        if self.any_peer_cursor_reader() {
+            self.room.peer_cursors.send_replace(self.peer_cursors_local);
+        }
+    }
+
+    pub(crate) fn hide_all_peer_cursors(&mut self) {
+        let mut changed = false;
+        for entry in &mut self.peer_cursors_local.entries {
+            if entry.visible {
+                self.peer_cursor_seq += 1;
+                entry.seq = self.peer_cursor_seq;
+                entry.visible = false;
+                changed = true;
+            }
+        }
+        if changed && self.any_peer_cursor_reader() {
+            self.room.peer_cursors.send_replace(self.peer_cursors_local);
+        }
+    }
 }
 
 /// What C reports of the pointer: every sample unlike the last report, at once,
