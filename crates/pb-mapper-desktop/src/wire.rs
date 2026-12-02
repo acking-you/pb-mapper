@@ -4,7 +4,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use std::{fmt, io, time::Duration};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub(crate) const IO_TIMEOUT: Duration = Duration::from_secs(3);
+pub(crate) use crate::protocol::IO_TIMEOUT;
 
 /// Why a message could not be read or written. The host and the viewer tell
 /// a peer that broke the framing from a transport that failed by the

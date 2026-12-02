@@ -19,30 +19,30 @@ use std::{
 };
 
 /// The RTT assumed until the first probe echo.
-pub(crate) const INITIAL_RTT: Duration = Duration::from_millis(100);
+pub const INITIAL_RTT: Duration = Duration::from_millis(100);
 /// Added to the RTT so a window covers one round trip plus jitter.
-pub(crate) const WINDOW_MARGIN: Duration = Duration::from_millis(100);
-pub(crate) const FRAME_WINDOW_MIN: usize = 3;
-pub(crate) const FRAME_WINDOW_MAX: usize = 64;
-pub(crate) const BYTE_WINDOW_MIN: usize = 64 * 1024;
-pub(crate) const BYTE_WINDOW_MAX: usize = 4 * 1024 * 1024;
+pub const WINDOW_MARGIN: Duration = Duration::from_millis(100);
+pub const FRAME_WINDOW_MIN: usize = 3;
+pub const FRAME_WINDOW_MAX: usize = 64;
+pub const BYTE_WINDOW_MIN: usize = 64 * 1024;
+pub const BYTE_WINDOW_MAX: usize = 4 * 1024 * 1024;
 /// The least byte window the delivery-rate clamp can set.
-pub(crate) const BYTE_WINDOW_CLAMP_MIN: usize = 32 * 1024;
+pub const BYTE_WINDOW_CLAMP_MIN: usize = 32 * 1024;
 /// Receipts this much slower than the baseline mean a standing queue.
-pub(crate) const ACK_QUEUE_LIMIT: Duration = Duration::from_millis(100);
+pub const ACK_QUEUE_LIMIT: Duration = Duration::from_millis(100);
 /// Receipt delays considered for the ack queue.
-pub(crate) const ACK_SAMPLE_WINDOW: Duration = Duration::from_millis(250);
+pub const ACK_SAMPLE_WINDOW: Duration = Duration::from_millis(250);
 /// The ack queue is judged on at least this many receipts.
 const ACK_SAMPLES_MIN: usize = 3;
 /// Delivered bytes considered for the delivery rate.
-pub(crate) const DELIVERY_WINDOW: Duration = Duration::from_millis(500);
-pub(crate) const DELIVERY_FACTOR: f64 = 1.25;
+pub const DELIVERY_WINDOW: Duration = Duration::from_millis(500);
+pub const DELIVERY_FACTOR: f64 = 1.25;
 /// A JPEG session's fixed window: pictures are independent and few.
-pub(crate) const JPEG_WINDOW_FRAMES: usize = 4;
-pub(crate) const JPEG_WINDOW_BYTES: usize = 2 * 1024 * 1024;
+pub const JPEG_WINDOW_FRAMES: usize = 4;
+pub const JPEG_WINDOW_BYTES: usize = 2 * 1024 * 1024;
 /// How long B-send drops predicted units for a viewer that asked for an IDR
 /// before it asks C for one again, if none was booked meanwhile.
-pub(crate) const SKIP_ASK_AGAIN: Duration = Duration::from_secs(2);
+pub const SKIP_ASK_AGAIN: Duration = Duration::from_secs(2);
 
 const _: () = assert!(
     FRAME_WINDOW_MIN <= FRAME_WINDOW_MAX,
@@ -64,7 +64,7 @@ const _: () = assert!(
 /// A receipt for a seq beyond the last one admitted: the viewer receipted
 /// video that was never sent, which breaks the protocol.
 #[derive(Debug)]
-pub(crate) struct ReceiptAhead;
+pub struct ReceiptAhead;
 impl fmt::Display for ReceiptAhead {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("receipt for video that was never sent")
@@ -75,7 +75,7 @@ impl std::error::Error for ReceiptAhead {}
 /// A keyframe request after a seq beyond the last one admitted: the viewer
 /// claims to have read video that was never sent, which breaks the protocol.
 #[derive(Debug)]
-pub(crate) struct KeyframeAhead;
+pub struct KeyframeAhead;
 impl fmt::Display for KeyframeAhead {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("keyframe request after video that was never sent")
@@ -97,7 +97,7 @@ struct Sent {
 /// What one receipt says about the link, for the QoS controller's receipt-rate
 /// estimator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Receipt {
+pub struct Receipt {
     /// From writing the newest unit it covered to the receipt.
     pub delay: Duration,
     /// The payload bytes it newly covered.
@@ -112,7 +112,7 @@ pub(crate) struct Receipt {
 /// When the viewer read the newest unit a receipt covered, and the queue
 /// toward it that time shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Arrival {
+pub struct Arrival {
     /// On the viewer's clock: since its session began.
     pub at: Duration,
     /// Toward the viewer: the unit's wait above the least seen.
@@ -121,7 +121,7 @@ pub(crate) struct Arrival {
 
 /// What B-send does with a predicted unit at the head of its queue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Skip {
+pub enum Skip {
     Send,
     /// Drop it: the viewer waits for an IDR and would throw it away.
     Drop,
@@ -132,7 +132,7 @@ pub(crate) enum Skip {
 
 /// How much may be in flight before the next admission.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Window {
+pub struct Window {
     pub frames: usize,
     pub bytes: usize,
     /// The delivery rate clamped `bytes` below the normal window.
@@ -141,7 +141,7 @@ pub(crate) struct Window {
 
 /// The ledger's state for the QoS tick, the stats and the trace.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct CreditView {
+pub struct CreditView {
     pub outstanding_frames: usize,
     pub outstanding_bytes: usize,
     pub idr_inflight: Option<u64>,
@@ -150,7 +150,7 @@ pub(crate) struct CreditView {
     pub owed_since: Option<Instant>,
 }
 
-pub(crate) struct CreditLedger {
+pub struct CreditLedger {
     last_admitted: u64,
     acked: u64,
     in_flight: VecDeque<Sent>,

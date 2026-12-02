@@ -3177,6 +3177,7 @@ dependencies = [
  "pb-mapper-client",
  "pb-mapper-core",
  "pb-mapper-desktop-proto",
+ "pb-mapper-desktop-qos",
  "pb-mapper-server",
  "pb-mapper-testkit",
  "quinn-plus",
@@ -3205,6 +3206,15 @@ dependencies = [
  "serde",
  "serde_json",
  "subtle",
+]
+
+[[package]]
+name = "pb-mapper-desktop-qos"
+version = "0.16.0"
+dependencies = [
+ "pb-mapper-core",
+ "pb-mapper-desktop-proto",
+ "tracing",
 ]
 
 [[package]]

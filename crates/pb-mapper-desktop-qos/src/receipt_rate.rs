@@ -93,10 +93,10 @@ const BUSY_SAMPLES_MIN: usize = 3;
 /// The used rate needs receipts spanning at least this.
 const USED_SPAN_MIN: Duration = Duration::from_millis(100);
 /// A standing queue above this is congestion ...
-pub(crate) const QUEUE_HIGH: Duration = Duration::from_millis(40);
+pub const QUEUE_HIGH: Duration = Duration::from_millis(40);
 /// ... and above this while a clamped window refused a unit; below it the
 /// link is clear.
-pub(crate) const QUEUE_LOW: Duration = Duration::from_millis(10);
+pub const QUEUE_LOW: Duration = Duration::from_millis(10);
 /// A standing queue this much below the one before is draining ...
 const DRAIN_MARGIN: Duration = Duration::from_millis(5);
 /// ... and so is one below this share of the episode's last.
@@ -153,7 +153,7 @@ const STALLS_KEPT: usize = 4;
 /// The probe controller yields to the receipts for this long after a cut, a
 /// rebase or a drain: an episode whose holds change nothing for longer is
 /// the probes' again.
-pub(crate) const OWNED_AFTER: Duration = Duration::from_secs(2);
+pub const OWNED_AFTER: Duration = Duration::from_secs(2);
 
 const _: () = assert!(
     RING >= 2 && STANDING_RECEIPTS >= 1,
@@ -227,7 +227,7 @@ enum Flow {
 
 /// What a receipt decided.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Verdict {
+pub enum Verdict {
     None,
     /// The queue is draining: nothing more until the hold passes.
     Hold,
@@ -241,7 +241,7 @@ pub(crate) enum Verdict {
 
 /// What the controller is told with each receipt and tick.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Inputs {
+pub struct Inputs {
     /// The probes' base RTT; with arrival times, unused.
     pub base: Option<Duration>,
     /// The capture pace now, for the frame interval.
@@ -268,7 +268,7 @@ pub(crate) struct Inputs {
 
 /// A raise the QoS tick applies.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Lift {
+pub struct Lift {
     /// The expected rate to raise to, in bit/s.
     pub to: f64,
     /// A light picture: only the pace cap may rise, never bits per frame.
@@ -277,7 +277,7 @@ pub(crate) struct Lift {
 
 /// The controller's values for the trace.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ReceiptRateView {
+pub struct ReceiptRateView {
     pub standing: Option<Duration>,
     pub busy_bps: Option<u64>,
     pub used_bps: Option<u64>,
@@ -374,7 +374,7 @@ struct Raise {
     added: f64,
 }
 
-pub(crate) struct ReceiptRate {
+pub struct ReceiptRate {
     /// The newest receipts within `HISTORY` of the newest, oldest first.
     samples: VecDeque<Sample>,
     /// When the last receipt came, on the samples' clock, and its delay,

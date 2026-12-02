@@ -13,6 +13,10 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
+/// How long either end waits on one read or write of the transport before
+/// it takes the transport for dead.
+pub const IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// The host captures and injects on a Windows backend that can lock it. The
 /// v2.0 host advertises nothing else: it cannot tell, before thread C builds
 /// the backend, whether the privileged helper (`secure_desktop`) captures.

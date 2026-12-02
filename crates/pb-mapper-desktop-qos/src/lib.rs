@@ -47,23 +47,29 @@ mod receipt_rate;
 mod sim;
 
 use self::receipt_rate::{Inputs, Lift, ReceiptRate, ReceiptRateView, Verdict};
+pub mod credit;
+pub mod oneway;
+pub mod outgoing;
+
 use crate::{
-    QualityPreset, VideoCodec, VideoLimits,
     credit::{ACK_QUEUE_LIMIT, CreditView, Receipt},
     outgoing::ProducedSnapshot,
-    protocol::{Adaptation, RateModel},
-    wire::IO_TIMEOUT,
+};
+use pb_mapper_desktop_proto::{
+    QualityPreset, VideoCodec, VideoLimits,
+    protocol::{self, Adaptation, IO_TIMEOUT, RateModel},
+    video,
 };
 use std::{
     collections::VecDeque,
     time::{Duration, Instant},
 };
 
-pub(crate) const PROBE_INTERVAL: Duration = Duration::from_secs(1);
+pub const PROBE_INTERVAL: Duration = Duration::from_secs(1);
 /// The probe interval on a short path, where recovery may be quick.
-pub(crate) const FAST_PROBE_INTERVAL: Duration = Duration::from_millis(250);
+pub const FAST_PROBE_INTERVAL: Duration = Duration::from_millis(250);
 /// A base RTT below this is a short path.
-pub(crate) const FAST_PATH_RTT: Duration = Duration::from_millis(100);
+pub const FAST_PATH_RTT: Duration = Duration::from_millis(100);
 /// A delay from which fps falls ...
 const CUT_DELAY: u32 = 150;
 /// ... and from which it falls even while the receipts own the queue.
@@ -76,43 +82,43 @@ const REBASE_MIN: Duration = Duration::from_millis(10);
 /// changes nothing may report `Steady` over it.
 const ADAPTATION_HOLD: Duration = Duration::from_secs(1);
 /// A probe or receipt owed this long marks the viewer unresponsive.
-pub(crate) const UNRESPONSIVE_AFTER: Duration = Duration::from_secs(2);
+pub const UNRESPONSIVE_AFTER: Duration = Duration::from_secs(2);
 /// The output pace while the viewer is unresponsive.
-pub(crate) const UNRESPONSIVE_FPS: u32 = 2;
-pub(crate) const DELAY_FLOOR: Duration = Duration::from_millis(10);
+pub const UNRESPONSIVE_FPS: u32 = 2;
+pub const DELAY_FLOOR: Duration = Duration::from_millis(10);
 /// Untainted samples whose median is the delay.
-pub(crate) const DELAY_HISTORY: usize = 3;
+pub const DELAY_HISTORY: usize = 3;
 /// How long a sample counts toward the RTT baseline, its minimum.
-pub(crate) const RTT_WINDOW: Duration = Duration::from_secs(60);
-pub(crate) const QOS_TICK: Duration = Duration::from_millis(250);
+pub const RTT_WINDOW: Duration = Duration::from_secs(60);
+pub const QOS_TICK: Duration = Duration::from_millis(250);
 /// The bits-per-frame window.
-pub(crate) const RATIO_INTERVAL: Duration = Duration::from_secs(3);
+pub const RATIO_INTERVAL: Duration = Duration::from_secs(3);
 /// Unique frames a window needs before bits per frame may rise, and the
 /// latch's span before it may latch.
-pub(crate) const DYNAMIC_UNIQUE_FRAMES: u64 = 6;
+pub const DYNAMIC_UNIQUE_FRAMES: u64 = 6;
 /// The span the rate-model latch reads: the last ticks covering it.
-pub(crate) const LATCH_SPAN: Duration = Duration::from_secs(2);
+pub const LATCH_SPAN: Duration = Duration::from_secs(2);
 const LATCH_TICKS: usize = (LATCH_SPAN.as_nanos() / QOS_TICK.as_nanos()) as usize;
 /// Non-IDR bits above this multiple of the bits expected for them are an
 /// overshoot ...
-pub(crate) const LATCH_OVERSHOOT: f64 = 1.3;
+pub const LATCH_OVERSHOOT: f64 = 1.3;
 /// ... and, at a reduced pace, above this share of `nominal / mean pace` too,
 /// up to `LATCH_FLOOR_MAX`: an encoder that budgets per second overshoots by
 /// that ratio when its pictures fill the budget, while one that budgets per
 /// frame overshoots only at its content floor, where the moving picture alone
 /// sets the size of each frame.
-pub(crate) const LATCH_PACE_SHARE: f64 = 0.6;
+pub const LATCH_PACE_SHARE: f64 = 0.6;
 /// The most the pace term asks for: at a reduced pace, a session whose encoder
 /// sends more than this multiple of the bits expected for its frames latches
 /// whatever the pace, so a per-second encoder whose pictures fill only part of
 /// its budget is still found.
-pub(crate) const LATCH_FLOOR_MAX: f64 = 2.0;
+pub const LATCH_FLOOR_MAX: f64 = 2.0;
 /// The highest measured content floor of a per-frame encoder, as a multiple
 /// of its budget: NVIDIA's H.264 MFT at pace 5 of a nominal 120 and 4 Mbit/s
 /// (`docs/remote-desktop.md`, "Encoder rate model per GPU").
-pub(crate) const MEASURED_CONTENT_FLOOR: f64 = 1.79;
+pub const MEASURED_CONTENT_FLOOR: f64 = 1.79;
 /// The latch looks only at ticks paced at most this share of nominal.
-pub(crate) const LATCH_PACE_RATIO: f64 = 0.75;
+pub const LATCH_PACE_RATIO: f64 = 0.75;
 /// What the encoder spends per frame is read from the newest this many
 /// ticks at the budget in force, each with at least `SPENDING_FRAMES`
 /// non-IDR frames ...
@@ -124,11 +130,11 @@ const SPENDING_FRAMES: u64 = 2;
 const OUTSPEND: f64 = 1.25;
 const CONVERGING: f64 = 0.8;
 /// The startup pace cap after `Accepted` and after `Resume`.
-pub(crate) const STARTUP_HOLD: Duration = Duration::from_secs(1);
-pub(crate) const JPEG_MAX_FPS: u32 = 8;
+pub const STARTUP_HOLD: Duration = Duration::from_secs(1);
+pub const JPEG_MAX_FPS: u32 = 8;
 /// The encoder bitrate's bounds, which the encoder and the helper check too.
-pub(crate) const ENCODER_BITRATE_MIN: u32 = 256_000;
-pub(crate) const ENCODER_BITRATE_MAX: u32 = 80_000_000;
+pub const ENCODER_BITRATE_MIN: u32 = 256_000;
+pub const ENCODER_BITRATE_MAX: u32 = 80_000_000;
 /// Preset bits per frame are given at 1080p. Another encoded size scales them
 /// by its pixels relative to 1080p to this power, within these bounds: a
 /// picture's bits grow slower than its pixels.
@@ -140,7 +146,7 @@ const PIXEL_SCALE_MAX: f64 = 3.0;
 const BPF_RAISE_MAX_BPS: f64 = 150_000.0;
 /// How long after a session its transport ended the bits per frame it ended
 /// at may start another (`ClosingRate`).
-pub(crate) const START_MEMORY: Duration = Duration::from_secs(120);
+pub const START_MEMORY: Duration = Duration::from_secs(120);
 /// A start such a record lowered climbs back to the preset's (`restoring`)
 /// only once the pace has run this long past the startup cap: a link that
 /// carries half the pace says nothing of the full one, and one that cannot
@@ -259,7 +265,7 @@ fn preset(quality: QualityPreset) -> &'static Preset {
 /// A preset's fps ceiling, before the viewer's `limits.max_fps`, which
 /// replaces it when the viewer lists `fps_override`. The viewer's fps cap is
 /// bounded by it too.
-pub(crate) fn ceiling_fps(quality: QualityPreset) -> u32 {
+pub fn ceiling_fps(quality: QualityPreset) -> u32 {
     preset(quality).ceiling_fps
 }
 
@@ -273,7 +279,7 @@ fn pixel_scale(width: u32, height: u32) -> f64 {
 /// The size the hardware encoder makes of a `width` × `height` display for a
 /// viewer's bounds: fitted inside them, keeping its aspect ratio, never
 /// upscaled, and even, as NV12 needs. A session's bits per frame start from it.
-pub(crate) fn scaled_size(width: u32, height: u32, max_width: u32, max_height: u32) -> (u32, u32) {
+pub fn scaled_size(width: u32, height: u32, max_width: u32, max_height: u32) -> (u32, u32) {
     // Integer arithmetic avoids rounding beyond the renderer's bounds; at most
     // one source edge pixel is lost to rounding. A degenerate display a
     // backend reports must not divide by zero.
@@ -303,7 +309,7 @@ pub(crate) fn scaled_size(width: u32, height: u32, max_width: u32, max_height: u
 /// reconnecting over the link that just ended its session meets it at the
 /// rate the link last carried.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct ClosingRate {
+pub struct ClosingRate {
     pub preset: QualityPreset,
     /// Bits per frame at 1080p: the encoded size's divided by its pixel
     /// scale, so a session of another size starts from its own share.
@@ -329,7 +335,7 @@ impl ClosingRate {
 
 /// What thread C is asked for, published after every change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct TargetValues {
+pub struct TargetValues {
     /// The pace before the encoder's cap (`Qos::set_encoder_cap`), which
     /// thread C applies itself and lifts once the cap reaches this.
     pub pace_fps: u32,
@@ -342,7 +348,7 @@ pub(crate) struct TargetValues {
 
 /// The controller's state for the stats and the trace.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct QosView {
+pub struct QosView {
     pub fps: u32,
     /// The capture pace, within the encoder's cap.
     pub pace_fps: u32,
@@ -524,7 +530,7 @@ impl FrameCost {
     }
 }
 
-pub(crate) struct Qos {
+pub struct Qos {
     limits: VideoLimits,
     codec: VideoCodec,
     /// `limits.max_fps` is every preset's ceiling: the viewer's user chose it.

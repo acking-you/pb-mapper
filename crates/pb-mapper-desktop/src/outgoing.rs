@@ -1,5 +1,7 @@
 //! The hand-off from thread C to B-send: encoded units waiting for send credit.
 //! A slow viewer keeps a decodable prefix and resumes at a keyframe after a gap.
+pub(crate) use pb_mapper_desktop_qos::outgoing::{OUTGOING_MAX_AGE, ProducedSnapshot};
+
 use crate::{
     VideoCodec,
     worker::{ENCODER_DEPTH, TRANSPORT_GATE},
@@ -7,7 +9,7 @@ use crate::{
 use std::{
     collections::VecDeque,
     sync::atomic::{AtomicU64, Ordering},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 pub(crate) const OUTGOING_CAPACITY: usize = TRANSPORT_GATE + ENCODER_DEPTH;
@@ -16,9 +18,6 @@ const _: () = assert!(
     OUTGOING_BYTES >= crate::wire::MAX_PAYLOAD,
     "the largest unit the wire carries must fit an empty hand-off"
 );
-/// A head older than this is cleared and replaced by a requested IDR. Time it
-/// waits behind an IDR in flight does not count (`CreditLedger::aging_since`).
-pub(crate) const OUTGOING_MAX_AGE: Duration = Duration::from_secs(1);
 
 /// Encoded picture bytes: kept directly as `Vec<u8>` when a single viewer is
 /// active (zero promotion allocation), or refcounted across multiple viewers.
@@ -79,14 +78,6 @@ pub(crate) struct ProducedCounters {
     keyframes: AtomicU64,
     non_idr_frames: AtomicU64,
     non_idr_bytes: AtomicU64,
-}
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ProducedSnapshot {
-    pub frames: u64,
-    pub unique: u64,
-    pub keyframes: u64,
-    pub non_idr_frames: u64,
-    pub non_idr_bytes: u64,
 }
 
 pub(crate) struct Outgoing {

@@ -25,7 +25,7 @@
 //! so it never drags a minimum down. Instants are monotonic on both ends, so
 //! no clock ever jumps. Both minima reserve their bounded tables once: a
 //! sample allocates nothing.
-use crate::{qos::RTT_WINDOW, wire::IO_TIMEOUT};
+use crate::{RTT_WINDOW, protocol::IO_TIMEOUT};
 use std::{
     collections::VecDeque,
     time::{Duration, Instant},
@@ -36,9 +36,9 @@ const BUCKET: Duration = Duration::from_millis(250);
 /// The most a minimum keeps: one sample a bucket over `RTT_WINDOW`, with room.
 const ENTRIES: usize = 256;
 /// The reverse queues the window reads: the least of the newest this many.
-pub(crate) const RECENT_REVERSE: usize = 3;
+pub const RECENT_REVERSE: usize = 3;
 /// The most the reverse queue adds to the window's time.
-pub(crate) const REVERSE_TERM_MAX: Duration = Duration::from_secs(1);
+pub const REVERSE_TERM_MAX: Duration = Duration::from_secs(1);
 
 const _: () = assert!(
     RTT_WINDOW.as_nanos() / BUCKET.as_nanos() < ENTRIES as u128,
@@ -51,8 +51,13 @@ const _: () = assert!(
 
 /// The least value pushed over the last `RTT_WINDOW`: a deque of
 /// `(since, value)`, oldest first and values rising, at least `BUCKET` apart.
-pub(crate) struct WindowMin {
+pub struct WindowMin {
     entries: VecDeque<(Instant, i64)>,
+}
+impl Default for WindowMin {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 impl WindowMin {
     pub fn new() -> Self {
@@ -106,13 +111,13 @@ impl WindowMin {
 /// One receipt's queues: each `None` when the stamp is no sample of that
 /// direction.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Queues {
+pub struct Queues {
     pub forward: Option<Duration>,
     pub reverse: Option<Duration>,
 }
 
 /// One session's one-way minima and its newest reverse queues.
-pub(crate) struct OneWay {
+pub struct OneWay {
     /// Host times are microseconds since this.
     epoch: Instant,
     forward: WindowMin,

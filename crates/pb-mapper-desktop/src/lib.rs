@@ -13,7 +13,6 @@ mod backend;
 // conversion and the pipeline rules.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod codec;
-mod credit;
 mod host;
 mod idr;
 mod lane;
@@ -21,7 +20,6 @@ mod launch;
 mod mapping;
 mod modes;
 mod native;
-mod oneway;
 // Only the Windows helper speaks it until another platform has an agent.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod oop;
@@ -29,7 +27,6 @@ mod outgoing;
 mod pacer;
 mod platform;
 pub mod privileged;
-mod qos;
 // Neutral: only the Windows host's video processor uses it so far.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod scale;
@@ -53,6 +50,7 @@ mod wire;
 mod worker;
 
 use pb_mapper_desktop_proto::{input, invite, protocol, video};
+use pb_mapper_desktop_qos::{self as qos, credit};
 use std::io;
 
 pub use pb_mapper_desktop_proto::{DesktopContext, Display};
