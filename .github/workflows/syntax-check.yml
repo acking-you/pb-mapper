@@ -97,8 +97,8 @@ jobs:
               crates/pb-mapper-node/*|crates/pb-mapper-client/*|crates/pb-mapper/*) rust=true; node=true ;;
               crates/pb-mapper-core/*|crates/pb-mapper-auth/*|crates/pb-mapper-protocol/*|crates/pb-mapper-server/*) rust=true; node=true ;;
               # The JNI layer and the Linux video module pull their video
-              # units from this crate.
-              crates/pb-mapper-desktop/*) rust=true; android=true; linux=true ;;
+              # units from these crates.
+              crates/pb-mapper-desktop*/*) rust=true; android=true; linux=true ;;
               crates/*|src/*|tests/*|examples/*) rust=true ;;
               # The addon is built from this workspace, and `bun run
               # build:release` consumes the root `release-node` profile — a
@@ -218,14 +218,15 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-desktop-
 
-      # Only these two packages: the rest of the workspace has a few
-      # cfg(windows) lines at most, and its known Windows flakes (pb-mapper-cli's
-      # regression tests, pb-mapper-client's direct test) would only add noise.
+      # Only the desktop crates and the FFI: the rest of the workspace has a
+      # few cfg(windows) lines at most, and its known Windows flakes
+      # (pb-mapper-cli's regression tests, pb-mapper-client's direct test)
+      # would only add noise.
       - name: Run Clippy
-        run: cargo clippy -p pb-mapper-desktop -p pb-mapper-ffi --all-targets --all-features -- -D warnings
+        run: cargo clippy -p 'pb-mapper-desktop*' -p pb-mapper-ffi --all-targets --all-features -- -D warnings
 
       - name: Run tests
-        run: cargo test -p pb-mapper-desktop -p pb-mapper-ffi --all-features
+        run: cargo test -p 'pb-mapper-desktop*' -p pb-mapper-ffi --all-features
 
   # The remote desktop's macOS host (ScreenCaptureKit, VideoToolbox, CGEvent,
   # the Keychain) compiles only on macOS. Its tests need no person: the
@@ -264,7 +265,7 @@ jobs:
             ${{ runner.os }}-cargo-desktop-
 
       - name: Run Clippy
-        run: cargo clippy -p pb-mapper-desktop -p pb-mapper-ffi --all-targets --all-features -- -D warnings
+        run: cargo clippy -p 'pb-mapper-desktop*' -p pb-mapper-ffi --all-targets --all-features -- -D warnings
 
       # The iOS app's library, every crate under it with its iOS cfgs. Here
       # rather than only in ios-app, which builds the whole app and runs
@@ -292,7 +293,7 @@ jobs:
 
       - name: Run tests
         if: ${{ !cancelled() }}
-        run: cargo test -p pb-mapper-desktop -p pb-mapper-ffi --all-features
+        run: cargo test -p 'pb-mapper-desktop*' -p pb-mapper-ffi --all-features
 
   node-e2e:
     needs: changes
