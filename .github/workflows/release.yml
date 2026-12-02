@@ -4,7 +4,14 @@ on:
   push:
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+"
+  # A dispatched run builds, packages and verifies every archive but publishes
+  # nothing, unless `publish_draft` asks for a draft release.
   workflow_dispatch:
+    inputs:
+      publish_draft:
+        description: Create a draft release from the archives
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -13,6 +20,8 @@ jobs:
   release:
     name: Release ${{ matrix.platform.name }}
     runs-on: ${{ matrix.platform.os }}
+    env:
+      CARGO_PROFILE_RELEASE_STRIP: symbols
     strategy:
       fail-fast: false
       matrix:
@@ -57,13 +66,32 @@ jobs:
           ' Cargo.toml)"
           test "${GITHUB_REF_NAME}" = "v${package_version}"
 
-      - name: Build unified CLI
-        uses: houseabsolute/actions-rust-cross@v1
+      # The stock Cargo of the pinned toolchain, not CI's huacnlee/cargo.
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
         with:
-          target: ${{ matrix.platform.target }}
           toolchain: 1.99.1
-          args: "--locked --release --bin pb-mapper"
-          strip: true
+          targets: ${{ matrix.platform.target }}
+
+      - name: Set up the target's linker and C toolchain
+        shell: bash
+        run: bash scripts/ci/setup-release-toolchain.sh "${{ matrix.platform.target }}"
+
+      # A tag can restore only its own caches and master's, so it saves none.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.platform.target }}
+          cache-workspace-crates: true
+          save-if: ${{ github.ref_type != 'tag' }}
+
+      - name: Build unified CLI
+        shell: bash
+        run: cargo build --locked --release --target "${{ matrix.platform.target }}" -p pb-mapper-cli --bin pb-mapper
+
+      # A foreign target runs under the toolchain's qemu runner.
+      - name: Run the binary
+        shell: bash
+        run: cargo run --locked --release --target "${{ matrix.platform.target }}" -p pb-mapper-cli --bin pb-mapper -- --version
 
       - name: Package artifact and publish tagged release
         uses: houseabsolute/actions-rust-release@v0
@@ -71,6 +99,9 @@ jobs:
           executable-name: pb-mapper
           target: ${{ matrix.platform.target }}
           archive-name: pb-mapper-${{ matrix.platform.target }}
+          # The action publishes when the tag starts with this prefix: a tag
+          # push does, a dispatched run, even on a tag, never does.
+          release-tag-prefix: ${{ github.event_name == 'push' && 'v' || 'refs/never/' }}
           changes-file: CHANGELOG.md
           extra-files: |
             CHANGELOG.md
@@ -81,3 +112,47 @@ jobs:
             docs/authentication-v2.zh-CN.md
             docs/user-guide.md
             docs/user-guide.zh-CN.md
+
+  checksums:
+    name: Verify archives
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: Cargo.toml
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pb-mapper-*
+          path: dist
+          merge-multiple: true
+
+      - name: Check each archive and write SHA256SUMS
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          ls -l
+          set -- pb-mapper-*.sha256
+          test "$#" -eq 6
+          cat pb-mapper-*.sha256 | sha256sum -c -
+          sha256sum pb-mapper-*.tar.gz pb-mapper-*.zip > SHA256SUMS
+          sha256sum -c SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SHA256SUMS
+          path: dist/SHA256SUMS
+
+      # A draft for the workspace version; `gh` refuses if its release exists.
+      - name: Create a draft release
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version="$(awk -F '"' '/^version = / { print $2; exit }' Cargo.toml)"
+          gh release create "v${version}" dist/* --draft --target "${GITHUB_SHA}" \
+            --title "v${version}" --notes "Draft from run ${GITHUB_RUN_ID}; not published."
