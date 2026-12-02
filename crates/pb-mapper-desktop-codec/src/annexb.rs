@@ -3,20 +3,17 @@
 //! every hardware encoder's output passes through here.
 
 use super::sps::{SpsReorder, restrict_reorder};
-use crate::{Result, VideoCodec, error};
+use crate::{Result, error};
+use pb_mapper_desktop_proto::VideoCodec;
 
 /// The largest access unit an encoder may hand over.
-pub(crate) const MAX_ACCESS_UNIT: usize = 4 * 1024 * 1024;
+pub const MAX_ACCESS_UNIT: usize = 4 * 1024 * 1024;
 const _: () = assert!(
-    crate::oop::ipc::MAX_FRAME >= MAX_ACCESS_UNIT,
-    "the helper pipe carries a whole access unit"
-);
-const _: () = assert!(
-    crate::wire::MAX_PAYLOAD >= MAX_ACCESS_UNIT,
+    pb_mapper_desktop_proto::protocol::MAX_PAYLOAD >= MAX_ACCESS_UNIT,
     "a whole access unit fits one payload record"
 );
 
-pub(crate) fn codec_name(kind: VideoCodec) -> &'static str {
+pub fn codec_name(kind: VideoCodec) -> &'static str {
     match kind {
         VideoCodec::H265 => "H.265",
         VideoCodec::H264 => "H.264",
@@ -27,7 +24,7 @@ pub(crate) fn codec_name(kind: VideoCodec) -> &'static str {
 /// An Annex B access unit, with each NAL unit's range in it: from its
 /// header to the next start code. The ranges are built from these bytes,
 /// so every one is in bounds.
-pub(crate) struct AccessUnit<'a> {
+pub struct AccessUnit<'a> {
     bytes: &'a [u8],
     units: &'a [(usize, usize)],
 }
@@ -35,7 +32,7 @@ impl<'a> AccessUnit<'a> {
     /// Find the NAL units, into `units`: an encoder that keeps it parses
     /// every unit without allocating. The scan is the same for H.264 and
     /// H.265.
-    pub(crate) fn parse(bytes: &'a [u8], units: &'a mut Vec<(usize, usize)>) -> Result<Self> {
+    pub fn parse(bytes: &'a [u8], units: &'a mut Vec<(usize, usize)>) -> Result<Self> {
         units.clear();
         if !bytes.starts_with(&[0, 0, 0, 1]) && !bytes.starts_with(&[0, 0, 1]) {
             return Err(error("hardware encoder did not produce Annex B"));
@@ -80,7 +77,7 @@ impl<'a> AccessUnit<'a> {
     }
 
     /// Whether it holds a picture a decoder can start from.
-    pub(crate) fn keyframe(&self, kind: VideoCodec) -> bool {
+    pub fn keyframe(&self, kind: VideoCodec) -> bool {
         self.kinds(kind).any(|nal| nal == Nal::Irap)
     }
 }
@@ -151,7 +148,7 @@ impl ParamSet {
 /// front of a keyframe that comes without it, and in place of the
 /// encoder's own in a unit that carries it. It is read once each time the
 /// encoder writes a different SPS, never for a unit that repeats it.
-pub(crate) struct ParameterSets {
+pub struct ParameterSets {
     kind: VideoCodec,
     vps: Vec<u8>,
     sps: Vec<u8>,
@@ -166,7 +163,7 @@ pub(crate) struct ParameterSets {
     sps_read: usize,
 }
 impl ParameterSets {
-    pub(crate) fn new(kind: VideoCodec) -> Self {
+    pub fn new(kind: VideoCodec) -> Self {
         Self {
             kind,
             vps: Vec::new(),
@@ -180,12 +177,12 @@ impl ParameterSets {
     }
     /// What the encoder's last H.264 SPS said about reordering, and what is
     /// sent of it; `None` before one, and for H.265.
-    pub(crate) fn sps_reorder(&self) -> Option<SpsReorder> {
+    pub fn sps_reorder(&self) -> Option<SpsReorder> {
         self.reorder
     }
     /// The `profile_idc` of the kept H.264 SPS, which the rewrite never
     /// changes.
-    pub(crate) fn sps_profile(&self) -> Option<u8> {
+    pub fn sps_profile(&self) -> Option<u8> {
         if self.kind == VideoCodec::H264 {
             self.sps.get(1).copied()
         } else {
@@ -212,18 +209,18 @@ impl ParameterSets {
             ParamSet::Pps => &mut self.pps,
         }
     }
-    pub(crate) fn complete(&self) -> bool {
+    pub fn complete(&self) -> bool {
         self.needed().all(|set| !self.set(set).is_empty())
     }
     /// Whether the unit carries every set this codec needs.
-    pub(crate) fn carried(&self, unit: &AccessUnit) -> bool {
+    pub fn carried(&self, unit: &AccessUnit) -> bool {
         self.needed().all(|needed| {
             unit.kinds(self.kind)
                 .any(|nal| ParamSet::of(nal) == Some(needed))
         })
     }
     /// Keep the sets the unit carries.
-    pub(crate) fn observe(&mut self, unit: &AccessUnit) -> Result<()> {
+    pub fn observe(&mut self, unit: &AccessUnit) -> Result<()> {
         for &(start, end) in unit.units {
             let Some(set) = ParamSet::of(nal(self.kind, unit.bytes[start])) else {
                 continue;
@@ -244,7 +241,7 @@ impl ParameterSets {
     }
     /// The kept H.264 SPS as the encoder wrote it, before any rewrite;
     /// empty before one, and for H.265.
-    pub(crate) fn sps_written(&self) -> &[u8] {
+    pub fn sps_written(&self) -> &[u8] {
         match self.kind {
             VideoCodec::H264 if self.sps_source.is_empty() => &self.sps,
             VideoCodec::H264 => &self.sps_source,
@@ -280,7 +277,7 @@ impl ParameterSets {
     /// The bytes of `unit` as sent, when they differ from the encoder's: an
     /// SPS this sends rewritten in place of the encoder's own. `None`, and
     /// no copy, for every unit that carries no such SPS.
-    pub(crate) fn restate(&self, unit: &AccessUnit) -> Result<Option<Vec<u8>>> {
+    pub fn restate(&self, unit: &AccessUnit) -> Result<Option<Vec<u8>>> {
         if self.sps_source.is_empty()
             || !unit
                 .units
@@ -313,7 +310,7 @@ impl ParameterSets {
     /// The bytes of `keyframe` with every kept set in front of its
     /// pictures: after its delimiter, which stays first. An SPS of its own
     /// that this sends rewritten is rewritten there too.
-    pub(crate) fn prepend(&self, keyframe: &AccessUnit) -> Result<Vec<u8>> {
+    pub fn prepend(&self, keyframe: &AccessUnit) -> Result<Vec<u8>> {
         if !self.complete() {
             return Err(error(format!(
                 "{} keyframe has no decoder configuration",
@@ -419,7 +416,7 @@ mod tests {
     /// are, without a copy.
     #[test]
     fn an_sps_that_leaves_reordering_open_goes_out_rewritten() -> Result<()> {
-        use crate::codec::sps::tests::{VIDEO_TOOLBOX, hex};
+        use crate::sps::samples::{VIDEO_TOOLBOX, hex};
         let open = &VIDEO_TOOLBOX[1];
         let (sps, rewritten) = (hex(open.sps), hex(open.rewritten.unwrap()));
         let pps = hex(open.pps);

@@ -7,10 +7,6 @@ use std::{io, sync::Arc};
 
 /// Well past the time an OS takes to apply a posted move, even under load;
 /// a stop short of the injected pixel is reported this late.
-#[cfg_attr(
-    not(any(windows, target_os = "macos", test)),
-    expect(dead_code, reason = "for the hosts that post moves")
-)]
 pub const SETTLE: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// The last move an injector posted, until the OS shows it. Both hosts post
@@ -24,10 +20,6 @@ pub const SETTLE: std::time::Duration = std::time::Duration::from_millis(250);
 /// applied. Until a read shows the injected pixel, or `SETTLE` passes after
 /// the last move (the system stopped it short, someone at the host moved the
 /// mouse, or the move never took effect), the injected pixel is the pointer.
-#[cfg_attr(
-    not(any(windows, target_os = "macos", test)),
-    expect(dead_code, reason = "for the hosts that post moves")
-)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Pointer {
     /// Absolute pixel, and when it was posted.
@@ -41,10 +33,6 @@ pub struct Pointer {
 }
 
 /// What a read of the pointer reports while a move settles.
-#[cfg_attr(
-    not(any(windows, target_os = "macos", test)),
-    expect(dead_code, reason = "for the hosts that post moves")
-)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settled {
     /// The pointer to report: the injected pixel until a read shows it.
@@ -59,10 +47,6 @@ pub struct Settled {
     pub unmoved: Option<(i32, i32)>,
 }
 
-#[cfg_attr(
-    not(any(windows, target_os = "macos", test)),
-    expect(dead_code, reason = "for the hosts that post moves")
-)]
 impl Pointer {
     /// A move to absolute pixel `to` was posted at `now`; the first one
     /// since the last window closed opens a window from the last read.
@@ -211,10 +195,6 @@ impl CursorShape {
     /// Whether a platform may read a pointer image of that size: before it
     /// allocates or copies a pixel. `InvalidData` for an empty or too large
     /// one, a refusal that reading again does not change.
-    #[cfg_attr(
-        not(any(windows, target_os = "macos", test)),
-        expect(dead_code, reason = "for the platforms that read pointer bitmaps")
-    )]
     pub fn readable(width: u32, height: u32) -> io::Result<()> {
         let side = 1..=Self::MAX_READ_SIDE;
         if side.contains(&width) && side.contains(&height) {
@@ -229,10 +209,6 @@ impl CursorShape {
     /// A shape of a pointer the platform read, as `readable` bounds it: one
     /// larger than `MAX_SIDE` a side is scaled down to fit, its hotspot with
     /// it, and a hotspot outside the image is moved to its nearest edge.
-    #[cfg_attr(
-        not(any(windows, target_os = "macos", test)),
-        expect(dead_code, reason = "for the platforms that read pointer bitmaps")
-    )]
     pub fn fitted(
         kind: CursorKind,
         width: u32,
@@ -288,10 +264,6 @@ impl CursorShape {
 /// `rgba`, `from` pixels, scaled down to `to` by averaging each target
 /// pixel's box, colours weighted by their alpha so that transparent pixels
 /// add no dark fringe.
-#[cfg_attr(
-    not(any(windows, target_os = "macos", test)),
-    expect(dead_code, reason = "for the platforms that read pointer bitmaps")
-)]
 fn shrink(rgba: &[u8], from: (u32, u32), to: (u32, u32)) -> Vec<u8> {
     let span = |target: u32, of: u32, total: u32| {
         let start = u64::from(target) * u64::from(total) / u64::from(of);

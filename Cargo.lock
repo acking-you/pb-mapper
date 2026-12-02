@@ -3176,6 +3176,7 @@ dependencies = [
  "parking_lot",
  "pb-mapper-client",
  "pb-mapper-core",
+ "pb-mapper-desktop-codec",
  "pb-mapper-desktop-proto",
  "pb-mapper-desktop-qos",
  "pb-mapper-desktop-transport",
@@ -3196,6 +3197,13 @@ dependencies = [
  "windows-capture",
  "windows-service",
  "xcap",
+]
+
+[[package]]
+name = "pb-mapper-desktop-codec"
+version = "0.16.0"
+dependencies = [
+ "pb-mapper-desktop-proto",
 ]
 
 [[package]]

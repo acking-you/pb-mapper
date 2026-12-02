@@ -54,7 +54,8 @@ use crate::{
     BackendError, DRAIN_POLL, Display, FailureKind, Presented, Result, VideoCodec, Waker,
     codec::{
         annexb::codec_name,
-        pipeline::{FIRST_SUBMIT_WAIT, OUTPUT_WAIT, codec_error, late},
+        codec_error,
+        pipeline::{FIRST_SUBMIT_WAIT, OUTPUT_WAIT, late},
         present_waiter::{Arm, Idle, PresentWaiter},
         refine::Repeats,
     },

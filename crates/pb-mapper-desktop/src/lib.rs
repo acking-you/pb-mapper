@@ -27,9 +27,6 @@ mod outgoing;
 mod pacer;
 mod platform;
 pub mod privileged;
-// Neutral: only the Windows host's video processor uses it so far.
-#[cfg_attr(not(windows), allow(dead_code))]
-mod scale;
 mod scheduler;
 mod session;
 mod shared;
@@ -47,6 +44,8 @@ mod viewer;
 mod watch;
 mod worker;
 
+#[cfg(windows)]
+use pb_mapper_desktop_codec::scale;
 use pb_mapper_desktop_proto::{input, invite, protocol, video};
 use pb_mapper_desktop_qos::{self as qos, credit};
 use pb_mapper_desktop_transport::{security, wire};

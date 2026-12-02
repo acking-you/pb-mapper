@@ -28,6 +28,7 @@ pb-mapper-auth = { path = "crates/pb-mapper-auth", version = "0.16.0" }
 pb-mapper = { path = "crates/pb-mapper", version = "0.16.0", default-features = false }
 pb-mapper-client = { path = "crates/pb-mapper-client", version = "0.16.0" }
 pb-mapper-desktop = { path = "crates/pb-mapper-desktop", version = "0.16.0" }
+pb-mapper-desktop-codec = { path = "crates/pb-mapper-desktop-codec", version = "0.16.0" }
 pb-mapper-desktop-proto = { path = "crates/pb-mapper-desktop-proto", version = "0.16.0" }
 pb-mapper-desktop-qos = { path = "crates/pb-mapper-desktop-qos", version = "0.16.0" }
 pb-mapper-desktop-transport = { path = "crates/pb-mapper-desktop-transport", version = "0.16.0" }

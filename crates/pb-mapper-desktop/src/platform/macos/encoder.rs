@@ -33,7 +33,8 @@ use crate::{
     BackendError, EncodedFrame, FailureKind, Result, VideoCodec, VideoFormat, Waker,
     codec::{
         avcc::annex_b,
-        pipeline::{LATE_OUTPUT, OUTPUT_WAIT, codec_error, late},
+        codec_error,
+        pipeline::{LATE_OUTPUT, OUTPUT_WAIT, late},
         resubmit::{Resubmit, Unit},
         sps::crop_sets,
     },

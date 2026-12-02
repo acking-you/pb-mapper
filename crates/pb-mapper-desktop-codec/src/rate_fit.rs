@@ -12,7 +12,7 @@
 
 /// One step: what it produced against each model's expectation.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Step {
+pub struct Step {
     pub pace: u32,
     /// Bits a second, once the step settled.
     pub produced_bps: f64,
@@ -26,7 +26,7 @@ pub(crate) struct Step {
 
 /// A sweep and the model it fits.
 #[derive(Debug)]
-pub(crate) struct Fit {
+pub struct Fit {
     pub steps: Vec<Step>,
     /// The nominal model fits at least as well as the timestamp one.
     pub nominal: bool,
@@ -37,7 +37,7 @@ pub(crate) struct Fit {
 impl Fit {
     /// The sweep of an encoder set to `bitrate` at `nominal_fps`: each
     /// step's pace and the bitrate it produced once settled.
-    pub(crate) fn new(bitrate: u32, nominal_fps: u32, sweep: &[(u32, f64)]) -> Self {
+    pub fn new(bitrate: u32, nominal_fps: u32, sweep: &[(u32, f64)]) -> Self {
         let bitrate = f64::from(bitrate);
         let steps: Vec<Step> = sweep
             .iter()
@@ -73,7 +73,7 @@ impl Fit {
     }
 
     /// The fitted model, as `Stats` names it.
-    pub(crate) fn model(&self) -> &'static str {
+    pub fn model(&self) -> &'static str {
         if self.nominal { "nominal" } else { "timestamp" }
     }
 }

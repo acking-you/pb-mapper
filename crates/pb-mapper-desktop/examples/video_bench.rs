@@ -182,8 +182,7 @@
 mod probe_support;
 // The `--pace` classifier, shared with the macOS encoder's measurement test.
 #[cfg(windows)]
-#[path = "../src/codec/rate_fit.rs"]
-mod rate_fit;
+use pb_mapper_desktop_codec::rate_fit;
 // Thread C's capture pacer itself.
 #[cfg(windows)]
 #[path = "../src/pacer.rs"]

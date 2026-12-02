@@ -494,7 +494,7 @@ fn a_low_latency_session_lets_rate_control_reach_qp_51() {
 fn core_media_takes_every_sps_rewrite() {
     use crate::codec::sps::{
         restrict_reorder,
-        tests::{BUILT, hex, samples},
+        samples::{BUILT, hex, samples},
     };
     use objc2_core_media::{
         CMFormatDescription, CMVideoFormatDescriptionCreateFromH264ParameterSets,
@@ -658,7 +658,7 @@ fn keyframe(
 fn core_media_shows_a_cropped_sps_at_its_content_size() {
     use crate::codec::sps::{
         crop_sets,
-        tests::{PADDED, padded_sets},
+        samples::{PADDED, padded_sets},
     };
     for sample in &PADDED {
         let sets = padded_sets(sample);

@@ -4,7 +4,8 @@
 //! front of its pictures, after its access unit delimiter when it has one.
 
 use super::annexb::MAX_ACCESS_UNIT;
-use crate::{Result, VideoCodec, error};
+use crate::{Result, error};
+use pb_mapper_desktop_proto::VideoCodec;
 
 const START_CODE: [u8; 4] = [0, 0, 0, 1];
 
@@ -49,7 +50,7 @@ fn units(sample: &[u8], length_size: usize) -> impl Iterator<Item = Result<&[u8]
 /// `out`, which is cleared first. `parameter_sets` (a keyframe's, in decoding
 /// order: H.265's VPS, then SPS and PPS) go in front of its first unit, or
 /// right after it when that is an access unit delimiter.
-pub(crate) fn annex_b(
+pub fn annex_b(
     kind: VideoCodec,
     sample: &[u8],
     length_size: usize,
@@ -96,7 +97,7 @@ fn put_sets(parameter_sets: &[&[u8]], out: &mut Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::codec::annexb::{AccessUnit, ParameterSets};
+    use crate::annexb::{AccessUnit, ParameterSets};
 
     /// A length-prefixed sample of `units`, with `size`-byte lengths.
     fn sample(units: &[&[u8]], size: usize) -> Vec<u8> {

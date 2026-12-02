@@ -79,15 +79,7 @@ pub(crate) fn h265_failed() -> bool {
 /// Units waiting in the hand-off for send credit at which a tick is skipped:
 /// transport backpressure.
 pub(crate) const TRANSPORT_GATE: usize = 2;
-/// Units in the encoder, or in the helper, at which a tick is skipped. A unit
-/// stays there for the encoder's latency, so this many cover a latency of
-/// nearly four periods without lowering the rate; a fast encoder never holds
-/// more than one, so it adds no latency. Fixed rather than derived from the
-/// measured dwell: a queueing encoder's dwell grows with its depth, and a
-/// bound that followed it would deepen its own queue. An encoder too slow
-/// for the pace that fills to it caps the pace at its throughput instead
-/// (`throughput`), out of the ticks it skips here.
-pub(crate) const ENCODER_DEPTH: usize = 4;
+pub(crate) use pb_mapper_desktop_codec::pipeline::ENCODER_DEPTH;
 const CONTEXT_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 /// How long the desktop counts as active after an input thread C injected or
 /// a new picture it produced: until then, a pull source whose tick found

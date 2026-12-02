@@ -30,31 +30,31 @@ use std::time::{Duration, Instant};
 /// A picture refines once it has stood this long after the last new picture
 /// or keyframe went to the encoder: a desktop that changes more often
 /// (typing, video, a drag) never waits behind a refinement repeat.
-pub(crate) const REFINE_AFTER: Duration = Duration::from_millis(200);
+pub const REFINE_AFTER: Duration = Duration::from_millis(200);
 const _: () = assert!(
     REFINE_AFTER.as_millis() < LIVENESS_INTERVAL.as_millis(),
     "a still picture refines before its liveness repeat"
 );
 /// A repeat smaller than this coded next to nothing: the encoder has little
 /// left to add to the picture.
-pub(crate) const REFINE_DONE_BYTES: usize = 512;
+pub const REFINE_DONE_BYTES: usize = 512;
 /// The repeat outputs of a burst before it may stop as converged: right
 /// after an IDR or a large unit an encoder's rate control can starve the
 /// first repeats, which then come out small, or at a QP that does not drop,
 /// before the picture converged.
-pub(crate) const REFINE_MIN: u8 = 3;
+pub const REFINE_MIN: u8 = 3;
 /// The most refinement repeats one picture gets, from a new picture's unit
 /// that filled its budget to the next, however often new pictures
 /// interrupt its bursts or keyframes of it start them again: a start, which
 /// a device bench sets.
-pub(crate) const REFINE_MAX: u8 = 15;
+pub const REFINE_MAX: u8 = 15;
 /// The longest one burst runs, from its first repeat: a start, which a
 /// device bench sets.
-pub(crate) const REFINE_MAX_TIME: Duration = Duration::from_secs(1);
+pub const REFINE_MAX_TIME: Duration = Duration::from_secs(1);
 /// A repeat the encoder says it coded at this QP or finer ends its burst,
 /// where the encoder says (`MFSampleExtension_VideoEncodeQP` on Windows): a
 /// start, which a device bench sets.
-pub(crate) const REFINE_QP_FLOOR: u32 = 18;
+pub const REFINE_QP_FLOOR: u32 = 18;
 /// A new picture's unit at least this share of one frame's budget was
 /// limited by it, `(numerator, denominator)`: a typed character or a caret
 /// blink codes far under it, already sharp, and starts no burst on its own
@@ -67,7 +67,7 @@ const _: () = assert!(
 
 /// The repeat of the last picture that is due.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Repeat {
+pub enum Repeat {
     /// A refinement burst's repeat, at the capture pace: it leaves the
     /// caller's tick armed.
     Refine,
@@ -83,7 +83,7 @@ pub(crate) enum Repeat {
 /// and each unit it outputs; it answers when the next repeat is due and
 /// which.
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Repeats {
+pub struct Repeats {
     /// Bursts run at all: an encoder whose vendor earned them. Otherwise
     /// only the liveness repeat, as before.
     enabled: bool,
@@ -130,7 +130,7 @@ struct Burst {
 impl Repeats {
     /// Bursts when `enabled`, for an encoder at `bitrate` and a nominal
     /// `nominal_fps`, paced at `pace_fps`.
-    pub(crate) fn new(enabled: bool, bitrate: u32, nominal_fps: u32, pace_fps: u32) -> Self {
+    pub fn new(enabled: bool, bitrate: u32, nominal_fps: u32, pace_fps: u32) -> Self {
         let mut repeats = Self {
             enabled,
             ..Self::default()
@@ -141,7 +141,7 @@ impl Repeats {
 
     /// The encoder's bitrate, its nominal frame rate (what one frame's
     /// budget is a share of) and the capture pace, as the caller sets them.
-    pub(crate) fn rate(&mut self, bitrate: u32, nominal_fps: u32, pace_fps: u32) {
+    pub fn rate(&mut self, bitrate: u32, nominal_fps: u32, pace_fps: u32) {
         self.budget = (bitrate / 8 / nominal_fps.max(1)) as usize;
         self.period = Duration::from_secs(1) / pace_fps.max(1);
     }
@@ -152,7 +152,7 @@ impl Repeats {
     /// refining filled its budget. A burst a new picture interrupts did not
     /// finish its picture, which therefore still refines, within what is
     /// left of `REFINE_MAX`; so does one a keyframe of it ends.
-    pub(crate) fn fresh(&mut self, at: Instant) {
+    pub fn fresh(&mut self, at: Instant) {
         self.fresh = Some(at);
         self.burst = None;
     }
@@ -161,7 +161,7 @@ impl Repeats {
     /// `at`: the first starts a burst. One that spends `REFINE_MAX`, or
     /// after which no other fits in `REFINE_MAX_TIME`, ends it, and the
     /// picture with it.
-    pub(crate) fn refined(&mut self, at: Instant, pts_us: u64) {
+    pub fn refined(&mut self, at: Instant, pts_us: u64) {
         let burst = self.burst.get_or_insert(Burst {
             started: at,
             from_pts: pts_us,
@@ -189,7 +189,7 @@ impl Repeats {
     /// (bar a QP at `REFINE_QP_FLOOR`, which ends it at once): two in a row
     /// under `REFINE_DONE_BYTES`, or two that did not lower the QP. Outputs
     /// older than the burst say nothing of it.
-    pub(crate) fn output(
+    pub fn output(
         &mut self,
         pts_us: u64,
         duplicate: bool,
@@ -244,7 +244,7 @@ impl Repeats {
     /// any burst (at a pace too slow for one, the liveness repeats refined
     /// it instead), and refines again only once a fresh unit fills its
     /// budget, not as soon as a faster pace would allow a burst.
-    pub(crate) fn liveness(&mut self) {
+    pub fn liveness(&mut self) {
         self.finished();
     }
 
@@ -275,7 +275,7 @@ impl Repeats {
     /// When the last picture, last submitted at `last_submit`, is next due
     /// again on its own: the next refinement repeat, else the liveness
     /// repeat.
-    pub(crate) fn next_due(&self, last_submit: Instant) -> Instant {
+    pub fn next_due(&self, last_submit: Instant) -> Instant {
         let liveness = last_submit + LIVENESS_INTERVAL;
         self.refine_due(last_submit)
             .map_or(liveness, |due| due.min(liveness))
@@ -284,7 +284,7 @@ impl Repeats {
     /// The repeat due at `now`, the last submit at `last_submit`, if any.
     /// While a picture is due a burst, its repeats come before liveness
     /// would: the refinement is the repeat.
-    pub(crate) fn repeat_now(&self, now: Instant, last_submit: Instant) -> Option<Repeat> {
+    pub fn repeat_now(&self, now: Instant, last_submit: Instant) -> Option<Repeat> {
         if self.refine_due(last_submit).is_some_and(|due| now >= due) {
             Some(Repeat::Refine)
         } else if now >= last_submit + LIVENESS_INTERVAL {

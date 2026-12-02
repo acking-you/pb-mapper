@@ -160,3 +160,14 @@ async fn blocked_video_does_not_block_local_stop() {
     let _ = reader.await;
     connection.stop().await.unwrap();
 }
+
+/// A relay credential pasted where an invitation belongs is recognised by
+/// the prefix the core writes: `pb-mapper-desktop-proto` keeps its own copy
+/// rather than depend on the core.
+#[test]
+fn invitations_recognise_the_relay_credential_prefix() {
+    assert_eq!(
+        invite::TEMP_CREDENTIAL_PREFIX,
+        pb_mapper_core::checksum::TEMP_CREDENTIAL_PREFIX
+    );
+}

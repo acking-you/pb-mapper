@@ -16,7 +16,7 @@
 
 /// What a unit handed to the encoder carries, and why.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Unit {
+pub enum Unit {
     /// A new picture.
     Fresh,
     /// The last picture again, for a keyframe or the liveness repeat.
@@ -29,7 +29,7 @@ pub(crate) enum Unit {
 impl Unit {
     /// What a submit hands over: a new picture when the capture gave one,
     /// else the last again, as a resubmit when one is due.
-    pub(crate) fn of(fresh: bool, resubmit: bool) -> Self {
+    pub fn of(fresh: bool, resubmit: bool) -> Self {
         match (fresh, resubmit) {
             (true, _) => Self::Fresh,
             (false, true) => Self::Resubmit,
@@ -39,13 +39,13 @@ impl Unit {
 }
 
 /// Resubmits of one picture at most.
-pub(crate) const MAX_RESUBMITS: u8 = 2;
+pub const MAX_RESUBMITS: u8 = 2;
 
 /// Which picture each unit carries, which of them the encoder kept, and
 /// whether the last picture is due again. The encoder's output callback and
 /// thread C share it under the encoder's lock.
 #[derive(Debug, Default)]
-pub(crate) struct Resubmit {
+pub struct Resubmit {
     due: bool,
     /// Resubmits of the newest picture made.
     made: u8,
@@ -61,7 +61,7 @@ impl Resubmit {
     /// carries, which its output reports back. It carries the newest
     /// picture, so it replaces any unit dropped before it: a resubmit due
     /// is due no longer.
-    pub(crate) fn submitted(&mut self, unit: Unit) -> u64 {
+    pub fn submitted(&mut self, unit: Unit) -> u64 {
         self.due = false;
         match unit {
             Unit::Fresh => {
@@ -78,7 +78,7 @@ impl Resubmit {
     /// handed over after it is in flight to replace it. Whether a resubmit
     /// became due, which thread C is woken for: none for a picture the
     /// encoder kept before, the viewer's already.
-    pub(crate) fn dropped(&mut self, picture: u64, last: bool) -> bool {
+    pub fn dropped(&mut self, picture: u64, last: bool) -> bool {
         if picture <= self.kept || !last || self.made >= MAX_RESUBMITS {
             return false;
         }
@@ -87,18 +87,18 @@ impl Resubmit {
 
     /// The encoder kept a unit carrying `picture`. Whether it is a duplicate
     /// (`VideoFormat::duplicate`): a unit before it carried that picture out.
-    pub(crate) fn kept(&mut self, picture: u64) -> bool {
+    pub fn kept(&mut self, picture: u64) -> bool {
         let duplicate = picture <= self.kept;
         self.kept = self.kept.max(picture);
         duplicate
     }
 
     /// Whether a resubmit is due, which the next submit takes.
-    pub(crate) fn take(&mut self) -> bool {
+    pub fn take(&mut self) -> bool {
         std::mem::take(&mut self.due)
     }
 
-    pub(crate) fn due(&self) -> bool {
+    pub fn due(&self) -> bool {
         self.due
     }
 }

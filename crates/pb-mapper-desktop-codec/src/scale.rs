@@ -8,7 +8,7 @@
 /// rotated display scans out its desktop turned, and its capture delivers
 /// the picture as scanned out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Rotation {
+pub enum Rotation {
     /// Captured upright.
     Identity,
     /// Turned 90° clockwise: the captured top row becomes the right column.
@@ -20,7 +20,7 @@ pub(crate) enum Rotation {
 
 impl Rotation {
     /// The upright size of a captured `(width, height)` picture.
-    pub(crate) fn upright(self, (width, height): (u32, u32)) -> (u32, u32) {
+    pub fn upright(self, (width, height): (u32, u32)) -> (u32, u32) {
         match self {
             Self::Identity | Self::Cw180 => (width, height),
             Self::Cw90 | Self::Cw270 => (height, width),
@@ -36,7 +36,7 @@ impl Rotation {
     /// output's desktop rectangle, and its pictures to be that size turned
     /// back). A desktop that matches neither reading, or none read, leaves
     /// the mode upright.
-    pub(crate) fn scanned_out(self, mode: (u32, u32), desktop: (u32, u32)) -> (u32, u32) {
+    pub fn scanned_out(self, mode: (u32, u32), desktop: (u32, u32)) -> (u32, u32) {
         // A quarter turn's swap is its own inverse: the upright size of an
         // upright mode is the size it is scanned out at.
         let turned = self.upright(mode);
@@ -50,12 +50,8 @@ impl Rotation {
     /// Where captured pixel `(x, y)` of a `size` picture lands upright: the
     /// turn itself, written out apart from `source_rect`, which the tests
     /// check against it, and the Windows video processor too.
-    #[cfg(test)]
-    pub(crate) fn upright_point(
-        self,
-        (x, y): (u32, u32),
-        (width, height): (u32, u32),
-    ) -> (u32, u32) {
+    #[doc(hidden)]
+    pub fn upright_point(self, (x, y): (u32, u32), (width, height): (u32, u32)) -> (u32, u32) {
         match self {
             Self::Identity => (x, y),
             Self::Cw90 => (height - 1 - y, x),
@@ -70,7 +66,7 @@ impl Rotation {
     /// picture's right columns and bottom rows, whichever edges of the
     /// captured picture they come from. `kept` is at most the upright size;
     /// the whole upright size keeps the whole picture.
-    pub(crate) fn source_rect(self, input: (u32, u32), kept: (u32, u32)) -> [u32; 4] {
+    pub fn source_rect(self, input: (u32, u32), kept: (u32, u32)) -> [u32; 4] {
         let (width, height) = input;
         let (upright_width, upright_height) = self.upright(input);
         let (kept_width, kept_height) = (kept.0.min(upright_width), kept.1.min(upright_height));
@@ -91,7 +87,7 @@ impl Rotation {
 /// odd size down to the even one NV12 needs leaves it. Scaling it instead,
 /// by a factor a hair under 1, would resample every pixel at a drifting
 /// phase and blur text across the whole picture. Both sizes are upright.
-pub(crate) fn crop_only(input: (u32, u32), output: (u32, u32)) -> bool {
+pub fn crop_only(input: (u32, u32), output: (u32, u32)) -> bool {
     (output.0..=output.0.saturating_add(1)).contains(&input.0)
         && (output.1..=output.1.saturating_add(1)).contains(&input.1)
 }
@@ -99,7 +95,7 @@ pub(crate) fn crop_only(input: (u32, u32), output: (u32, u32)) -> bool {
 /// Whether making `output` of `input` shrinks the picture: either dimension
 /// smaller, beyond the edge pixel a crop drops (`crop_only`). Both sizes are
 /// upright.
-pub(crate) fn downscales(input: (u32, u32), output: (u32, u32)) -> bool {
+pub fn downscales(input: (u32, u32), output: (u32, u32)) -> bool {
     !crop_only(input, output) && (output.0 < input.0 || output.1 < input.1)
 }
 
