@@ -36,6 +36,7 @@ else
 fi
 # Copy beside the target, then rename over it: on Windows cargo.exe is a hard
 # link to rustup.exe, which writing through it would overwrite.
+mkdir -p "$bin"  # absent where rustup comes from Homebrew (macOS runners)
 staged="$bin/.cargo-staged-$$$exe"
 cp "$tmp/cargo$exe" "$staged"
 chmod +x "$staged"

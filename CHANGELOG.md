@@ -4,6 +4,7 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Release archives: the Linux ARMv7 (musl) and s390x binaries are now stripped like the others, a third and a quarter smaller.
 - SDK: the remote desktop is now published as crates of its own. `pb-mapper-desktop-proto` holds the protocol, video, input and display-mode types the host and the viewer share, with no I/O; `pb-mapper-desktop-codec` the Annex B and SPS handling and the encoder rules; `pb-mapper-desktop-qos` the receipt credit and the QoS controller; `pb-mapper-desktop-transport` the records over TLS and the certificate pinning; `pb-mapper-desktop-host` and `pb-mapper-desktop-viewer` the two ends. `pb-mapper-desktop` and `pb_mapper::desktop` re-export every item at the path it had. An app that only views can depend on `pb-mapper-desktop-viewer` alone, without the host's capture, encoder and input dependencies. New: `pb_mapper_core::watch::sampled`, the status watch the host and the viewer share.
 
 ## [0.16.0] - 2026-12-02
