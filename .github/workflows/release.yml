@@ -93,26 +93,6 @@ jobs:
         shell: bash
         run: cargo run --locked --release --target "${{ matrix.platform.target }}" -p pb-mapper-cli --bin pb-mapper -- --version
 
-      # TEMP: diagnose the s390x smoke failure; removed before review.
-      - name: Diagnose s390x
-        if: failure() && matrix.platform.target == 's390x-unknown-linux-gnu'
-        shell: bash
-        run: |
-          set -x
-          t=s390x-unknown-linux-gnu; b=target/$t/release/pb-mapper; r=/$t/bin/$t-runner
-          file "$b"; readelf -d "$b" | grep -E 'NEEDED|FLAGS'; readelf -lW "$b" | grep -E 'INTERP|TLS|STACK|RELRO'
-          which -a qemu-s390x clang; qemu-s390x --version | head -1; clang --version | head -1
-          find "/$t" "/$t/$t/" "/$t/$t/lib/" -maxdepth 1 | head -60
-          "$r" -strace "$b" --version 2>&1 | tail -50 || true
-          qemu-s390x -cpu max -L "/$t/$t" "$b" --version || true
-          curl -fsSL "https://github.com/acking-you/pb-mapper/releases/download/v0.16.0/pb-mapper-$t.tar.gz" | tar xz -C /tmp pb-mapper && "$r" /tmp/pb-mapper --version || true
-          mkdir -p /tmp/h/src && printf '[package]\nname = "h"\nversion = "0.1.0"\nedition = "2021"\n[workspace]\n' > /tmp/h/Cargo.toml
-          echo 'fn main() { println!("hello {:?}", std::env::args().collect::<Vec<_>>()); }' > /tmp/h/src/main.rs
-          (cd /tmp/h && cargo run --release --target $t) || true
-          (cd /tmp/h && CARGO_PROFILE_RELEASE_STRIP=none cargo run --release --target $t) || true
-          LD_LIBRARY_PATH=/$t/lib/x86_64-linux-gnu:/$t/lib CARGO_TARGET_S390X_UNKNOWN_LINUX_GNU_LINKER=/$t/bin/$t-gcc CC_s390x_unknown_linux_gnu=/$t/bin/$t-gcc \
-            cargo run --locked --release --target $t --target-dir /tmp/tg -p pb-mapper-cli --bin pb-mapper -- --version || true
-
       - name: Package artifact and publish tagged release
         uses: houseabsolute/actions-rust-release@v0
         with:

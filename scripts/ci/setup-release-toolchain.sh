@@ -59,6 +59,11 @@ case "$target" in
     wrap ar ar
     cc="$target-cc"
     runner="/$target/bin/$target-runner"
+    # Under qemu the sysroot's glibc 2.27 loader would read the runner's
+    # little-endian /etc/ld.so.cache (it predates the cache's byte-order
+    # marker) and crash; qemu finds this empty one in the sysroot first.
+    sudo mkdir -p "/$target/$target/etc"
+    sudo touch "/$target/$target/etc/ld.so.cache"
     ;;
   *)
     # Statically linked musl-cross-make tools.
