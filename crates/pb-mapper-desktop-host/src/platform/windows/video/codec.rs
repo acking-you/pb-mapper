@@ -1,0 +1,594 @@
+//! The GPU's hardware H.264 or H.265 Media Foundation encoder, as the
+//! pipeline drives it, and the media types and samples it takes.
+//!
+//! The encoder is asynchronous: it asks for each input
+//! (`METransformNeedInput`) and announces each output
+//! (`METransformHaveOutput`) as an event. An encoder that can be shut down
+//! (`IMFShutdown`, which every asynchronous MFT implements) gets a watcher
+//! thread that waits for its events, counts them and wakes thread C, and
+//! whose wait the encoder's shutdown ends; for any other, thread C reads
+//! them each time it drains.
+//!
+//! H.264 is asked for in a High profile with CABAC, which codes the same
+//! picture in fewer bits than Baseline's CAVLC, where nothing rules it out:
+//! an encoder that implements the B-frame count and does not take 0, an
+//! earlier High encoder of this process that failed in it
+//! (`H264_HIGH_FAILED`), or an output type that refuses it. Baseline is
+//! the fallback, which every H.264 encoder took before High was asked for.
+//! A High encoder that takes its types and then will not start, or takes
+//! B-frames back with them, is built again at once in Baseline; one that
+//! fails before its first output, or reorders one, fails that capture,
+//! whose retry builds Baseline.
+mod events;
+mod open;
+
+use self::events::*;
+pub(super) use self::open::{attributes, media_type};
+use super::{EncoderOpened, EncoderOptions, H264Profile, MAX_IN_FLIGHT};
+use crate::{
+    Result, VideoCodec, Waker,
+    codec::{
+        annexb::{AccessUnit, MAX_ACCESS_UNIT, ParameterSets, codec_name},
+        sps::SpsReorder,
+    },
+    error,
+};
+use std::{
+    mem::ManuallyDrop,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+        mpsc,
+    },
+    thread::JoinHandle,
+    time::{Duration, Instant},
+};
+use windows::{
+    Win32::{
+        Foundation::LUID,
+        Graphics::{Direct3D11::ID3D11Device, Dxgi::IDXGIDevice},
+        Media::MediaFoundation::*,
+        System::{
+            Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize},
+            Variant::VARIANT,
+        },
+    },
+    core::{GUID, Interface, PWSTR},
+};
+
+/// GOP sizes to request, longest first: keyframes come only on demand. Never
+/// 0, which asks the encoder for its own default GOP rather than an endless one.
+const GOP_CANDIDATES: [u32; 4] = [u32::MAX, 0x7FFF_FFFF, 65_535, 3_600];
+/// The most input requests an encoder may have outstanding.
+const MAX_INPUT_REQUESTS: u32 = 64;
+/// The announcement times of this many outputs are kept, by sequence number,
+/// for the wait until thread C collects each: more than the outputs an
+/// encoder may announce before one is collected.
+const OUTPUT_TIMES: usize = 8;
+const _: () = assert!(
+    OUTPUT_TIMES > MAX_IN_FLIGHT,
+    "an announced output keeps its time until it is collected"
+);
+/// How long dropping an encoder waits for its event watcher to end. Shutting
+/// the encoder down ends the watcher's wait at once; a watcher that goes on
+/// waiting is left behind rather than holding thread C.
+const WATCHER_EXIT: Duration = Duration::from_millis(100);
+/// An encoder's shutdown once left its watcher waiting: that thread, and
+/// the encoder its wait holds, stay behind. Later encoders, which a desktop
+/// switch, a recovery or a new size builds again, get no watcher and have
+/// their events polled, so that at most one is left behind per process.
+static WATCHER_STUCK: AtomicBool = AtomicBool::new(false);
+/// An H.264 encoder built in a High profile failed in it in this process:
+/// it took its types and would not start, took B-frames back, failed
+/// before its first output or reordered one. Later H.264 encoders, which
+/// the capture's retry builds at once, are built in Baseline, which has no
+/// B-frames. It lasts as long as the process that owns the encoder: the
+/// app, or behind the helper one connection's capture worker.
+static H264_HIGH_FAILED: AtomicBool = AtomicBool::new(false);
+
+/// The H.264 output profiles a High build tries, in order: Constrained High
+/// (Media Foundation's unified-communications variant), High, then
+/// Baseline, which every encoder takes.
+const H264_HIGH: [eAVEncH264VProfile; 3] = [
+    eAVEncH264VProfile_UCConstrainedHigh,
+    eAVEncH264VProfile_High,
+    eAVEncH264VProfile_Base,
+];
+const H264_BASE: [eAVEncH264VProfile; 1] = [eAVEncH264VProfile_Base];
+
+pub(super) fn luid_value(luid: LUID) -> u64 {
+    (u64::from(luid.HighPart as u32) << 32) | u64::from(luid.LowPart)
+}
+
+/// What an encoder does with `CODECAPI_AVEncMPVDefaultBPictureCount` set to
+/// 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BFrames {
+    /// It does not implement the property (NVIDIA's HEVC MFT answers
+    /// `E_NOTIMPL`): only the required low-latency mode keeps B-frames out,
+    /// and every output's check against reordering.
+    Unsupported,
+    /// It took 0 and reads 0 back.
+    Off,
+    /// It implements the property and did not take 0, or reads back more.
+    On,
+}
+
+/// The H.264 output profiles to try, in order. Baseline alone when it was
+/// asked for, when a High encoder of this process reordered its output, or
+/// when the encoder may make B-frames, which Baseline forbids and High
+/// allows; else Constrained High, High, then Baseline.
+fn pick_h264_profile(
+    requested: H264Profile,
+    high_failed: bool,
+    b_frames: BFrames,
+) -> &'static [eAVEncH264VProfile] {
+    match (requested, b_frames) {
+        (H264Profile::High, BFrames::Unsupported | BFrames::Off) if !high_failed => &H264_HIGH,
+        (H264Profile::High | H264Profile::Base, BFrames::Unsupported | BFrames::Off)
+        | (H264Profile::High | H264Profile::Base, BFrames::On) => &H264_BASE,
+    }
+}
+
+/// `encoder`, built in a High H.264 profile, failed in it (`why`): set
+/// `latch` (`H264_HIGH_FAILED`), so that later H.264 encoders of this
+/// process are built in Baseline. Whether this turned High off; only that
+/// first failure is logged.
+fn turn_high_off(latch: &AtomicBool, encoder: &str, why: &dyn std::fmt::Display) -> bool {
+    let first = !latch.swap(true, Ordering::AcqRel);
+    if first {
+        tracing::warn!(
+            target: "pb_mapper_desktop::session",
+            event = "desktop_h264_high_failed",
+            encoder,
+            detail = %why,
+            "an H.264 encoder failed in a High profile; H.264 is Baseline for the rest of this process",
+        );
+    }
+    first
+}
+
+/// Why an activation failed, and whether it failed in a High H.264 profile
+/// the encoder had taken.
+struct Refused {
+    failure: std::io::Error,
+    /// The encoder took a High profile's types, then would not start
+    /// streaming in them or took B-frames back with them: `Codec::new`
+    /// turns High off and builds it again in Baseline.
+    in_high: bool,
+}
+impl From<std::io::Error> for Refused {
+    fn from(failure: std::io::Error) -> Self {
+        Self {
+            failure,
+            in_high: false,
+        }
+    }
+}
+
+/// Keep the first GOP candidate the encoder accepts and reads back unchanged.
+/// When it changes every one, report what it holds instead (0: nothing), so a
+/// clamp to a finite GOP is visible rather than mistaken for an endless one.
+fn pick_gop(mut set: impl FnMut(u32) -> bool, mut read: impl FnMut() -> Option<u32>) -> u32 {
+    for gop in GOP_CANDIDATES {
+        if set(gop) && read() == Some(gop) {
+            return gop;
+        }
+    }
+    read().unwrap_or(0)
+}
+
+/// What the encoder is set up for: a codec, the encoded size, the nominal
+/// frame rate, the mean bitrate, and the options a session leaves at their
+/// defaults.
+#[derive(Clone, Copy)]
+pub(super) struct EncoderSettings {
+    pub(super) kind: VideoCodec,
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) fps: u32,
+    pub(super) bitrate: u32,
+    pub(super) options: EncoderOptions,
+}
+
+pub(super) struct Codec {
+    pub(super) kind: VideoCodec,
+    pub(super) transform: IMFTransform,
+    events: IMFMediaEventGenerator,
+    /// The events counted, by the watcher or by `events`.
+    counts: Arc<Events>,
+    /// Waits for the events and wakes thread C; `None`: thread C polls them.
+    watcher: Option<Watcher>,
+    /// Outputs announced while polled, and outputs collected: the sequence
+    /// numbers of their announcement times.
+    announced: u64,
+    collected: u64,
+    /// From the last output's announcement, as the watcher saw it, to the
+    /// call that collected it, as it began: the wait for thread C, without
+    /// the collection itself.
+    pickup: Option<Duration>,
+    api: ICodecAPI,
+    pub(super) name: String,
+    pub(super) input_id: u32,
+    output_id: u32,
+    parameter_sets: ParameterSets,
+    /// The NAL unit ranges of the unit being sent, kept across units.
+    nal_units: Vec<(usize, usize)>,
+    pub(super) gop: u32,
+    /// An H.264 encoder built in a High profile: a reordered output, or a
+    /// failure before its first, turns High off for the process.
+    high: bool,
+    /// What it read back as it opened.
+    pub(super) opened: EncoderOpened,
+}
+impl Codec {
+    /// Wait for the encoder's events on a thread of their own, which wakes
+    /// `waker` for each output and for an input request thread C waits for.
+    /// Only an encoder that can be shut down gets one, since its shutdown
+    /// is what ends the watcher's wait; without one, when the thread cannot
+    /// start, or once an encoder's shutdown left its watcher waiting
+    /// (`WATCHER_STUCK`), thread C polls the events.
+    fn watch(&mut self, waker: &Waker) {
+        if WATCHER_STUCK.load(Ordering::Acquire) || self.transform.cast::<IMFShutdown>().is_err() {
+            return;
+        }
+        let source = Generator(self.events.clone());
+        match Watcher::spawn(source, self.counts.clone(), waker.clone()) {
+            Ok(watcher) => self.watcher = Some(watcher),
+            Err(failure) => tracing::warn!(
+                target: "pb_mapper_desktop::session",
+                event = "windows_encoder_watcher_failed",
+                detail = %failure,
+            ),
+        }
+    }
+    /// Whether the encoder's events wake thread C, rather than being polled.
+    pub(super) fn pushes(&self) -> bool {
+        self.watcher.is_some()
+    }
+    pub(super) fn property(&self, key: &GUID, value: &VARIANT) -> Result<()> {
+        unsafe {
+            self.api
+                .SetValue(key, value)
+                .map_err(|e| error(format!("codec property {key:?}: {e}")))
+        }
+    }
+    /// What the encoder reports for `key`, when it reads it back as a number.
+    fn value(&self, key: &GUID) -> Option<u32> {
+        unsafe { self.api.GetValue(key) }
+            .ok()
+            .and_then(|value| u32::try_from(&value).ok())
+    }
+    /// What the encoder reports for `key`, when it reads it back as a
+    /// boolean.
+    fn flag(&self, key: &GUID) -> Option<bool> {
+        unsafe { self.api.GetValue(key) }
+            .ok()
+            .and_then(|value| bool::try_from(&value).ok())
+    }
+    /// Ask for no B-frames, and say what the encoder did with it.
+    fn b_frames(&self) -> BFrames {
+        let set = self.property(&CODECAPI_AVEncMPVDefaultBPictureCount, &VARIANT::from(0u32));
+        if unsafe { self.api.IsSupported(&CODECAPI_AVEncMPVDefaultBPictureCount) }.is_err() {
+            BFrames::Unsupported
+        } else if set.is_ok() && self.value(&CODECAPI_AVEncMPVDefaultBPictureCount) == Some(0) {
+            BFrames::Off
+        } else {
+            BFrames::On
+        }
+    }
+    /// What the encoder took of its settings, read back once it streams in
+    /// the output `profile` it took: what `desktop_video_encoder_opened`
+    /// logs. The adapter's vendor is `Codec::new`'s to fill.
+    fn read_back(&self, profile: i32, b_frames: BFrames) -> EncoderOpened {
+        // SAFETY: COM calls on interfaces this codec holds.
+        let profile = unsafe { self.transform.GetOutputCurrentType(self.output_id) }
+            .and_then(|current| unsafe { current.GetUINT32(&MF_MT_MPEG2_PROFILE) })
+            .unwrap_or(profile as u32);
+        EncoderOpened {
+            vendor: 0,
+            rate_control: self.value(&CODECAPI_AVEncCommonRateControlMode),
+            quality_vs_speed: self.value(&CODECAPI_AVEncCommonQualityVsSpeed),
+            scenario: self.value(&CODECAPI_AVScenarioInfo),
+            b_frames: match b_frames {
+                BFrames::Unsupported => None,
+                BFrames::Off | BFrames::On => self.value(&CODECAPI_AVEncMPVDefaultBPictureCount),
+            },
+            cabac: match self.kind {
+                VideoCodec::H264 => self.flag(&CODECAPI_AVEncH264CABACEnable),
+                VideoCodec::H265 | VideoCodec::Jpeg => None,
+            },
+            profile,
+            sps_profile: self.parameter_sets.sps_profile(),
+            sps_reorder: self.parameter_sets.sps_reorder(),
+            sps: self.parameter_sets.sps_written().to_vec(),
+        }
+    }
+    /// What the encoder's H.264 SPS said about reordering, once it wrote
+    /// one.
+    pub(super) fn sps_reorder(&self) -> Option<SpsReorder> {
+        self.parameter_sets.sps_reorder()
+    }
+    /// The `profile_idc` of the encoder's H.264 SPS, once it wrote one.
+    pub(super) fn sps_profile(&self) -> Option<u8> {
+        self.parameter_sets.sps_profile()
+    }
+    /// The encoder's own H.264 SPS, before any rewrite, once it wrote one.
+    pub(super) fn sps_written(&self) -> &[u8] {
+        self.parameter_sets.sps_written()
+    }
+    /// The encoder reordered an output: an H.264 build in a High profile
+    /// turns High off for the rest of the process.
+    pub(super) fn reordered(&self) {
+        if self.high {
+            turn_high_off(&H264_HIGH_FAILED, &self.name, &"reordered its output");
+        }
+    }
+    /// The encoder failed with `failure`. An H.264 build in a High profile
+    /// that has given no output yet turns High off for the rest of the
+    /// process, so that the capture's retry builds it in Baseline, which
+    /// worked before High was asked for. One that has given output fails
+    /// as any encoder does.
+    pub(super) fn failed(&self, failure: &std::io::Error) {
+        if self.high && self.collected == 0 {
+            turn_high_off(&H264_HIGH_FAILED, &self.name, failure);
+        }
+    }
+    /// Start streaming in the types the encoder took, and keep the
+    /// parameter sets its output type carries. In a High H.264 profile, an
+    /// encoder that took a B-frame count of 0 must still read 0 back: one
+    /// that took B-frames back with the profile is refused in it.
+    fn start(&mut self, b_frames: BFrames) -> Result<()> {
+        if self.high
+            && b_frames == BFrames::Off
+            && self
+                .value(&CODECAPI_AVEncMPVDefaultBPictureCount)
+                .is_some_and(|count| count > 0)
+        {
+            return Err(error("the encoder took B-frames back with a High profile"));
+        }
+        // SAFETY: COM calls on an interface this codec holds.
+        unsafe {
+            self.transform
+                .ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)
+                .map_err(error)?;
+            self.transform
+                .ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)
+                .map_err(error)?;
+        }
+        self.update_header()
+    }
+    /// Vendors accept a GOP setting and then clamp or ignore it, so only a
+    /// value read back unchanged counts. Returns the GOP the encoder reports.
+    fn set_infinite_gop(&self) -> u32 {
+        pick_gop(
+            |gop| {
+                self.property(&CODECAPI_AVEncMPVGOPSize, &VARIANT::from(gop))
+                    .is_ok()
+            },
+            || self.value(&CODECAPI_AVEncMPVGOPSize),
+        )
+    }
+    /// Count the events that came, when thread C polls them, and return the
+    /// first failure, whoever counted it. A watcher is the only reader of
+    /// the encoder's events: a second one would get
+    /// `MF_E_MULTIPLE_SUBSCRIBERS`.
+    pub(super) fn events(&mut self) -> Result<()> {
+        if self.watcher.is_none() {
+            for _ in 0..32 {
+                // SAFETY: a COM call on an interface this codec holds; it
+                // returns at once.
+                let event = match unsafe { self.events.GetEvent(MF_EVENT_FLAG_NO_WAIT) } {
+                    Ok(event) => event,
+                    Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => break,
+                    Err(e) => {
+                        self.counts.fail(Fault::Failed(e));
+                        break;
+                    }
+                };
+                if let Err(fault) = self.counts.observe(&event, &mut self.announced) {
+                    self.counts.fail(fault);
+                    break;
+                }
+            }
+        }
+        self.counts.check()
+    }
+    /// Whether the encoder asked for input. When it has not, its watcher
+    /// wakes thread C at its next request.
+    pub(super) fn wants_input(&self) -> bool {
+        let counts = &self.counts;
+        if self.watcher.is_some() {
+            // Set before the read, as the watcher counts a request before
+            // it reads this: of the two, one sees the other.
+            counts.awaiting_input.store(true, Ordering::SeqCst);
+        }
+        let wanted = counts.need_input.load(Ordering::SeqCst) > 0;
+        if wanted {
+            counts.awaiting_input.store(false, Ordering::SeqCst);
+        }
+        wanted
+    }
+    /// Whether the encoder has an input request outstanding.
+    pub(super) fn input_requested(&self) -> bool {
+        self.counts.need_input.load(Ordering::SeqCst) > 0
+    }
+    /// `ProcessInput` answered an input request.
+    pub(super) fn input_taken(&self) {
+        take(&self.counts.need_input);
+    }
+    /// The outputs announced and not yet collected.
+    pub(super) fn outputs(&self) -> u32 {
+        // Acquire: an output's announcement time is stored before it counts.
+        self.counts.have_output.load(Ordering::Acquire)
+    }
+    /// The wait of the last output collected, from its announcement to the
+    /// start of the call that collected it, when the watcher saw it.
+    pub(super) fn take_pickup(&mut self) -> Option<Duration> {
+        self.pickup.take()
+    }
+    pub(super) fn output(&mut self) -> Result<Option<IMFSample>> {
+        // Before the sample and `ProcessOutput`: the wait thread C took to
+        // come for the output, not the time it takes to collect it.
+        let called = self.watcher.is_some().then(|| self.counts.epoch.elapsed());
+        let info = unsafe {
+            self.transform
+                .GetOutputStreamInfo(self.output_id)
+                .map_err(error)?
+        };
+        let sample = if info.dwFlags
+            & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0)
+                as u32
+            != 0
+        {
+            None
+        } else {
+            if info.cbSize as usize > MAX_ACCESS_UNIT {
+                return Err(error("hardware encoder output exceeds video limit"));
+            }
+            let sample = unsafe { MFCreateSample().map_err(error)? };
+            let buffer = unsafe {
+                MFCreateAlignedMemoryBuffer(
+                    if info.cbSize == 0 {
+                        MAX_ACCESS_UNIT as u32
+                    } else {
+                        info.cbSize
+                    },
+                    info.cbAlignment.saturating_sub(1),
+                )
+                .map_err(error)?
+            };
+            unsafe {
+                sample.AddBuffer(&buffer).map_err(error)?;
+            }
+            Some(sample)
+        };
+        let mut output = MFT_OUTPUT_DATA_BUFFER {
+            dwStreamID: self.output_id,
+            pSample: ManuallyDrop::new(sample),
+            ..Default::default()
+        };
+        let mut status = 0;
+        let result = unsafe {
+            self.transform
+                .ProcessOutput(0, std::slice::from_mut(&mut output), &mut status)
+        };
+        let sample = unsafe { ManuallyDrop::take(&mut output.pSample) };
+        unsafe {
+            ManuallyDrop::drop(&mut output.pEvents);
+        }
+        match result {
+            Ok(()) => {
+                take(&self.counts.have_output);
+                let slot = (self.collected % OUTPUT_TIMES as u64) as usize;
+                self.collected += 1;
+                let counts = &self.counts;
+                self.pickup = called.and_then(|called| {
+                    let announced = counts.announced.get(slot)?.load(Ordering::Relaxed);
+                    Some(called.saturating_sub(Duration::from_micros(announced)))
+                });
+                Ok(sample)
+            }
+            Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
+                let output = unsafe {
+                    self.transform
+                        .GetOutputAvailableType(self.output_id, 0)
+                        .map_err(error)?
+                };
+                unsafe {
+                    self.transform
+                        .SetOutputType(self.output_id, &output, 0)
+                        .map_err(error)?;
+                }
+                self.update_header()?;
+                Ok(None)
+            }
+            Err(e) => Err(error(e)),
+        }
+    }
+    fn update_header(&mut self) -> Result<()> {
+        update_header(&self.transform, self.output_id, &mut self.parameter_sets)
+    }
+    /// The access unit as sent, and whether it is a keyframe. MF's elementary
+    /// H.264 and H.265 types produce Annex B; refuse an unexpected format
+    /// instead of shipping undecodable length-prefixed data to phones. A
+    /// keyframe that comes without its parameter sets gets the last ones,
+    /// in-band or from the media type, in front. An H.264 SPS that leaves
+    /// reordering open goes out rewritten to say none (`ParameterSets`).
+    pub(super) fn annex_b(&mut self, bytes: Vec<u8>) -> Result<(Vec<u8>, bool)> {
+        let unit = AccessUnit::parse(&bytes, &mut self.nal_units)?;
+        self.parameter_sets.observe(&unit)?;
+        let keyframe = unit.keyframe(self.kind);
+        if !keyframe || self.parameter_sets.carried(&unit) {
+            let restated = self.parameter_sets.restate(&unit)?;
+            return Ok((restated.unwrap_or(bytes), keyframe));
+        }
+        if !self.parameter_sets.complete() {
+            update_header(&self.transform, self.output_id, &mut self.parameter_sets)?;
+        }
+        Ok((self.parameter_sets.prepend(&unit)?, true))
+    }
+}
+/// Keep the parameter sets the output type's sequence header carries.
+fn update_header(
+    transform: &IMFTransform,
+    output_id: u32,
+    parameter_sets: &mut ParameterSets,
+) -> Result<()> {
+    let media_type = unsafe { transform.GetOutputCurrentType(output_id).map_err(error)? };
+    if let Ok(size) = unsafe { media_type.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER) } {
+        if size > 64 * 1024 {
+            return Err(error("sequence header exceeds limit"));
+        }
+        let mut bytes = vec![0; size as usize];
+        unsafe {
+            media_type
+                .GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut bytes, None)
+                .map_err(error)?;
+        }
+        if bytes.starts_with(&[0, 0, 0, 1]) || bytes.starts_with(&[0, 0, 1]) {
+            parameter_sets.observe(&AccessUnit::parse(&bytes, &mut Vec::new())?)?;
+        }
+    }
+    Ok(())
+}
+impl Drop for Codec {
+    /// Flush and shut the encoder down. Its shutdown ends the watcher's
+    /// wait, and the watcher ends before the encoder's interfaces go, and
+    /// with them, after the codec, the COM runtime.
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.transform.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+        }
+        self.counts.stopping.store(true, Ordering::Release);
+        if let Ok(shutdown) = self.transform.cast::<IMFShutdown>() {
+            unsafe {
+                let _ = shutdown.Shutdown();
+            }
+        }
+        if let Some(watcher) = self.watcher.take() {
+            let _ = watcher.join();
+        }
+    }
+}
+
+pub(super) fn sample_bytes(sample: &IMFSample) -> Result<Vec<u8>> {
+    let buffer = unsafe { sample.ConvertToContiguousBuffer().map_err(error)? };
+    let mut raw = std::ptr::null_mut();
+    let mut len = 0;
+    unsafe {
+        buffer.Lock(&mut raw, None, Some(&mut len)).map_err(error)?;
+    }
+    let result = if len as usize > MAX_ACCESS_UNIT || raw.is_null() || len == 0 {
+        Err(error("invalid access unit size"))
+    } else {
+        Ok(unsafe { std::slice::from_raw_parts(raw, len as usize) }.to_vec())
+    };
+    unsafe {
+        buffer.Unlock().map_err(error)?;
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests;

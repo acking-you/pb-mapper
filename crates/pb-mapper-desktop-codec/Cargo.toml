@@ -1,0 +1,17 @@
+[package]
+name = "pb-mapper-desktop-codec"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "H.264/H.265 bitstream handling and the hardware-encoder rules of pb-mapper's remote desktop"
+publish = ["crates-io"]
+
+[dependencies]
+pb-mapper-desktop-proto.workspace = true
+
+[lints]
+workspace = true

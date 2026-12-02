@@ -62,9 +62,9 @@ use tokio::{
     sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
 };
 
-#[path = "../src/oop/ipc.rs"]
+#[path = "../../pb-mapper-desktop-host/src/oop/ipc.rs"]
 mod ipc;
-#[path = "../src/platform/windows/helper/transfer.rs"]
+#[path = "../../pb-mapper-desktop-host/src/platform/windows/helper/transfer.rs"]
 mod transfer;
 
 /// What the included framing names in its own crate.

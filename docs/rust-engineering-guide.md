@@ -1,12 +1,12 @@
 # Rust engineering guide
 
-These rules shape the Rust you write or change; they are not a checklist of things to add. What the request specifies wins, then the project's conventions, lints, edition and `rust-version`. Don't add lint configuration, dependencies, wrapper types, crates or hardening the task doesn't need, and don't rewrite working code to match this guide: report what you noticed instead. A bullet that starts with a context (`Workspace:`, `Windows:`) applies only there.
+These rules shape the Rust you write or change; they are not a checklist of things to add. What the request specifies wins, then the project's conventions, lints, edition and `rust-version`. Don't add lint configuration, dependencies, wrapper types or hardening the task doesn't need, and don't rewrite working code to match this guide: report what you noticed instead. A bullet that starts with a context (`Workspace:`, `Windows:`) applies only there.
 
 ## Crates and dependencies
 
 - Workspace: dependencies point one way. To reach one item in a large crate, or to share types between two components, move them into a lower crate both use instead of depending on the large crate. Break a would-be cycle with a trait in the lower crate that the binary implements and passes in.
 - Workspace: a new binary is its own bin-only package that nothing depends on, not another `[[bin]]` on a library package whose dependencies it would then link. It owns `main`, `#[global_allocator]` and feature selection; libraries only forward features. Don't relocate or rename existing binary targets, or put existing public modules behind a new feature, unless asked. A git-hash stamp belongs in a binary package's `build.rs`, never a library's, so libraries don't rebuild on every commit.
-- Workspace: split a crate only to cut rebuilds, parallelize the build, break a cycle or keep a heavy dependency away from consumers that don't need it, never for length. Re-export moved items at their old paths so callers compile unchanged; reserve optional `dep:` features for add-on integrations, not for code that already ships by default.
+- Workspace: **always prioritize splitting new or growing subsystems into focused crates over adding `mod` modules to existing crates**; fall back to a `mod` inside an existing crate only when the logic is genuinely too trivial or inextricably coupled to stand on its own. Fine-grained single-responsibility crates maximize `rustc` pipelining and parallel compilation across the workspace DAG, compile shared UI/scheduler/adapter `rlib`s once instead of duplicating codegen across multiple `[[bin]]` targets, isolate heavy dependencies (`axum`, `clap`, `ratatui`, OS process supervision) to only the crates that need them, and dramatically speed up incremental rebuilds. When extracting from an existing crate, re-export moved items at their old paths so callers compile unchanged; reserve optional `dep:` features for add-on integrations, not for code that already ships by default.
 - Data and wire-type crates take no async runtime, HTTP client or I/O dependency; convert transport errors into owned data at the boundary.
 - Workspace: declare each dependency once in `[workspace.dependencies]`, with `default-features = false` there if any member needs defaults off; edition 2024 rejects a member-level opt-out, and member features only add.
 - Workspace: share test helpers behind a non-default `test-support` feature (`#[cfg(any(test, feature = "test-support"))]`) that dependents enable in `[dev-dependencies]`; a dependency's `#[cfg(test)]` code is never built for your tests.
@@ -56,4 +56,4 @@ These rules shape the Rust you write or change; they are not a checklist of thin
 
 ---
 
-Copied from [agent-kit](https://github.com/acking-you/agent-kit/blob/afe17f0b4217959e069a09d0191459dbb227b67f/prompts/language-guides/rust/2026-11-09-RUST.md) at `afe17f0`. Where it and [AGENTS.md](../AGENTS.md) differ, AGENTS.md wins.
+Copied from [liftgate](https://github.com/acking-you/liftgate/blob/e56bcd89d6859b54c4d34f55facf9139b4688c0b/docs/2026-11-09-RUST.md) at `e56bcd8`. Where it and [AGENTS.md](../AGENTS.md) differ, AGENTS.md wins.

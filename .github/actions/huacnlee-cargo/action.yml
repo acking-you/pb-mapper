@@ -1,0 +1,48 @@
+name: huacnlee/cargo with cached builds
+description: >-
+  Replace the rustup cargo proxy with huacnlee/cargo, install cargo-nextest,
+  and restore the job's dependency and workspace build caches.
+runs:
+  using: composite
+  steps:
+    - name: Install huacnlee/cargo
+      shell: bash
+      run: bash scripts/ci/install-cargo-fork.sh
+
+    - uses: taiki-e/install-action@nextest
+
+    # Link with the runner's preinstalled lld; no apt-get.
+    - name: Use lld on Linux
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        if ! command -v ld.lld >/dev/null; then
+          lld=$(ls /usr/bin/ld.lld-* | sort -V | tail -n1)
+          sudo ln -sf "$lld" /usr/local/bin/ld.lld
+        fi
+        ld.lld --version
+        echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+
+    # The fork builds registry and git dependencies once into
+    # ~/.cargo/targets/shared-deps; only a new lockfile, toolchain or root
+    # manifest changes them, so this cache takes no fallback.
+    - name: Cache Rust dependencies
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+          ~/.cargo/targets/shared-deps
+        key: ${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-deps-${{ hashFiles('rust-toolchain.toml', 'Cargo.toml', '**/Cargo.lock') }}
+
+    # Workspace crates are keyed by the content of their files, not by the
+    # mtimes a fresh checkout resets, so an older build is a safe fallback:
+    # only the crates that changed since rebuild.
+    - name: Cache workspace builds
+      uses: actions/cache@v4
+      with:
+        path: ~/.cargo/targets/pb-mapper-*
+        key: ${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-ws-${{ hashFiles('rust-toolchain.toml', 'Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/*.rs', '**/Cargo.toml') }}
+        restore-keys: |
+          ${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-ws-

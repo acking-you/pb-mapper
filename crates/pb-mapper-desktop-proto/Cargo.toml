@@ -1,0 +1,21 @@
+[package]
+name = "pb-mapper-desktop-proto"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Desktop protocol v2 vocabulary for pb-mapper's remote desktop: messages, capabilities, video, input, display modes and the invitation"
+publish = ["crates-io"]
+
+[dependencies]
+base64.workspace = true
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+subtle.workspace = true
+
+[lints]
+workspace = true

@@ -20,14 +20,20 @@ Rules for changing this repository. `CLAUDE.md` is a symlink to this file.
   support only.
 - `p2p` is a feature that `pb-mapper-server` and `pb-mapper-client` leave off,
   so alone they are relay-only; the CLI, the facade, the Node addon, the FFI
-  and `pb-mapper-desktop` turn it on. Never make it a default of those two
-  crates.
-- `pb-mapper-desktop` (the remote desktop) sits above `pb-mapper-client`. The
-  facade's `desktop` feature re-exports it, and of what ships only the FFI
-  enables it.
-- The desktop names an operating system's API only under `src/platform/<os>/`,
-  chosen at compile time (Windows today): capture, encoding, input, cursor and
-  display modes all go there. The host's desktop thread (thread C) calls its
+  and the desktop's host and viewer turn it on. Never make it a default of
+  those two crates.
+- The remote desktop sits above `pb-mapper-client`, as crates of their own:
+  `pb-mapper-desktop-host` and `pb-mapper-desktop-viewer` →
+  `pb-mapper-desktop-codec` (the host's), `pb-mapper-desktop-qos` and
+  `pb-mapper-desktop-transport` → `pb-mapper-desktop-proto`, the messages and
+  types both ends share, without I/O. The host and the viewer never depend on
+  each other outside tests. `pb-mapper-desktop` re-exports them at the paths
+  it always had; the SDK facade's `desktop` feature re-exports it, and of
+  what ships only the FFI enables it.
+- The desktop names an operating system's API only under
+  `crates/pb-mapper-desktop-host/src/platform/<os>/`, chosen at compile time
+  (Windows and macOS today): capture, encoding, input, cursor and display
+  modes all go there. The host's desktop thread (thread C) calls its
   `Backend` statically (`Engine<B: Backend>`); add no dynamic dispatch per
   frame or per input.
 - The app calls Rust through `ui/native/pb_mapper_ffi`, the Flutter C ABI. A
@@ -90,6 +96,14 @@ Rules for changing this repository. `CLAUDE.md` is a symlink to this file.
 - Read [docs/rust-engineering-guide.md](docs/rust-engineering-guide.md) before
   writing or changing Rust; where it differs from this file or the
   repository's lints, they win.
+- Crates first: a new subsystem, platform backend or reusable component gets
+  its own workspace crate, not a `mod` in an existing one; a `mod` is for code
+  too small or too entangled to stand alone. Move what two crates share down
+  into the lowest crate both use, never depend upward, and re-export moved
+  items at their old paths.
+- Keep files short: split a file past about 1000 lines along its
+  responsibilities, and a test file by what its tests cover; never cut at a
+  line count alone.
 - Lints: `unwrap_used` and `expect_used` are denied workspace-wide, and a new
   crate takes `[lints] workspace = true`. `#[cfg(test)]` code is exempt through
   `clippy.toml` and needs no attribute; `pb-mapper-testkit` and each `tests/`
@@ -141,11 +155,17 @@ run.
   narrowest relevant crates and `crates/pb-mapper-cli/tests/*` suites. CI also
   runs `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` and
   `cargo run -p pb-mapper --features desktop --example desktop_loopback`.
+- CI's Rust jobs build with huacnlee/cargo (`scripts/ci/install-cargo-fork.sh`)
+  and run the tests with `cargo nextest run`, one process per test
+  (`.config/nextest.toml`), then the doctests and the `process_environment`
+  binaries with `cargo test`; a test must pass under both runners. Releases
+  build with the stock Cargo; `release.yml` dispatched with
+  `publish_draft=false` builds and checks every archive without publishing.
 - NAT traversal, for changes under `crates/`, `deps/` or `Cargo.*`, on Linux:
   `cargo build -p pb-mapper-cli --features port-mapping`, then
   `sudo python3 scripts/test_nat_traversal.py --binary target/debug/pb-mapper`.
 - Platform code: the Windows host and helper compile, lint and test only on
-  Windows (`-p pb-mapper-desktop -p pb-mapper-ffi --all-features`). The
+  Windows (`-p 'pb-mapper-desktop*' -p pb-mapper-ffi --all-features`). The
   Android JNI is linted only by
   `cargo ndk -t arm64-v8a clippy -p pb-mapper-ffi --locked -- -D warnings`;
   its Kotlin side is tested by `./gradlew :app:testDebugUnitTest` in

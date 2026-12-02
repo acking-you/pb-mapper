@@ -28,6 +28,12 @@ pb-mapper-auth = { path = "crates/pb-mapper-auth", version = "0.16.0" }
 pb-mapper = { path = "crates/pb-mapper", version = "0.16.0", default-features = false }
 pb-mapper-client = { path = "crates/pb-mapper-client", version = "0.16.0" }
 pb-mapper-desktop = { path = "crates/pb-mapper-desktop", version = "0.16.0" }
+pb-mapper-desktop-codec = { path = "crates/pb-mapper-desktop-codec", version = "0.16.0" }
+pb-mapper-desktop-host = { path = "crates/pb-mapper-desktop-host", version = "0.16.0" }
+pb-mapper-desktop-proto = { path = "crates/pb-mapper-desktop-proto", version = "0.16.0" }
+pb-mapper-desktop-qos = { path = "crates/pb-mapper-desktop-qos", version = "0.16.0" }
+pb-mapper-desktop-transport = { path = "crates/pb-mapper-desktop-transport", version = "0.16.0" }
+pb-mapper-desktop-viewer = { path = "crates/pb-mapper-desktop-viewer", version = "0.16.0" }
 pb-mapper-core = { path = "crates/pb-mapper-core", version = "0.16.0" }
 pb-mapper-protocol = { path = "crates/pb-mapper-protocol", version = "0.16.0" }
 pb-mapper-server = { path = "crates/pb-mapper-server", version = "0.16.0" }
@@ -66,9 +72,9 @@ napi-derive = "3.6.3"
 # Interface types and gateways, to put LAN candidates first. The same version
 # portmapper's netwatch already brings in.
 netdev = "0.46.3"
-# The macOS desktop host (pb-mapper-desktop's platform/macos): ScreenCaptureKit,
-# VideoToolbox, Core Graphics, ImageIO, the Keychain. Only the headers used;
-# already locked through xcap.
+# The macOS desktop host (pb-mapper-desktop-host's platform/macos):
+# ScreenCaptureKit, VideoToolbox, Core Graphics, ImageIO, the Keychain. Only
+# the headers used; already locked through xcap.
 objc2 = "0.6.5"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSError", "NSGeometry", "NSObject", "NSProcessInfo", "NSString"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFArray", "CFCGTypes", "CFData", "CFDictionary", "CFNotificationCenter", "CFNumber", "CFString", "CFUUID"] }
@@ -109,6 +115,15 @@ tracing-subscriber = { version = "0.3.18", features = [
     "json",
 ], default-features = true }
 uni-stream = "0.3.5"
+
+# Line tables keep `file:line` in workspace backtraces; dependencies carry no
+# debug info, which shrinks what dev and test builds compile, link and cache.
+# The `test` profile inherits both settings.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 # Used by `js/` (`napi build --profile release-node --strip`) to keep the
 # Node-API cdylib small. The default `release` profile is left alone so the

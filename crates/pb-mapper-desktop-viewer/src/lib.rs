@@ -1,0 +1,393 @@
+//! The viewer of pb-mapper's remote desktop (protocol v2). `Viewer::connect`
+//! returns once the host accepted; one spawned task then runs the session, racing its two halves
+//! (`run`):
+//!
+//! - The reader decodes host messages. For every video record it queues
+//!   the transport receipt before anything else, so the host's send credit
+//!   covers units the sink later drops; then it hands the unit to the
+//!   `VideoSink` and updates the state, cursor and stats slots. No FFI, Dart
+//!   or decoder work happens on it.
+//! - The writer writes `Outbound`'s messages, one per pick in priority
+//!   order, and runs the 250 ms viewer tick.
+//!
+//! Input is authorised only by a presentation the sink validated, stamped by
+//! Rust and preceded on the wire by that presentation. Receipts, probes,
+//! cursor and input traffic never grant or renew anything.
+//!
+//! The sink keeps only the newest decodable frames (`sink`), recovery
+//! asks for IDRs on a limited backoff (`recovery`), and when the consumer
+//! falls behind the host is capped below what it can take (`fps_cap`). A
+//! decoder that cannot recover ends the session with `decoder_failed`.
+//!
+//! Beside a session on a path the relay can stand in for, or on the relay
+//! after direct fell back for a while, a standby session on the other path
+//! waits to take its place (`standby`).
+//!
+//! Most apps use it through `pb-mapper-desktop`, which also has the host.
+mod calls;
+mod config;
+mod error;
+mod fps_cap;
+mod mapping;
+mod outbound;
+mod recovery;
+mod session;
+mod shared;
+mod sink;
+#[cfg(test)]
+mod slow_link;
+mod standby;
+mod stats;
+mod status;
+pub mod supervisor;
+#[doc(hidden)]
+pub mod test_support;
+mod watch;
+
+pub use config::{ConnectStage, Decoders, ViewerConfig};
+pub use error::{ConnectError, DisplaySwitchError, InputError, UnlockError};
+pub use sink::{AttachError, Pull, VideoConsumer, VideoSink, VideoUnit};
+pub use status::{
+    DecoderInfo, DecoderState, DesktopView, IntervalStats, NoticeInfo, PresentedInfo, VideoInfo,
+    ViewerLink, ViewerReason, ViewerState, ViewerStats, ViewerStatus,
+};
+
+pub use input::cursor::{CursorKind, CursorShape};
+pub use input::{Button, DoubleClickGuard, Input, InputEvent, Key, cursor::CursorPosition};
+pub use invite::{Invitation, InvitationError, InvitationFormat, valid_service};
+pub use modes::{DisplayModeError, Mode, ModeList, ModeTarget};
+pub use pb_mapper_desktop_proto::{DesktopContext, Display};
+pub use protocol::{
+    Adaptation, DesktopKind, HostOs, NoticeCode, RateModel, RejectReason, Route, SessionState,
+    StateReason, StopReason, VideoSize,
+};
+pub use video::{
+    EncodedFrame, KeyframeReason, QualityPreset, Resolution, VideoCodec, VideoFormat, VideoLimits,
+    VideoRate,
+};
+
+use pb_mapper_desktop_proto::{input, invite, modes, protocol, video};
+use pb_mapper_desktop_qos as qos;
+use pb_mapper_desktop_transport::{security, wire};
+// The host that the tests connect to, at the paths they name it by.
+#[cfg(test)]
+use pb_mapper_desktop_host::*;
+
+pub type Result<T> = io::Result<T>;
+/// A failure as `ErrorKind::Other`: a message this crate writes, or an
+/// error value, which stays the cause; either way its text is the failure's.
+pub(crate) fn error(e: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
+    io::Error::other(e)
+}
+
+use outbound::{Barrier, Lifecycle, ModeRequest, Outbound};
+use parking_lot::Mutex;
+use pb_mapper_client::sdk::{
+    Client, ConnectOptions, Connection, PathPolicy, TunnelMetrics, TunnelMetricsStream,
+};
+use pb_mapper_core::time::saturating_millis;
+use protocol::{
+    CAPABILITY_ARRIVAL_TIME, CAPABILITY_CURSOR_SHAPE, CAPABILITY_DISPLAY_MODE,
+    CAPABILITY_DISPLAY_SWITCH, CAPABILITY_KEYFRAME_SEQ, CAPABILITY_PEER_CURSORS,
+    CAPABILITY_PHYSICAL_KEYS, CAPABILITY_UNLOCK, CAPABILITY_WHEEL_HIRES, CURSOR_SLOTS, DisplayList,
+    MAX_PEER_CURSORS, MAX_VIEWERS, ShapeSlot, StateRecord, UnlockSecret,
+};
+use session::{Shared, handshake};
+use shared::*;
+use standby::{ConnectionSlot, Plan, PlanBase, drive};
+use stats::ViewerStatsAcc;
+use std::{
+    io,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio_util::sync::CancellationToken;
+
+/// The TLS handshake, pinning included, must finish within this.
+const TLS_TIMEOUT: Duration = Duration::from_secs(15);
+
+// Embedders share a viewer across threads, and native threads own consumers.
+const _: () = {
+    const fn shared<T: Send + Sync>() {}
+    shared::<Viewer>();
+    shared::<crate::VideoConsumer>();
+};
+
+pub struct Viewer {
+    shared: Arc<ViewerShared>,
+    sink: Arc<VideoSink>,
+    /// The live connection's tunnel, which a standby's replaces when it
+    /// takes the session; `None` only for sessions over a test stream.
+    connection: ConnectionSlot,
+    cancel: CancellationToken,
+    join: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+impl Viewer {
+    /// Returns only after the host's `Accepted`, or a typed rejection, pin or
+    /// version failure. With `PathPolicy::Auto`, a host that offers standbys
+    /// gets one beside a session that runs direct across the internet, on
+    /// the relay, or beside one the relay carries after direct fell back for
+    /// a while, direct; either takes the session's place when its own path
+    /// fails (see [`Self::subscribe_metrics`]).
+    pub async fn connect(
+        client: &Client,
+        invitation: &Invitation,
+        options: ConnectOptions,
+        config: ViewerConfig,
+    ) -> std::result::Result<Self, ConnectError> {
+        let base = (options.path == PathPolicy::Auto).then(|| PlanBase {
+            client: client.clone(),
+            invitation: invitation.clone(),
+            options,
+            config: config.clone(),
+            #[cfg(test)]
+            hooks: standby::Hooks::default(),
+        });
+        Self::connect_with(client, invitation, options, config, base).await
+    }
+
+    /// [`Self::connect`], with standbys as a test gives them.
+    #[cfg(test)]
+    pub(crate) async fn connect_with_hooks(
+        client: &Client,
+        invitation: &Invitation,
+        options: ConnectOptions,
+        config: ViewerConfig,
+        hooks: standby::Hooks,
+    ) -> std::result::Result<Self, ConnectError> {
+        let base = PlanBase {
+            client: client.clone(),
+            invitation: invitation.clone(),
+            options,
+            config: config.clone(),
+            hooks,
+        };
+        Self::connect_with(client, invitation, options, config, Some(base)).await
+    }
+
+    async fn connect_with(
+        client: &Client,
+        invitation: &Invitation,
+        options: ConnectOptions,
+        config: ViewerConfig,
+        base: Option<PlanBase>,
+    ) -> std::result::Result<Self, ConnectError> {
+        config.validate()?;
+        // The service is public, so check what an SDK caller may have changed.
+        if !valid_service(&invitation.service) {
+            return Err(ConnectError::InvalidRequest);
+        }
+        config.progress(ConnectStage::Path);
+        let (stream, connection) = client
+            .connect_tcp(invitation.service.clone(), options)
+            .await
+            .map_err(|failure| ConnectError::Transport(io::Error::other(failure)))?;
+        config.progress(ConnectStage::Identity);
+        let name = quinn::rustls::pki_types::ServerName::try_from(security::NAME)
+            .map_err(|failure| ConnectError::Transport(io::Error::other(failure)))?;
+        let tls = security::client(invitation.fingerprint).map_err(ConnectError::Transport)?;
+        let stream = match tokio::time::timeout(TLS_TIMEOUT, tls.connect(name, stream)).await {
+            Err(_) => {
+                return Err(ConnectError::Transport(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "desktop TLS handshake timed out",
+                )));
+            }
+            Ok(Err(failure)) => {
+                return Err(match security::handshake_failure(&failure) {
+                    Some(security::HandshakeFailure::IdentityChanged) => {
+                        ConnectError::IdentityChanged
+                    }
+                    Some(security::HandshakeFailure::VersionMismatch) => {
+                        ConnectError::VersionMismatch
+                    }
+                    None => ConnectError::Transport(failure),
+                });
+            }
+            Ok(Ok(stream)) => stream,
+        };
+        config.progress(ConnectStage::Authorizing);
+        Self::start(
+            stream,
+            invitation.token_text(),
+            config,
+            Some(Arc::new(connection)),
+            base,
+        )
+        .await
+    }
+
+    /// A session over a stream whose other end plays the host from
+    /// `Authenticate` on: for embedders' tests, which have no host to reach.
+    #[doc(hidden)]
+    pub async fn over_stream_for_test<S>(
+        stream: S,
+        token: String,
+        config: ViewerConfig,
+    ) -> std::result::Result<Self, ConnectError>
+    where
+        S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+    {
+        config.validate()?;
+        Self::start(stream, token, config, None, None).await
+    }
+
+    /// Authenticate over an established stream, then run the session on it.
+    async fn start<S>(
+        mut stream: S,
+        token: String,
+        config: ViewerConfig,
+        connection: Option<Arc<Connection>>,
+        base: Option<PlanBase>,
+    ) -> std::result::Result<Self, ConnectError>
+    where
+        S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+    {
+        let accepted = handshake(&mut stream, token, &config, None).await?;
+        let plan = Plan::new(base, &accepted);
+        tracing::info!(
+            target: "pb_mapper_desktop::session",
+            event = "desktop_viewer_connected",
+            codec = ?accepted.codec,
+            quality = ?accepted.quality,
+        );
+        let now = Instant::now();
+        // This viewer always lists `cursor_shape`.
+        let cursor_shapes = accepted
+            .capabilities
+            .iter()
+            .any(|capability| capability == CAPABILITY_CURSOR_SHAPE);
+        let peer_cursors = accepted
+            .capabilities
+            .iter()
+            .any(|capability| capability == CAPABILITY_PEER_CURSORS);
+        // This viewer always lists both: each is spoken if the host listed it.
+        let listed = |wanted: &str| {
+            accepted
+                .capabilities
+                .iter()
+                .any(|capability| capability == wanted)
+        };
+        let outbound = Outbound::new(
+            listed(CAPABILITY_ARRIVAL_TIME).then_some(now),
+            listed(CAPABILITY_KEYFRAME_SEQ),
+        );
+        let shared = Arc::new(ViewerShared {
+            state: Mutex::new(ViewerStateSlot {
+                codec: accepted.codec,
+                capabilities: accepted.capabilities,
+                quality: accepted.quality,
+                host: None,
+                route: None,
+                link: None,
+                paused: false,
+                control_requested: false,
+                control_wanted: None,
+                local_reason: None,
+                notice: None,
+                stopped: None,
+                entered_streaming: now,
+            }),
+            stats: Mutex::new(ViewerStatsAcc::new(now, config.limits.max_fps)),
+            cursor: Mutex::new(CursorSlot::default()),
+            peer_cursors: Mutex::new(PeerCursorsSlot::default()),
+            shapes: Mutex::new(ShapeTable::default()),
+            outbound,
+        });
+        let sink = VideoSink::for_session(
+            Arc::downgrade(&shared),
+            config.limits.max_fps,
+            config.fps_override,
+        );
+        let cancel = CancellationToken::new();
+        let connection: ConnectionSlot = Arc::new(Mutex::new(connection));
+        let join = tokio::spawn(drive(
+            stream,
+            Arc::new(Shared {
+                shared: shared.clone(),
+                sink: sink.clone(),
+                cancel: cancel.clone(),
+                codec: accepted.codec,
+                limits: config.limits,
+                cursor_shapes,
+                peer_cursors,
+            }),
+            connection.clone(),
+            plan,
+        ));
+        Ok(Self {
+            shared,
+            sink,
+            connection,
+            cancel,
+            join: tokio::sync::Mutex::new(Some(join)),
+        })
+    }
+
+    /// The live connection's tunnel, if any.
+    fn tunnel(&self) -> Option<Arc<Connection>> {
+        self.connection.lock().clone()
+    }
+
+    /// The figures of the tunnel the session runs over, sampled now: its
+    /// path, the bytes it carried, the relay's health and the direct link.
+    /// After a standby took the session's place, its tunnel's. `None` only
+    /// for a session over a test stream.
+    pub fn metrics(&self) -> Option<TunnelMetrics> {
+        self.tunnel().map(|connection| connection.metrics())
+    }
+
+    /// [`Self::metrics`] at once, then every `every` and as the tunnel
+    /// changes, until the session's tunnel stops: see
+    /// [`TunnelMetricsStream`]. A standby that takes the session's place
+    /// brings a tunnel of its own, and the stream of the one it replaced
+    /// ends: subscribe again then.
+    pub fn subscribe_metrics(&self, every: std::time::Duration) -> Option<TunnelMetricsStream> {
+        self.tunnel()
+            .map(|connection| connection.subscribe_metrics(every))
+    }
+
+    /// The session for polls: never waits on the network.
+    pub fn status(&self) -> ViewerStatus {
+        current_status(&self.shared, &self.sink)
+    }
+
+    /// The host's dropped frames, from its last `Stats`, and the units this
+    /// viewer's sink discarded: `ViewerStats::dropped_frames` sums the two.
+    #[cfg(test)]
+    pub(crate) fn drops(&self) -> (u64, u64) {
+        let host = self
+            .shared
+            .stats
+            .lock()
+            .host
+            .map_or(0, |host| host.dropped_frames);
+        (host, self.sink.snapshot(Instant::now()).discarded)
+    }
+
+    /// What reads this viewer's status, apart from the viewer.
+    pub(crate) fn status_handle(&self) -> ViewerStatusHandle {
+        ViewerStatusHandle {
+            shared: self.shared.clone(),
+            sink: self.sink.clone(),
+        }
+    }
+}
+
+impl Drop for Viewer {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+/// The standby rig, for the slow-link measurements.
+#[cfg(test)]
+pub(crate) use standby::{
+    Hooks as StandbyHooks,
+    tests::{Counting, Keyframes, Pair as StandbyPair, render as render_noting},
+};

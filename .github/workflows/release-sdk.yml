@@ -202,6 +202,12 @@ jobs:
             crates/pb-mapper-protocol \
             crates/pb-mapper-server \
             crates/pb-mapper-client \
+            crates/pb-mapper-desktop-proto \
+            crates/pb-mapper-desktop-codec \
+            crates/pb-mapper-desktop-qos \
+            crates/pb-mapper-desktop-transport \
+            crates/pb-mapper-desktop-host \
+            crates/pb-mapper-desktop-viewer \
             crates/pb-mapper-desktop \
             crates/pb-mapper \
             crates/pb-mapper-cli

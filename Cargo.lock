@@ -3156,6 +3156,40 @@ name = "pb-mapper-desktop"
 version = "0.16.0"
 dependencies = [
  "base64 0.23.1",
+ "image",
+ "parking_lot",
+ "pb-mapper-client",
+ "pb-mapper-core",
+ "pb-mapper-desktop-codec",
+ "pb-mapper-desktop-host",
+ "pb-mapper-desktop-proto",
+ "pb-mapper-desktop-viewer",
+ "pb-mapper-server",
+ "pb-mapper-testkit",
+ "quinn-plus",
+ "rcgen-plus",
+ "ring",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "tracing-subscriber",
+ "windows 0.62.2",
+]
+
+[[package]]
+name = "pb-mapper-desktop-codec"
+version = "0.16.0"
+dependencies = [
+ "pb-mapper-desktop-proto",
+]
+
+[[package]]
+name = "pb-mapper-desktop-host"
+version = "0.16.0"
+dependencies = [
+ "base64 0.23.1",
  "block2",
  "bytes",
  "dispatch2",
@@ -3176,10 +3210,14 @@ dependencies = [
  "parking_lot",
  "pb-mapper-client",
  "pb-mapper-core",
+ "pb-mapper-desktop-codec",
+ "pb-mapper-desktop-proto",
+ "pb-mapper-desktop-qos",
+ "pb-mapper-desktop-transport",
+ "pb-mapper-desktop-viewer",
  "pb-mapper-server",
  "pb-mapper-testkit",
  "quinn-plus",
- "rcgen-plus",
  "ring",
  "serde",
  "serde_json",
@@ -3193,6 +3231,66 @@ dependencies = [
  "windows-capture",
  "windows-service",
  "xcap",
+]
+
+[[package]]
+name = "pb-mapper-desktop-proto"
+version = "0.16.0"
+dependencies = [
+ "base64 0.23.1",
+ "ring",
+ "serde",
+ "serde_json",
+ "subtle",
+]
+
+[[package]]
+name = "pb-mapper-desktop-qos"
+version = "0.16.0"
+dependencies = [
+ "pb-mapper-core",
+ "pb-mapper-desktop-proto",
+ "tracing",
+]
+
+[[package]]
+name = "pb-mapper-desktop-transport"
+version = "0.16.0"
+dependencies = [
+ "base64 0.23.1",
+ "bytes",
+ "pb-mapper-desktop-proto",
+ "quinn-plus",
+ "rcgen-plus",
+ "ring",
+ "serde",
+ "serde_json",
+ "subtle",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
+name = "pb-mapper-desktop-viewer"
+version = "0.16.0"
+dependencies = [
+ "bytes",
+ "parking_lot",
+ "pb-mapper-client",
+ "pb-mapper-core",
+ "pb-mapper-desktop-host",
+ "pb-mapper-desktop-proto",
+ "pb-mapper-desktop-qos",
+ "pb-mapper-desktop-transport",
+ "pb-mapper-server",
+ "pb-mapper-testkit",
+ "quinn-plus",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
