@@ -1,9 +1,3 @@
-[submodule "local-tools/index-tts"]
-	path = local-tools/index-tts
-	url = https://github.com/acking-you/index-tts.git
-[submodule "local-tools/VibeVoice"]
-	path = local-tools/VibeVoice
-	url = https://github.com/acking-you/VibeVoice.git
 [submodule "deps/uni-stream"]
 	path = deps/uni-stream
 	url = https://github.com/acking-you/uni-stream.git
@@ -12,12 +6,6 @@
 	path = deps/kanal
 	url = https://github.com/acking-you/kanal.git
 	branch = dev
-[submodule "local-tools/Qwen3-TTS"]
-	path = local-tools/Qwen3-TTS
-	url = https://github.com/acking-you/Qwen3-TTS.git
-[submodule "local-tools/index-tts-vllm"]
-	path = local-tools/index-tts-vllm
-	url = https://github.com/acking-you/index-tts-vllm.git
 [submodule "deps/quinn"]
 	path = deps/quinn
 	url = https://github.com/acking-you/quinn.git
