@@ -47,7 +47,7 @@ pub(crate) fn command(
         None => through_shell(line, shell)?,
     };
     let cwd = match cwd {
-        Some(cwd) => pb_mapper_computer_proto::resolve_path(cwd)?,
+        Some(cwd) => crate::files::resolve(cwd)?,
         None => dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")),
     };
     command

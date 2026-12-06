@@ -262,7 +262,7 @@ pub(super) fn launch(request: &LaunchRequest) -> Result<LaunchReply, Failure> {
     let trimmed = request.target.trim();
     let file = if trimmed.starts_with('~') {
         wide(
-            &pb_mapper_computer_proto::resolve_path(trimmed)?
+            &pb_mapper_computer_proto::resolve_path(trimmed, dirs::home_dir().as_deref())?
                 .display()
                 .to_string(),
         )

@@ -1,16 +1,22 @@
 //! Files, in chunks that fit one reply: `~` is the home directory of the
 //! user the host runs as, and a relative path is taken from it too.
 
-use pb_mapper_computer_proto::resolve_path as resolve;
 use pb_mapper_computer_proto::{
     DirEntry, EntryKind, Failure, FailureKind, ListDirReply, ListDirRequest, MAX_FILE_CHUNK,
     ReadFileReply, ReadFileRequest, WriteFileReply, WriteFileRequest,
 };
 use std::io::SeekFrom;
+use std::path::PathBuf;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 const DEFAULT_ENTRIES: u32 = 500;
 const MAX_ENTRIES: u32 = 5000;
+
+/// A path an agent named, against the home directory of the user the host
+/// runs as.
+pub(crate) fn resolve(path: &str) -> Result<PathBuf, Failure> {
+    pb_mapper_computer_proto::resolve_path(path, dirs::home_dir().as_deref())
+}
 
 fn io_failure(what: &str, path: &std::path::Path, error: std::io::Error) -> Failure {
     let kind = match error.kind() {

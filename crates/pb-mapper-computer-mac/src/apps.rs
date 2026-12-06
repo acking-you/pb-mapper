@@ -129,7 +129,7 @@ pub(super) fn launch(request: &LaunchRequest) -> Result<LaunchReply, Failure> {
     let trimmed = request.target.trim();
     // No shell expands `~` for `open`.
     let expanded = if trimmed.starts_with('~') {
-        pb_mapper_computer_proto::resolve_path(trimmed)?
+        pb_mapper_computer_proto::resolve_path(trimmed, dirs::home_dir().as_deref())?
             .display()
             .to_string()
     } else {

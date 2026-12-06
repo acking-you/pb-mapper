@@ -14,6 +14,7 @@ publish = false
 pb-mapper-computer-backend.workspace = true
 pb-mapper-computer-proto.workspace = true
 block2.workspace = true
+dirs.workspace = true
 libc.workspace = true
 objc2.workspace = true
 objc2-application-services.workspace = true

@@ -3234,6 +3234,7 @@ name = "pb-mapper-computer-mac"
 version = "0.16.0"
 dependencies = [
  "block2",
+ "dirs",
  "libc",
  "objc2",
  "objc2-application-services",
@@ -3277,7 +3278,6 @@ name = "pb-mapper-computer-proto"
 version = "0.16.0"
 dependencies = [
  "base64 0.23.1",
- "dirs",
  "serde",
  "serde_json",
 ]
@@ -3298,6 +3298,7 @@ dependencies = [
 name = "pb-mapper-computer-win"
 version = "0.16.0"
 dependencies = [
+ "dirs",
  "image",
  "pb-mapper-computer-backend",
  "pb-mapper-computer-proto",
