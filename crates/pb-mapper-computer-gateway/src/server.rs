@@ -21,6 +21,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
@@ -334,12 +335,12 @@ impl hyper::body::Body for Answer {
 /// A connection's socket, telling its place when a flush completes: hyper
 /// flushes only once all it buffered was written, so everything answered
 /// so far has gone out.
-struct Sending {
-    io: TokioIo<TcpStream>,
+struct Sending<S> {
+    io: TokioIo<S>,
     place: Arc<Place>,
 }
 
-impl Read for Sending {
+impl<S: AsyncRead + AsyncWrite + Unpin> Read for Sending<S> {
     fn poll_read(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -349,7 +350,7 @@ impl Read for Sending {
     }
 }
 
-impl Write for Sending {
+impl<S: AsyncRead + AsyncWrite + Unpin> Write for Sending<S> {
     fn poll_write(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -397,13 +398,14 @@ fn builder() -> http1::Builder {
 /// the socket. It ends when the client does, when the place gives way, or
 /// when no first request comes within `head_wait`; later ones get
 /// `HEADER_WAIT`, which hyper keeps.
-async fn connection<A, F>(
+async fn connection<S, A, F>(
     http: http1::Builder,
-    stream: TcpStream,
+    stream: S,
     place: Arc<Place>,
     head_wait: Duration,
     answer: A,
 ) where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     A: Fn(Request<Incoming>) -> F + Send + 'static,
     F: Future<Output = Response<Body>> + Send + 'static,
 {
@@ -532,7 +534,7 @@ mod tests {
     }
 
     /// Whether `stream` was closed by the gateway within `WAIT`.
-    async fn closed(stream: &mut TcpStream) -> bool {
+    async fn closed(stream: &mut (impl tokio::io::AsyncRead + Unpin)) -> bool {
         let mut byte = [0; 1];
         matches!(
             tokio::time::timeout(WAIT, stream.read(&mut byte)).await,
@@ -622,14 +624,12 @@ mod tests {
     /// is idle.
     #[tokio::test]
     async fn an_answer_still_going_out_keeps_its_place() {
-        // Far more than the sockets on both ends buffer.
-        const SIZE: usize = 64 << 20;
+        // An in-memory pipe holding 64 KiB: what the client has not read
+        // stays on the server's side, whatever an OS's sockets would buffer
+        // (Windows' loopback takes a whole 64 MiB answer).
+        const SIZE: usize = 8 << 20;
         let places = Places::new(1);
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-        let mut client = TcpStream::connect(listener.local_addr().unwrap())
-            .await
-            .unwrap();
-        let (stream, _) = listener.accept().await.unwrap();
+        let (mut client, stream) = tokio::io::duplex(64 << 10);
         let picture = Bytes::from(vec![b'x'; SIZE]);
         let answer = move |_| {
             let picture = picture.clone();
