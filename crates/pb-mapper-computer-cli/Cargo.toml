@@ -1,0 +1,37 @@
+[package]
+name = "pb-mapper-computer-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "pb-mapper-computer: share a computer with an agent (screenshots, input, accessibility, shell, files, ssh) over pb-mapper, and drive one through MCP"
+publish = false
+
+# Its own binary: the relay CLI links no capture, input or codec code.
+[[bin]]
+name = "pb-mapper-computer"
+path = "src/main.rs"
+doc = false
+
+[dependencies]
+pb-mapper-client = { workspace = true, features = ["p2p", "relay-quic", "port-mapping"] }
+pb-mapper-computer-agent.workspace = true
+pb-mapper-computer-host.workspace = true
+pb-mapper-computer-proto.workspace = true
+pb-mapper-desktop-host.workspace = true
+pb-mapper-desktop-proto.workspace = true
+clap = { workspace = true, features = ["env"] }
+dirs.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+dispatch2.workspace = true
+
+[lints]
+workspace = true

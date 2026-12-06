@@ -2692,6 +2692,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-application-services"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69282c2b5bc58fba07cb9de2113619532eb551e98efe3d8d695509ef45fbd53b"
+dependencies = [
+ "bitflags",
+ "libc",
+ "objc2-core-foundation",
+]
+
+[[package]]
 name = "objc2-av-foundation"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2979,6 +2990,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-vision"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bfc194758a2d5d7540b1ad283bfb9ca318ec608991892326e95b428230b2689b"
+dependencies = [
+ "objc2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation",
+]
+
+[[package]]
 name = "oid-registry"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3131,6 +3154,91 @@ dependencies = [
  "tokio-util",
  "tracing",
  "uni-stream",
+]
+
+[[package]]
+name = "pb-mapper-computer-agent"
+version = "0.16.0"
+dependencies = [
+ "base64 0.23.1",
+ "bytes",
+ "objc2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation",
+ "objc2-image-io",
+ "objc2-vision",
+ "pb-mapper-client",
+ "pb-mapper-computer-host",
+ "pb-mapper-computer-proto",
+ "pb-mapper-desktop-host",
+ "pb-mapper-desktop-proto",
+ "pb-mapper-desktop-transport",
+ "pb-mapper-desktop-viewer",
+ "pb-mapper-testkit",
+ "quinn-plus",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+]
+
+[[package]]
+name = "pb-mapper-computer-cli"
+version = "0.16.0"
+dependencies = [
+ "clap",
+ "dirs",
+ "dispatch2",
+ "pb-mapper-client",
+ "pb-mapper-computer-agent",
+ "pb-mapper-computer-host",
+ "pb-mapper-computer-proto",
+ "pb-mapper-desktop-host",
+ "pb-mapper-desktop-proto",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "pb-mapper-computer-host"
+version = "0.16.0"
+dependencies = [
+ "base64 0.23.1",
+ "block2",
+ "dirs",
+ "image",
+ "libc",
+ "objc2",
+ "objc2-application-services",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation",
+ "objc2-image-io",
+ "objc2-screen-capture-kit",
+ "pb-mapper-client",
+ "pb-mapper-computer-proto",
+ "pb-mapper-desktop-transport",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "tracing",
+ "windows 0.62.2",
+ "xcap",
+]
+
+[[package]]
+name = "pb-mapper-computer-proto"
+version = "0.16.0"
+dependencies = [
+ "base64 0.23.1",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

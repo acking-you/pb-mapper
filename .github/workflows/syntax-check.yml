@@ -226,15 +226,16 @@ jobs:
 
       - uses: ./.github/actions/huacnlee-cargo
 
-      # Only the desktop crates and the FFI: the rest of the workspace has a
-      # few cfg(windows) lines at most, and its known Windows flakes
-      # (pb-mapper-cli's regression tests, pb-mapper-client's direct test)
-      # would only add noise.
+      # Only the desktop and computer-use crates and the FFI: the rest of the
+      # workspace has a few cfg(windows) lines at most, and its known Windows
+      # flakes (pb-mapper-cli's regression tests, pb-mapper-client's direct
+      # test) would only add noise. The computer host's Windows backend (UI
+      # Automation, SendInput, job objects) builds nowhere else.
       - name: Run Clippy
-        run: cargo clippy -p 'pb-mapper-desktop*' -p pb-mapper-ffi --all-targets --all-features --locked -- -D warnings
+        run: cargo clippy -p 'pb-mapper-desktop*' -p 'pb-mapper-computer*' -p pb-mapper-ffi --all-targets --all-features --locked -- -D warnings
 
       - name: Run tests
-        run: cargo nextest run -p 'pb-mapper-desktop*' -p pb-mapper-ffi --all-features --locked
+        run: cargo nextest run -p 'pb-mapper-desktop*' -p 'pb-mapper-computer*' -p pb-mapper-ffi --all-features --locked
 
   # The remote desktop's macOS host (ScreenCaptureKit, VideoToolbox, CGEvent,
   # the Keychain) compiles only on macOS. Its tests need no person: the
@@ -261,8 +262,10 @@ jobs:
 
       - uses: ./.github/actions/huacnlee-cargo
 
+      # With the computer host's (accessibility, ScreenCaptureKit stills) and
+      # the agent's text recognition (Vision).
       - name: Run Clippy
-        run: cargo clippy -p 'pb-mapper-desktop*' -p pb-mapper-ffi --all-targets --all-features --locked -- -D warnings
+        run: cargo clippy -p 'pb-mapper-desktop*' -p 'pb-mapper-computer*' -p pb-mapper-ffi --all-targets --all-features --locked -- -D warnings
 
       # The iOS app's library, every crate under it with its iOS cfgs. Here
       # rather than only in ios-app, which builds the whole app and runs
@@ -281,7 +284,8 @@ jobs:
         run: |
           cargo build -p pb-mapper-ffi --locked
           cargo build -p pb-mapper --features desktop --example desktop_host --locked
-          for binary in target/debug/libpb_mapper_ffi.dylib target/debug/examples/desktop_host; do
+          cargo build -p pb-mapper-computer-cli --locked
+          for binary in target/debug/libpb_mapper_ffi.dylib target/debug/examples/desktop_host target/debug/pb-mapper-computer; do
             kind="$(otool -l "$binary" \
               | awk '/^ *cmd LC_/ { cmd = $2 } /name .*ScreenCaptureKit/ { print cmd }')"
             echo "$binary: ScreenCaptureKit load command: ${kind:-none}"
@@ -290,7 +294,7 @@ jobs:
 
       - name: Run tests
         if: ${{ !cancelled() }}
-        run: cargo nextest run -p 'pb-mapper-desktop*' -p pb-mapper-ffi --all-features --locked
+        run: cargo nextest run -p 'pb-mapper-desktop*' -p 'pb-mapper-computer*' -p pb-mapper-ffi --all-features --locked
 
   node-e2e:
     needs: changes

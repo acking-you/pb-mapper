@@ -80,6 +80,36 @@ impl HostIdentity {
             self.server_config(vec![])?,
         )))
     }
+    /// An acceptor offering `alpn` instead of the desktop's, for another
+    /// protocol served under this identity (computer use): a peer of either
+    /// one fails the other's handshake instead of misreading it.
+    pub fn acceptor_for(&self, alpn: &[u8]) -> Result<tokio_rustls::TlsAcceptor> {
+        let mut config = self.server_config(vec![])?;
+        config.alpn_protocols = vec![alpn.to_vec()];
+        Ok(tokio_rustls::TlsAcceptor::from(Arc::new(config)))
+    }
+    /// What a peer of `acceptor_for` pins, the SHA-256 of the certificate
+    /// DER, and the bearer token it presents.
+    pub fn grant(&self) -> Result<([u8; 32], String)> {
+        let certificate = URL_SAFE_NO_PAD
+            .decode(&self.certificate)
+            .map_err(|_| error("invalid stored desktop certificate"))?;
+        let digest = ring::digest::digest(&ring::digest::SHA256, &certificate);
+        let fingerprint = <[u8; 32]>::try_from(digest.as_ref())
+            .map_err(|_| error("a SHA-256 digest is 32 bytes"))?;
+        Ok((fingerprint, self.token.clone()))
+    }
+    /// Whether `presented` is this identity's bearer token, compared in
+    /// constant time.
+    pub fn token_matches(&self, presented: &str) -> bool {
+        let (Ok(ours), Ok(theirs)) = (
+            URL_SAFE_NO_PAD.decode(&self.token),
+            URL_SAFE_NO_PAD.decode(presented.as_bytes()),
+        ) else {
+            return false;
+        };
+        ours.len() == theirs.len() && bool::from(ours.as_slice().ct_eq(theirs.as_slice()))
+    }
     /// `extra` certificates follow the host's own in its chain (tests only).
     fn server_config(&self, extra: Vec<CertificateDer<'static>>) -> Result<rustls::ServerConfig> {
         if self.certificate.len() > 4096
@@ -125,6 +155,14 @@ pub fn client(fingerprint: [u8; 32]) -> Result<tokio_rustls::TlsConnector> {
     Ok(tokio_rustls::TlsConnector::from(Arc::new(client_config(
         fingerprint,
     )?)))
+}
+
+/// `client` for the protocol `alpn` names, as `HostIdentity::acceptor_for`
+/// serves it.
+pub fn client_for(fingerprint: [u8; 32], alpn: &[u8]) -> Result<tokio_rustls::TlsConnector> {
+    let mut config = client_config(fingerprint)?;
+    config.alpn_protocols = vec![alpn.to_vec()];
+    Ok(tokio_rustls::TlsConnector::from(Arc::new(config)))
 }
 
 fn client_config(fingerprint: [u8; 32]) -> Result<rustls::ClientConfig> {
@@ -321,6 +359,46 @@ mod tests {
         assert_eq!(
             handshake_failure(&failure),
             Some(HandshakeFailure::IdentityChanged)
+        );
+    }
+
+    #[tokio::test]
+    async fn another_protocol_keeps_the_pin_and_refuses_the_desktop() {
+        let identity = HostIdentity::generate().unwrap();
+        let (pin, token) = identity.grant().unwrap();
+        assert_eq!(
+            pin,
+            identity
+                .invitation("desktop:test".into())
+                .unwrap()
+                .fingerprint
+        );
+        assert!(identity.token_matches(&token));
+        assert!(!identity.token_matches("AAAA"));
+        let other = b"pb-mapper/other/1";
+        let handshake = |client: tokio_rustls::TlsConnector,
+                         acceptor: tokio_rustls::TlsAcceptor| async move {
+            let (viewer, host) = tokio::io::duplex(16 * 1024);
+            let (connected, _) = tokio::join!(
+                client.connect(ServerName::try_from(NAME).unwrap(), viewer),
+                acceptor.accept(host)
+            );
+            connected.err()
+        };
+        assert!(
+            handshake(
+                client_for(pin, other).unwrap(),
+                identity.acceptor_for(other).unwrap()
+            )
+            .await
+            .is_none()
+        );
+        let refused = handshake(client(pin).unwrap(), identity.acceptor_for(other).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            handshake_failure(&refused),
+            Some(HandshakeFailure::VersionMismatch)
         );
     }
 }

@@ -1,0 +1,238 @@
+//! How results read to a model: short, regular text, and images.
+
+use crate::driver::{ActionReport, Shot, Tier};
+use crate::ocr::{Match, TextBox};
+use base64::Engine;
+use pb_mapper_computer_proto::{
+    EntryKind, ExecReply, JobInfo, JobOutputReply, ListDirReply, UiTree, WindowInfo,
+};
+use serde_json::{Value, json};
+use std::fmt::Write;
+
+pub(super) fn text(text: String) -> Value {
+    json!({ "type": "text", "text": text })
+}
+
+fn tier(tier: Tier) -> &'static str {
+    match tier {
+        Tier::Native => "computer service",
+        Tier::Desktop => "remote desktop",
+    }
+}
+
+pub(super) fn shot(shot: &Shot) -> Vec<Value> {
+    let mut caption = format!(
+        "capture {} · {}x{} · via {}",
+        shot.capture,
+        shot.width,
+        shot.height,
+        tier(shot.tier)
+    );
+    if let Some(reason) = &shot.fallback {
+        let _ = write!(caption, " (fell back: {reason})");
+    }
+    caption.push_str(" · x/y in other tools are pixels of this picture");
+    vec![
+        json!({
+            "type": "image",
+            "data": base64::engine::general_purpose::STANDARD.encode(&shot.bytes),
+            "mimeType": shot.format.mime(),
+        }),
+        text(caption),
+    ]
+}
+
+pub(super) fn report(report: &ActionReport) -> String {
+    let mut line = format!("done · via {} · {}", tier(report.tier), report.route);
+    if let Some(detail) = &report.detail {
+        let _ = write!(line, " · {detail}");
+    }
+    if let Some(reason) = &report.fallback {
+        let _ = write!(line, " · fell back: {reason}");
+    }
+    line
+}
+
+pub(super) fn tree(tree: &UiTree, bounds: bool) -> String {
+    let mut out = String::new();
+    match &tree.window {
+        Some(window) => {
+            let _ = writeln!(
+                out,
+                "window {} {:?} — {} (pid {}) · snapshot {} · {} elements{}",
+                window.id,
+                window.title,
+                window.app,
+                window.pid,
+                tree.snapshot,
+                tree.nodes.len(),
+                if tree.truncated { " (truncated)" } else { "" }
+            );
+        }
+        None => {
+            let _ = writeln!(
+                out,
+                "snapshot {} · {} elements{}",
+                tree.snapshot,
+                tree.nodes.len(),
+                if tree.truncated { " (truncated)" } else { "" }
+            );
+        }
+    }
+    for node in &tree.nodes {
+        let indent = "  ".repeat(usize::from(node.depth.min(30)));
+        let _ = write!(out, "{indent}- [{}] {}", node.id, node.role);
+        if !node.name.is_empty() {
+            let _ = write!(out, " {:?}", node.name);
+        }
+        if let Some(value) = &node.value {
+            let _ = write!(out, " = {value:?}");
+        }
+        if !node.enabled {
+            out.push_str(" (disabled)");
+        }
+        if node.focused {
+            out.push_str(" (focused)");
+        }
+        if !node.actions.is_empty() {
+            let actions: Vec<String> = node
+                .actions
+                .iter()
+                .map(|action| {
+                    serde_json::to_value(action)
+                        .ok()
+                        .and_then(|v| v.as_str().map(String::from))
+                        .unwrap_or_default()
+                })
+                .collect();
+            let _ = write!(out, " [{}]", actions.join(","));
+        }
+        if bounds && let Some(b) = node.bounds {
+            let _ = write!(
+                out,
+                " @{:.0},{:.0} {:.0}x{:.0}",
+                b.x, b.y, b.width, b.height
+            );
+        }
+        out.push('\n');
+    }
+    out
+}
+
+pub(super) fn found(capture: u32, query: Option<&str>, boxes: &[TextBox]) -> String {
+    if boxes.is_empty() {
+        return match query {
+            Some(query) => format!("no {query:?} in capture {capture}"),
+            None => format!("no text in capture {capture}"),
+        };
+    }
+    let mut out = format!("capture {capture}:\n");
+    for found in boxes.iter().take(200) {
+        let (x, y) = found.center();
+        let quality = match found.quality {
+            Some(Match::Exact) => " · exact",
+            Some(Match::Word) => " · word",
+            Some(Match::Part) => " · inside a longer word",
+            None => "",
+        };
+        let _ = writeln!(
+            out,
+            "{:?} at ({x:.0}, {y:.0}) · box {:.0},{:.0} {:.0}x{:.0} · confidence {:.2}{quality}",
+            found.text, found.x, found.y, found.width, found.height, found.confidence
+        );
+    }
+    out
+}
+
+pub(super) fn windows(windows: &[WindowInfo]) -> String {
+    if windows.is_empty() {
+        return "no windows on screen".into();
+    }
+    let mut out = String::new();
+    for window in windows {
+        let process = if window.process.is_empty() || window.process == window.app {
+            String::new()
+        } else {
+            format!(" [{}]", window.process)
+        };
+        let _ = writeln!(
+            out,
+            "window {} · {}{process} (pid {}) · {:?} · {:.0},{:.0} {:.0}x{:.0}{}",
+            window.id,
+            window.app,
+            window.pid,
+            window.title,
+            window.bounds.x,
+            window.bounds.y,
+            window.bounds.width,
+            window.bounds.height,
+            if window.focused { " · focused" } else { "" }
+        );
+    }
+    out
+}
+
+pub(super) fn exec(reply: &ExecReply) -> String {
+    let status = match (reply.exit_code, reply.timed_out) {
+        (_, true) => "timed out, killed".to_string(),
+        (Some(code), false) => format!("exit {code}"),
+        (None, false) => "killed by a signal".to_string(),
+    };
+    let mut out = format!("{status} · {:.1} s\n", reply.duration_ms as f64 / 1000.0);
+    if !reply.stdout.is_empty() {
+        let _ = write!(out, "--- stdout ---\n{}\n", reply.stdout.trim_end());
+    }
+    if !reply.stderr.is_empty() {
+        let _ = write!(out, "--- stderr ---\n{}\n", reply.stderr.trim_end());
+    }
+    out
+}
+
+pub(super) fn jobs(jobs: &[JobInfo]) -> String {
+    if jobs.is_empty() {
+        return "no jobs".into();
+    }
+    let mut out = String::new();
+    for job in jobs {
+        let state = match (job.running, job.exit_code) {
+            (true, _) => "running".to_string(),
+            (false, Some(code)) => format!("exited {code}"),
+            (false, None) => "killed".to_string(),
+        };
+        let _ = writeln!(
+            out,
+            "job {} · {state} · {} bytes of output · {}",
+            job.job, job.output, job.command
+        );
+    }
+    out
+}
+
+pub(super) fn job_output(reply: &JobOutputReply) -> String {
+    let state = match (reply.running, reply.exit_code) {
+        (true, _) => "running".to_string(),
+        (false, Some(code)) => format!("exited {code}"),
+        (false, None) => "killed".to_string(),
+    };
+    format!(
+        "job {} · {state} · bytes {}..{} (next offset {})\n{}",
+        reply.job, reply.offset, reply.next, reply.next, reply.data
+    )
+}
+
+pub(super) fn listing(reply: &ListDirReply) -> String {
+    let mut out = format!("{}\n", reply.path);
+    for entry in &reply.entries {
+        let _ = match entry.kind {
+            EntryKind::Dir => writeln!(out, "d {}/", entry.name),
+            EntryKind::Link => writeln!(out, "l {}", entry.name),
+            EntryKind::File | EntryKind::Other => {
+                writeln!(out, "f {} ({} B)", entry.name, entry.size)
+            }
+        };
+    }
+    if reply.truncated {
+        out.push_str("… (more entries)\n");
+    }
+    out
+}
