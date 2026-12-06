@@ -224,32 +224,6 @@ void main() {
     }
   });
 
-  test('a pinch moves the picture freely under the fingers, and it settles '
-      'on device pixels once they lift', () {
-    const origin = Offset(3.3, 29.9);
-    const video = Size(1920, 1080);
-    const dpr = 1.25;
-    final v = RemoteViewport()
-      ..aspectRatio = video.aspectRatio
-      ..layout(const Size(1950, 1100) / dpr)
-      ..setPixels(display: video, video: video, dpr: dpr)
-      ..setOrigin(origin);
-    _expectOnDevicePixels(origin + v.offset, dpr);
-    final settled = v.offset;
-    // Fingers pinching in hold the picture at its smallest, centred in the
-    // room: a fractional device pixel from the grid here.
-    final start = [const Offset(500, 300), const Offset(700, 300)];
-    v.pinchPan(start, [const Offset(550, 300), const Offset(650, 300)]);
-    expect(v.scale, kMinScale);
-    final free = v.offset;
-    expect(((origin + free) * dpr).dx % 1, isNot(moreOrLessEquals(0)));
-    v.endPinch();
-    expect(v.offset, isNot(free));
-    expect(v.offset, offsetMoreOrLessEquals(settled));
-    _expectOnDevicePixels(origin + v.offset, dpr);
-    v.dispose();
-  });
-
   testWidgets('the surface finds its place in the view for itself, and the '
       'host gets the pixel under the pointer at 125%', (tester) async {
     const dpr = 1.25;

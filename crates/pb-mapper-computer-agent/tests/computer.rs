@@ -4,10 +4,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use pb_mapper_client::sdk::{Client, ConnectOptions, PathPolicy, RegisterOptions};
-use pb_mapper_computer_agent::{Driver, Target, Tier, Via, mcp};
+use pb_mapper_computer_agent::{Driver, Target, Tier, Via};
 use pb_mapper_computer_host::{
     BackendInfo, ComputerBackend, ComputerHost, ComputerOptions, Picture,
 };
+use pb_mapper_computer_mcp as mcp;
 use pb_mapper_computer_proto::{
     Action, CaptureMeta, DisplayInfo, ExecRequest, Failure, FailureKind, FocusRequest, ImageFormat,
     InputRequest, LaunchReply, LaunchRequest, MouseButton, Permissions, Point, ReadFileRequest,

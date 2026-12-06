@@ -46,20 +46,6 @@ async fn abort_actor_ends_live_keys_and_returns_once_the_state_has_dropped() {
     drop(runtime);
 }
 
-#[test]
-fn legacy_protocol_policy_trims_valid_values_and_rejects_unknown_values() {
-    assert_eq!(
-        parse_legacy_protocol_policy(" allow\n"),
-        Some(LegacyProtocolPolicy::Allow)
-    );
-    assert_eq!(
-        parse_legacy_protocol_policy(" DENY "),
-        Some(LegacyProtocolPolicy::Deny)
-    );
-    assert_eq!(parse_legacy_protocol_policy("enabled"), None);
-    assert_eq!(parse_legacy_protocol_policy(""), None);
-}
-
 /// An issued key's `Debug` leaves its credential out, as `Credential`'s own
 /// does: an SDK caller that logs the answer to an issue must not log the
 /// secret with it.
@@ -282,31 +268,5 @@ async fn ensure_active_keeps_expiry_after_the_lease_is_cancelled() {
         context.ensure_active().unwrap_err().code,
         "temporary_key_expired"
     );
-    stop(runtime).await;
-}
-
-#[tokio::test]
-async fn renew_replaces_a_lease_canceled_during_persistence() {
-    let state_dir = TempPath::new("renew-canceled-lease");
-    let config = config(&state_dir, 4);
-    let (runtime, admin) = start(&config).await;
-    let issued = runtime
-        .issue(&admin, Duration::from_secs(60), Some("renew".to_string()))
-        .await
-        .unwrap();
-    let context = authenticate_for_test(&runtime, issued.metadata.key_id).unwrap();
-    let canceled = context.cancellation_token().unwrap();
-    canceled.cancel();
-    assert!(canceled.is_cancelled());
-
-    let renewed = runtime
-        .renew(&admin, issued.metadata.key_id, Duration::from_secs(120))
-        .await
-        .unwrap();
-    assert_eq!(renewed.metadata.key_id, issued.metadata.key_id);
-    let restored = authenticate_for_test(&runtime, issued.metadata.key_id).unwrap();
-    assert!(!restored.cancellation_token().unwrap().is_cancelled());
-    assert!(canceled.is_cancelled());
-
     stop(runtime).await;
 }

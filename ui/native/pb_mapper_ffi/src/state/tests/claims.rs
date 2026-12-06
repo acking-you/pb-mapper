@@ -40,11 +40,16 @@ async fn a_second_registration_of_the_same_key_is_refused() {
     );
 
     // A different key is unaffected: the claim is per key, not a global gate.
+    // Nor is connecting to the same key: exposing `home` and subscribing to
+    // `home` are different operations and must not block each other.
     {
         let guard = state.lock().await;
         guard
             .claim_registering("other")
             .expect("an unrelated key should still be claimable");
+        guard
+            .claim_connecting("home")
+            .expect("connecting the same key must not be blocked by registering it");
     }
 
     drop(held);
@@ -111,22 +116,4 @@ async fn a_failed_registration_releases_its_claim() {
         ErrorCode::AlreadyInProgress,
         "the claim leaked after a failed registration: {second}"
     );
-}
-
-/// Registering and connecting share a key space in the UI but not a claim:
-/// exposing `home` and subscribing to `home` are different operations and
-/// must not block each other.
-#[tokio::test]
-async fn registering_and_connecting_claim_separately() {
-    let (_process_credential_guard, state, _root) = temp_state("separate").await;
-
-    let guard = state.lock().await;
-    let _registering = guard
-        .claim_registering("home")
-        .expect("register claim should succeed");
-    guard
-        .claim_connecting("home")
-        .expect("connecting the same key must not be blocked by registering it");
-
-    drop(guard);
 }

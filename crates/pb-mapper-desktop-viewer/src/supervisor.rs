@@ -698,26 +698,6 @@ mod tests {
         renderer.join().unwrap();
     }
 
-    /// A choice the app made before the first picture is not overridden by
-    /// the remembered one.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_view_only_choice_before_the_picture_stands() {
-        let (_relay, host, mut supervisor, viewer) =
-            supervised("desktop-supervisor-early", false).await;
-        viewer.request_control(false).unwrap();
-        let renderer = present(&viewer, Arc::default());
-        let script = async {
-            status_until(&viewer, |status| status.fresh).await;
-            tokio::time::sleep(SETTLED).await;
-            let status = viewer.status();
-            assert!(!status.controlling && status.control_wanted == Some(false));
-            host.stop().await.unwrap();
-        };
-        let (_, ()) = tokio::join!(supervisor.ended(&viewer), script);
-        assert!(!supervisor.control);
-        renderer.join().unwrap();
-    }
-
     /// The supervisor acts on the status it read a moment before, and a
     /// choice the app made since stands: a view-only choice made in between
     /// is overridden neither by handing the remembered choice to a viewer

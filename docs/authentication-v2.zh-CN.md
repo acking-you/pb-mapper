@@ -336,7 +336,7 @@ Docker 必须持久化 `/var/lib/pb-mapper/auth`；否则重建容器会产生�
 - 生命周期 actor：`crates/pb-mapper-auth/src/actor/`
 - 持久化：`crates/pb-mapper-auth/src/persistence/`
 - runtime facade、租约调度与时间轮：`crates/pb-mapper-auth/src/runtime.rs`、
-  `leases.rs`、`timing_wheel.rs`
+  `leases.rs`、`crates/pb-mapper-timing-wheel/`
 - V2 session facade、frame、限流与 replay 模块：
   `crates/pb-mapper-protocol/src/secure.rs` 与
   `crates/pb-mapper-protocol/src/secure/`

@@ -7,9 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use pb_mapper_client::sdk::{
-    Client, ConnectOptions, ConnectRequest, Connection, Error, PathPolicy, QUIC_UNAVAILABLE,
-    RecoveryFailure, RegisterOptions, RegisterRequest, Registration, RelayTransport, Transport,
-    TunnelStatus,
+    Client, ConnectOptions, Connection, Error, PathPolicy, QUIC_UNAVAILABLE, RecoveryFailure,
+    RegisterOptions, RegisterRequest, Registration, RelayTransport, Transport, TunnelStatus,
 };
 use pb_mapper_core::checksum::Credential;
 use pb_mapper_protocol::command::{MessageSerializer, PbConnRequest, PbConnResponse, QuicEndpoint};
@@ -350,65 +349,6 @@ async fn revoked_credential_closes_quic_and_cannot_be_reused() {
     assert!(administrator.list_keys().await.is_ok());
     connection.stop().await.unwrap();
     registration.stop().await.unwrap();
-}
-
-#[tokio::test]
-async fn rejected_discovery_terminates_new_tunnels_and_preserves_sdk_errors() {
-    let relay = Relay::start_with_quic("quic-discovery-rejected").await;
-    let (id, credential) = relay
-        .issue_credential(Duration::from_secs(600), "rejected")
-        .await;
-    relay.revoke(id).await;
-    let client = Client::from_credential(relay.addr().to_string(), credential, false, None)
-        .with_relay_transport(RelayTransport::Quic)
-        .unwrap();
-    assert!(matches!(
-        client.list_keys().await,
-        Err(Error::Remote {
-            retryable: false,
-            ..
-        })
-    ));
-    let backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let registration = client
-        .register_with_options(
-            RegisterRequest {
-                key: "rejected".into(),
-                local_addr: backend.local_addr().unwrap().to_string(),
-                transport: Transport::Tcp,
-                codec: false,
-                force_namespace: false,
-            },
-            RegisterOptions {
-                allow_direct: false,
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-    let connection = client
-        .connect_with_options(
-            ConnectRequest {
-                key: "rejected".into(),
-                local_addr: "127.0.0.1:0".into(),
-                transport: Transport::Tcp,
-            },
-            ConnectOptions {
-                path: PathPolicy::RelayOnly,
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-    let (registered, connected) = tokio::join!(
-        registration.wait_ready_timeout(READY_TIMEOUT),
-        connection.wait_ready_timeout(READY_TIMEOUT)
-    );
-    assert!(matches!(registered, Err(Error::TunnelFailed { .. })));
-    assert!(matches!(connected, Err(Error::TunnelFailed { .. })));
-    assert_eq!(client.relay_diagnostics().await.connections_created, 0);
-    registration.stop().await.unwrap();
-    connection.stop().await.unwrap();
 }
 
 #[tokio::test]

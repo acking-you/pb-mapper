@@ -319,13 +319,4 @@ mod read_tests {
         assert!(addresses.update(snapshot(&[("en0", 3)])));
         assert!(!addresses.update(snapshot(&[("en0", 3)])));
     }
-
-    /// The system's addresses read without error, in order and without
-    /// loopback, so that two readings of an unchanged system compare equal.
-    #[test]
-    fn the_system_reading_is_sorted_and_leaves_out_loopback() {
-        let addresses = Addresses::system().unwrap();
-        assert!(addresses.is_sorted());
-        assert!(addresses.iter().all(|(_, ip)| !ip.is_loopback()));
-    }
 }

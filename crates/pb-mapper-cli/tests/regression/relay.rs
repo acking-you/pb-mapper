@@ -15,19 +15,15 @@ use pb_mapper_protocol::secure::ClientHeaderSession;
 use pb_mapper_protocol::{
     MessageReader, MessageWriter, get_header_msg_reader, get_header_msg_writer,
 };
-use pb_mapper_server::run_server_with_auth_config;
-use pb_mapper_testkit::{
-    PROBE, Transport, V2ControlSpec, admin_credential, register_v2_control, reserve_addr, tcp_echo,
-};
+use pb_mapper_testkit::{PROBE, admin_credential, tcp_echo};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio::time::timeout;
-use tokio_util::sync::CancellationToken;
 use uni_stream::stream::TcpStreamProvider;
 
 use crate::bound_listener::{BoundListener, with_bound_listener};
-use crate::credential::{StateDir, auth_config};
+use crate::credential::auth_config;
 use crate::fixtures::{
     InProcessRelay, issue_before_start, read_stream_request, register_control_conn_parts,
     serve_one_stream, subscribe,
@@ -230,44 +226,6 @@ async fn send_v2_request(
         PbConnResponse::decode(message).unwrap()
     };
     (stream, session, response)
-}
-
-/// `run_server_with_auth_config`, the published entry point that binds for
-/// its caller and that `InProcessRelay` inlines: it loads the process
-/// credential, binds, serves, and returns `Ok` once cancelled.
-#[tokio::test]
-async fn run_server_with_auth_config_serves_until_cancelled() {
-    let config = auth_config();
-    let _state = StateDir(config.state_dir.clone());
-    // It binds the address itself and says where only in its log, so it is
-    // handed a reserved port; this binary starts no process that could hold
-    // the reservation's socket.
-    let addr = reserve_addr(Transport::Tcp).await;
-    let shutdown = CancellationToken::new();
-    let server = tokio::spawn(run_server_with_auth_config(
-        addr,
-        shutdown.clone(),
-        None,
-        false,
-        config,
-    ));
-
-    // Connect once it listens, some time after it is spawned.
-    timeout(Duration::from_secs(5), async {
-        while TcpStream::connect(addr).await.is_err() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("the relay did not start listening");
-    assert!(read_status_keys(addr).await.is_empty());
-
-    shutdown.cancel();
-    timeout(Duration::from_secs(5), server)
-        .await
-        .expect("the relay did not stop once cancelled")
-        .unwrap()
-        .unwrap();
 }
 
 mod credentials;

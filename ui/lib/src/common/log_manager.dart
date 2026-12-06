@@ -102,14 +102,6 @@ class LogManager {
     return entry >= threshold;
   }
 
-  static String getThresholdLabel(String level) {
-    final normalized = normalizeLevel(level);
-    if (normalized == 'ERROR' || normalized == 'UNKNOWN') {
-      return normalized;
-    }
-    return '$normalized+';
-  }
-
   List<LogMessage> filterLogs({String? levelFilter, String keyword = ''}) {
     final normalizedLevelFilter =
         (levelFilter == null || levelFilter.trim().isEmpty)

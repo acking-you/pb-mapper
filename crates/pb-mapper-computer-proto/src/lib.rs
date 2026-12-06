@@ -14,11 +14,13 @@ pub mod geometry;
 pub mod invite;
 pub mod keys;
 pub mod message;
+mod paths;
 
 pub use geometry::{CaptureMeta, Point, Rect, fit_within};
 pub use invite::{ComputerInvitation, InvitationError};
 pub use keys::{Chord, KeyName, Modifiers, ParseKeyError};
 pub use message::*;
+pub use paths::resolve_path;
 
 /// The only protocol each side offers in TLS: a peer of another major
 /// version fails the handshake instead of mid-session.

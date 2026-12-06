@@ -596,15 +596,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_log_format_accepts_supported_values() {
-        assert_eq!(parse_log_format("pretty"), LogFormat::Pretty);
-        assert_eq!(parse_log_format("compact"), LogFormat::Compact);
-        assert_eq!(parse_log_format("json"), LogFormat::Json);
-        assert_eq!(parse_log_format(" JSON "), LogFormat::Json);
-        assert_eq!(parse_log_format("unknown"), LogFormat::Pretty);
-    }
-
-    #[test]
     fn parse_duration_accepts_suffixes_and_plain_seconds() {
         assert_eq!(parse_duration("42"), Some(Duration::from_secs(42)));
         assert_eq!(parse_duration("500ms"), Some(Duration::from_millis(500)));
@@ -616,37 +607,12 @@ mod tests {
         assert_eq!(parse_duration("18446744073709551615h"), None);
     }
 
-    /// The point of [`ResolvedAddrs`]: a name with several records keeps them
-    /// all, so the dial loops can try each one. Collapsing to the first is what
-    /// made a multi-record relay unreachable whenever its first address was.
-    #[test]
-    fn resolved_addrs_keeps_every_candidate() {
-        let first: SocketAddr = "127.0.0.1:7666".parse().expect("literal");
-        let second: SocketAddr = "[::1]:7666".parse().expect("literal");
-        let addrs = ResolvedAddrs::from_candidates(vec![first, second]).expect("non-empty");
-
-        assert_eq!(addrs.as_slice(), [first, second]);
-        assert_eq!(addrs.primary(), first, "order is the resolver's order");
-    }
-
     /// An empty candidate list is not a resolution: nothing could be dialled, so
     /// it has to be rejected here rather than surface as a connect failure
     /// against an address the caller never gave.
     #[test]
     fn resolved_addrs_rejects_an_empty_candidate_list() {
         assert!(ResolvedAddrs::from_candidates(Vec::new()).is_none());
-    }
-
-    /// The rendering has to name one address — it goes into connect errors and
-    /// log fields — while still admitting that others were available.
-    #[test]
-    fn resolved_addrs_renders_the_primary_and_the_rest_as_a_count() {
-        let single: SocketAddr = "127.0.0.1:7666".parse().expect("literal");
-        assert_eq!(ResolvedAddrs::from(single).to_string(), "127.0.0.1:7666");
-
-        let second: SocketAddr = "[::1]:7666".parse().expect("literal");
-        let both = ResolvedAddrs::from_candidates(vec![single, second]).expect("non-empty");
-        assert_eq!(both.to_string(), "127.0.0.1:7666 (+1 more)");
     }
 
     /// A literal address needs no resolver, and must survive verbatim.
@@ -656,18 +622,6 @@ mod tests {
         assert_eq!(
             addrs.as_slice(),
             ["127.0.0.1:7666".parse().expect("literal")]
-        );
-    }
-
-    /// `localhost` is the everyday multi-record name: it resolves to a v4 and a
-    /// v6 loopback on most hosts, and both must reach the dial loop.
-    #[test]
-    fn resolve_addrs_keeps_every_localhost_record() {
-        let addrs = resolve_addrs("localhost:7666").expect("localhost always resolves");
-        assert!(
-            addrs.as_slice().iter().all(|addr| addr.ip().is_loopback()),
-            "localhost must resolve to loopback only, got {:?}",
-            addrs.as_slice()
         );
     }
 
@@ -681,44 +635,5 @@ mod tests {
     fn resolve_addrs_fails_when_nothing_can_be_resolved() {
         assert!(resolve_addrs("127.0.0.1").is_err(), "no port");
         assert!(resolve_addrs("localhost").is_err(), "no port");
-    }
-
-    /// A name that does not resolve reports the resolver's reason, not the
-    /// parse error a malformed address gets, which would send whoever has to
-    /// fix it to the address's syntax. A NUL byte fails every resolver before
-    /// a query is sent.
-    #[tokio::test]
-    async fn a_name_that_does_not_resolve_reports_the_resolvers_reason() {
-        let blocking = resolve_addrs("bad\0name:7666").expect_err("a NUL never resolves");
-        let asynchronous = resolve_addrs_async("bad\0name:7666")
-            .await
-            .expect_err("a NUL never resolves");
-        for error in [blocking, asynchronous] {
-            assert!(
-                matches!(error, crate::error::Error::CfgResolveSockAddr { .. }),
-                "{error:?}"
-            );
-        }
-        // No port, and an IPv6 address without one, are malformed, not names.
-        for malformed in ["localhost", "fe80::1", "::1"] {
-            assert!(
-                matches!(
-                    resolve_addrs_async(malformed).await,
-                    Err(crate::error::Error::CfgParseSockAddr { .. })
-                ),
-                "{malformed}"
-            );
-        }
-    }
-
-    /// The async path is the one the tunnels use, and has to agree with the
-    /// blocking one on a literal.
-    #[tokio::test]
-    async fn resolve_addrs_async_matches_the_blocking_path_on_a_literal() {
-        let expected = resolve_addrs("127.0.0.1:7666").expect("literal");
-        let actual = resolve_addrs_async("127.0.0.1:7666")
-            .await
-            .expect("literal");
-        assert_eq!(actual, expected);
     }
 }

@@ -1,0 +1,28 @@
+[package]
+name = "pb-mapper-computer-mac"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "pb-mapper's computer-use backend for macOS: accessibility, CGEvent input, ScreenCaptureKit screenshots, apps and windows"
+publish = false
+
+[target.'cfg(target_os = "macos")'.dependencies]
+pb-mapper-computer-backend.workspace = true
+pb-mapper-computer-proto.workspace = true
+block2.workspace = true
+dirs.workspace = true
+libc.workspace = true
+objc2.workspace = true
+objc2-application-services.workspace = true
+objc2-core-foundation.workspace = true
+objc2-core-graphics = { workspace = true, features = ["CGGeometry"] }
+objc2-foundation.workspace = true
+objc2-image-io.workspace = true
+objc2-screen-capture-kit.workspace = true
+
+[lints]
+workspace = true

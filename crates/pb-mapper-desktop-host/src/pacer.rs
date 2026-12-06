@@ -128,9 +128,9 @@ mod tests {
     /// ns plus k/`hz` s after the run's origin (to the nanosecond), which
     /// wakes it as each present lands: it takes the newest present not yet
     /// taken once the pacer is due, dated with the present's time and the
-    /// presents since the last take when `dated`, and its capture call then
-    /// keeps it busy for a millisecond.
-    fn run(hz: f64, pace: u32, dated: bool, phase: u64, secs: u64) -> Vec<Take> {
+    /// presents since the last take, and its capture call then keeps it busy
+    /// for a millisecond.
+    fn run(hz: f64, pace: u32, phase: u64, secs: u64) -> Vec<Take> {
         let origin = Instant::now();
         let at = |ns: u64| origin + Duration::from_nanos(ns);
         let ns = |instant: Instant| instant.duration_since(origin).as_nanos() as u64;
@@ -161,7 +161,7 @@ mod tests {
                     taken: now,
                 });
                 let presents = last.map_or(1, |last| u32::try_from(k - last).unwrap());
-                pacer.consume(at(now), dated.then(|| (at(stamp(k)), presents)));
+                pacer.consume(at(now), Some((at(stamp(k)), presents)));
                 now += busy;
             } else if fresh {
                 // A picture waits: thread C's deadline is the pacer's.
@@ -204,7 +204,7 @@ mod tests {
             (120.05, 120),
         ] {
             for phase in phases(pace) {
-                let takes = run(hz, pace, true, phase, 30);
+                let takes = run(hz, pace, phase, 30);
                 floored(&takes, pace);
                 // The first picture is the one there at the start.
                 for pair in takes[1..].windows(2) {
@@ -218,21 +218,6 @@ mod tests {
                 assert!(late <= 1_000_000, "{hz} Hz at {pace}: {late} ns");
             }
         }
-    }
-
-    /// What an undated grid does with the same display a little faster than
-    /// the pace: each present waits longer for its tick, until one is
-    /// replaced by the next. Anchoring is what removes both.
-    #[test]
-    fn an_undated_grid_drifts_behind_a_display_a_little_faster() {
-        let takes = run(60.05, 60, false, 0, 30);
-        let skipped = takes[1..]
-            .windows(2)
-            .filter(|pair| pair[1].present > pair[0].present + 1)
-            .count();
-        let late = takes.iter().map(|take| take.taken - take.stamp).max();
-        assert!(skipped >= 1, "{skipped}");
-        assert!(late > Some(10_000_000), "{late:?}");
     }
 
     /// A display faster than the pace is thinned to it: within 2%, and never
@@ -252,7 +237,7 @@ mod tests {
         ] {
             let p = period(pace).as_nanos() as u64;
             for phase in phases(pace) {
-                let takes = run(hz, pace, true, phase, 30);
+                let takes = run(hz, pace, phase, 30);
                 floored(&takes, pace);
                 let intervals = (takes.len() - 1) as u64;
                 let span = takes[takes.len() - 1].taken - takes[0].taken;

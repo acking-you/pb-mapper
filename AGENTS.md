@@ -36,15 +36,20 @@ Rules for changing this repository. `CLAUDE.md` is a symlink to this file.
   modes all go there. The host's desktop thread (thread C) calls its
   `Backend` statically (`Engine<B: Backend>`); add no dynamic dispatch per
   frame or per input.
-- Computer use sits beside the desktop: `pb-mapper-computer-host` (the
-  served machine) and `pb-mapper-computer-agent` (the controller, its
-  fallback chain and the MCP server) → `pb-mapper-computer-proto`, no I/O.
-  The host and the agent never depend on each other outside tests; the
+- Computer use sits beside the desktop. The served machine is
+  `pb-mapper-computer-host` (the service and its one GUI thread) over
+  `pb-mapper-computer-backend` (the seam each OS fills:
+  `pb-mapper-computer-mac`, `pb-mapper-computer-win`) and
+  `pb-mapper-computer-shell` (commands, jobs, files, process trees). The
+  controller is `pb-mapper-computer-agent` (its fallback chain) over
+  `pb-mapper-computer-ocr`, with `pb-mapper-computer-mcp` (the MCP server)
+  above it. All of them sit on `pb-mapper-computer-proto`, no I/O. The host
+  side and the agent side never depend on each other outside tests; the
   service shares the desktop's identity under its own ALPN
   (`pb-mapper/computer/1`), and the agent's fallback is an ordinary desktop
-  viewer. The host names an OS API only under
-  `crates/pb-mapper-computer-host/src/platform/` (`mac/`, `win/`, and
-  `unix.rs` for processes), and every GUI call runs on its one GUI thread. It ships as the `pb-mapper-computer` binary
+  viewer. Only the mac, win, ocr and shell crates (the latter in
+  `process/`) name an OS API, and every GUI call runs on the host's one GUI
+  thread. It ships as the `pb-mapper-computer` binary
   (`pb-mapper-computer-cli`), never through the relay CLI.
 - The app calls Rust through `ui/native/pb_mapper_ffi`, the Flutter C ABI. A
   call changes on every side at once: the Rust export, the Dart lookup, the

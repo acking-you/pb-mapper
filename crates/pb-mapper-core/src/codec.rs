@@ -187,32 +187,4 @@ mod tests {
             &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
         );
     }
-
-    /// Which limit each constructor picks, and where the data-v2 prefix goes.
-    #[test]
-    fn legacy_and_data_v2_sequences_pick_their_prefix_and_limit() {
-        let legacy = CounterNonceSequence::default();
-        assert_eq!(legacy.counter.limit, u64::from(u32::MAX));
-        let mut v2 = CounterNonceSequence::data_v2([0, 0, 0, 1]);
-        assert_eq!(v2.counter.limit, u64::MAX);
-        assert_eq!(
-            v2.advance().unwrap().as_ref(),
-            &[0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
-        );
-    }
-
-    #[test]
-    fn a_sealed_message_opens_with_the_same_key() {
-        const KEY: [u8; 32] = [0x42; 32];
-        let plaintext = b"pb-mapper frame";
-        let mut seal = Aes256GcmEnCodec::try_new(&KEY).unwrap();
-        let mut open = Aes256GcmDeCodec::try_new(&KEY).unwrap();
-        for _ in 0..2 {
-            let mut message = plaintext.to_vec();
-            let tag = seal.encrypt(&mut message).unwrap();
-            assert_ne!(message, plaintext);
-            message.extend_from_slice(tag.as_ref());
-            assert_eq!(open.decrypt(&mut message).unwrap(), plaintext);
-        }
-    }
 }

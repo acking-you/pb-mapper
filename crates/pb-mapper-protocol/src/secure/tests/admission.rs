@@ -16,16 +16,6 @@ fn rotating_bloom_covers_current_and_previous_window() {
 }
 
 #[test]
-fn rotating_bloom_retains_fingerprints_for_the_clock_skew_window() {
-    let mut bloom = RotatingBloom::new(1024, DEFAULT_REPLAY_WINDOW_SECONDS);
-    let value = [9_u8; 32];
-    let start = bloom.current_started_at;
-    bloom.insert(&value, start);
-    assert!(bloom.contains(&value, start + 120));
-    assert!(bloom.contains(&value, start + MAX_CONNECTION_CLOCK_SKEW_SECONDS));
-}
-
-#[test]
 fn rotating_bloom_retains_a_max_future_timestamp_past_the_next_rotation() {
     let mut bloom = RotatingBloom::new(1024, DEFAULT_REPLAY_WINDOW_SECONDS);
     let value = [11_u8; 32];

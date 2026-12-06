@@ -10,7 +10,7 @@
 //! Protocol framing has its own tests in `pb-mapper-protocol`'s
 //! `src/secure/tests.rs`; this module focuses on lifecycle, persistence, audit,
 //! and replay. `schedule.rs` drives the lease schedule with explicit seconds, and
-//! the timing wheel's own tests sit beside it in `timing_wheel/tests.rs`.
+//! the timing wheel's own tests are in `pb-mapper-timing-wheel`.
 
 use pb_mapper_core::test_support::{
     PROCESS_CREDENTIAL_TEST_LOCK, TEST_ADMIN_KEY, TEST_ADMIN_KEY_BYTES, TempPath,
@@ -18,10 +18,9 @@ use pb_mapper_core::test_support::{
 
 use super::*;
 #[cfg(not(any(windows, target_os = "macos")))]
-use crate::config::{
-    linux_default_auth_state_dir, linux_system_auth_dir_usable, unix_effective_uid,
-};
-use crate::config::{parse_legacy_protocol_policy, platform_default_auth_state_dir};
+use crate::config::linux_default_auth_state_dir;
+#[cfg(target_os = "linux")]
+use crate::config::unix_effective_uid;
 use crate::persistence::{
     append_wal, auth_snapshot_path, auth_wal_path, prepare_state_dir, read_instance_id_file,
     seal_blob, try_load_persisted_state,

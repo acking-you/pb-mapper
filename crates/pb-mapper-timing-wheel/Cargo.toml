@@ -1,0 +1,17 @@
+[package]
+name = "pb-mapper-timing-wheel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "A hierarchical timer wheel whose buckets rotate and whose timers' own links are their routes; schedules pb-mapper's credential expiries"
+publish = ["crates-io"]
+
+[dependencies]
+parking_lot.workspace = true
+
+[lints]
+workspace = true

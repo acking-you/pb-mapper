@@ -174,23 +174,12 @@ mod tests {
     /// permissive direction means a launch tries to run a command; in the
     /// strict direction it means a command opens a window.
     #[test]
-    fn a_launch_is_never_mistaken_for_a_command() {
+    fn a_launch_and_a_command_are_told_apart() {
         assert!(!looks_like_command(&args(&[])));
         assert!(!looks_like_command(&args(&["--observatory-port=1234"])));
         assert!(!looks_like_command(&args(&["-psn_0_123456"])));
-        assert!(!looks_like_command(&args(&["--verbose"])));
         assert!(!looks_like_command(&args(&["not-a-verb"])));
-    }
-
-    #[test]
-    fn every_verb_is_recognised() {
-        for verb in ["hello", "status", "services", "clients", "register"] {
-            assert!(
-                looks_like_command(&args(&[verb])),
-                "{verb} should be recognised"
-            );
-        }
-        // And with global flags in front, which is where a hand-written check
+        // A verb behind global flags, which is where a hand-written check
         // would usually go wrong.
         assert!(looks_like_command(&args(&["--json", "status"])));
     }

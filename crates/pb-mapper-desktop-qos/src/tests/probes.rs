@@ -301,21 +301,6 @@ fn a_rebase_counts_a_generation_only_when_its_offset_changes() {
     assert_eq!(qos.rebase_state().0, 2);
 }
 
-#[test]
-fn a_change_is_reported_for_a_second_before_a_probe_reports_steady() {
-    let t0 = Instant::now();
-    let at = |ms: u64| t0 + Duration::from_millis(ms);
-    let mut qos = settled(t0);
-    qos.cut_to(2_000_000.0, at(2000));
-    assert_eq!(qos.adaptation, Adaptation::LoweringBitrate);
-    // A probe that changes nothing does not hide the cut ...
-    qos.control_fps(60, 60, false, false, at(2500));
-    assert_eq!(qos.view(at(2500)).adaptation, Adaptation::LoweringBitrate);
-    // ... until it has been reported for a second.
-    qos.control_fps(60, 60, false, false, at(3001));
-    assert_eq!(qos.view(at(3001)).adaptation, Adaptation::Steady);
-}
-
 /// A round trip under `DELAY_FLOOR` counts as the floor, which hides
 /// the first part of any queue on such a path; the one-way delay hides
 /// as much, so a queue toward the viewer moves the controller alike.

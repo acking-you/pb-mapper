@@ -83,32 +83,21 @@ pub unsafe extern "C" fn pb_mapper_set_change_callback(callback: Option<ChangeCa
 mod tests {
     use super::*;
 
+    /// As Dart's `StateChangeKind.parse` reads it: a kind of two words in
+    /// camel case.
     #[test]
     fn an_event_serialises_with_everything_a_receiver_needs() {
         let change = StateChange {
-            kind: ChangeKind::Services,
+            kind: ChangeKind::DesktopHost,
             key: Some("home".into()),
             origin: Origin::Cli,
             seq: 7,
         };
         let json = serde_json::to_string(&change).unwrap();
-        assert!(json.contains("\"kind\":\"services\""), "{json}");
+        assert!(json.contains("\"kind\":\"desktopHost\""), "{json}");
         assert!(json.contains("\"key\":\"home\""), "{json}");
         assert!(json.contains("\"origin\":\"cli\""), "{json}");
         assert!(json.contains("\"seq\":7"), "{json}");
-    }
-
-    /// The desktop host's kind, as Dart's `StateChangeKind.parse` reads it.
-    #[test]
-    fn the_desktop_host_kind_is_camel_case() {
-        let change = StateChange {
-            kind: ChangeKind::DesktopHost,
-            key: None,
-            origin: Origin::Internal,
-            seq: 1,
-        };
-        let json = serde_json::to_string(&change).unwrap();
-        assert!(json.contains("\"kind\":\"desktopHost\""), "{json}");
     }
 
     /// A whole-list change carries no key, and must not send a null one that

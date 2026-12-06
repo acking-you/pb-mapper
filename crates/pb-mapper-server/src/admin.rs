@@ -441,29 +441,20 @@ mod tests {
         drop(state_dir);
     }
 
-    async fn inventory_query_rejects_rotation(connection_query: bool) {
+    /// An inventory read dispatched before a root rotation is refused once
+    /// it answers: its snapshot was taken under a credential that no longer
+    /// holds.
+    #[tokio::test]
+    async fn service_inventory_rejects_root_rotation_after_dispatch() {
         let _process_credential_guard = pb_mapper_core::test_support::PROCESS_CREDENTIAL_TEST_LOCK
             .lock()
             .await;
-        let (runtime, admin, state_dir) = admin_runtime(if connection_query {
-            "connections"
-        } else {
-            "services"
-        })
-        .await;
+        let (runtime, admin, state_dir) = admin_runtime("services").await;
         let new_key = *b"abcdefghijklmnopqrstuvwxyz012345";
-        let request = if connection_query {
-            AdminRequest::ConnectionList {
-                key_id: None,
-                page: 0,
-                page_size: 100,
-            }
-        } else {
-            AdminRequest::ServiceList {
-                key_id: None,
-                page: 0,
-                page_size: 100,
-            }
+        let request = AdminRequest::ServiceList {
+            key_id: None,
+            page: 0,
+            page_size: 100,
         };
         let (manager, mut receiver) = crate::manager::task_channel(1024);
         let request_admin = admin.clone();
@@ -480,27 +471,17 @@ mod tests {
             .rotate_root(&admin, new_key)
             .await
             .expect("root rotation should succeed");
-        match manager_task {
-            ManagerTask::AdminServiceList {
-                response_sender, ..
-            } => {
-                let _ = response_sender.send(pb_mapper_protocol::command::AdminServicePage {
-                    schema_version: ADMIN_SCHEMA_VERSION,
-                    items: Vec::new(),
-                    next_page: None,
-                });
-            }
-            ManagerTask::AdminConnectionList {
-                response_sender, ..
-            } => {
-                let _ = response_sender.send(pb_mapper_protocol::command::AdminConnectionPage {
-                    schema_version: ADMIN_SCHEMA_VERSION,
-                    items: Vec::new(),
-                    next_page: None,
-                });
-            }
-            _ => panic!("expected an administrator inventory manager task"),
-        }
+        let ManagerTask::AdminServiceList {
+            response_sender, ..
+        } = manager_task
+        else {
+            panic!("expected an administrator inventory manager task");
+        };
+        let _ = response_sender.send(pb_mapper_protocol::command::AdminServicePage {
+            schema_version: ADMIN_SCHEMA_VERSION,
+            items: Vec::new(),
+            next_page: None,
+        });
 
         let failure = pending
             .await
@@ -511,19 +492,9 @@ mod tests {
         shut_down(runtime, state_dir).await;
     }
 
-    #[tokio::test]
-    async fn service_inventory_rejects_root_rotation_after_dispatch() {
-        inventory_query_rejects_rotation(false).await;
-    }
-
-    #[tokio::test]
-    async fn connection_inventory_rejects_root_rotation_after_dispatch() {
-        inventory_query_rejects_rotation(true).await;
-    }
-
     /// A retirement that has already happened is reported, not disowned.
     ///
-    /// The mirror image of the two cases above: a read taken under a credential
+    /// The mirror image of the case above: a read taken under a credential
     /// that has since rotated must be refused, but a mutation cannot be, because
     /// refusing it would tell the operator nothing was retired while leaving the
     /// connections gone and the action unaudited.

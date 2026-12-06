@@ -441,7 +441,8 @@ state.
 - Lifecycle actor: `crates/pb-mapper-auth/src/actor/`
 - Persistence: `crates/pb-mapper-auth/src/persistence/`
 - Runtime facade, lease schedule and timing wheel:
-  `crates/pb-mapper-auth/src/runtime.rs`, `leases.rs` and `timing_wheel.rs`
+  `crates/pb-mapper-auth/src/runtime.rs`, `leases.rs` and
+  `crates/pb-mapper-timing-wheel/`
 - V2 session facade plus frame, limiter, and replay modules:
   `crates/pb-mapper-protocol/src/secure.rs` and
   `crates/pb-mapper-protocol/src/secure/`

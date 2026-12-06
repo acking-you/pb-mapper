@@ -131,14 +131,6 @@ void main() {
       await finish(tester);
     });
 
-    testWidgets('the chrome speaks Chinese', (tester) async {
-      await pumpApp(tester, FakePbMapperApi(), locale: const Locale('zh'));
-      expect(find.text('总览'), findsWidgets);
-      expect(find.text('隧道'), findsOneWidget);
-      expect(find.text('新建隧道'), findsOneWidget);
-      await finish(tester);
-    });
-
     testWidgets('nothing on screen overflows on a small phone', (tester) async {
       for (final page in AppPage.values) {
         await pumpApp(

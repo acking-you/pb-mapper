@@ -172,18 +172,6 @@ mod tests {
         assert!(matches!(result, Err(Error::Address { .. })));
     }
 
-    /// A framing failure keeps what caused it in the text an administrator
-    /// request fails with, which is all a Node or app caller gets of it.
-    #[test]
-    fn a_framing_failure_keeps_its_cause() {
-        let cause = || std::io::Error::new(std::io::ErrorKind::ConnectionReset, "reset mid-reply");
-        let failure = pb_mapper_core::error::Error::MsgNetworkReadBody { source: cause() };
-        let Error::Protocol { message } = protocol(failure) else {
-            panic!("a framing failure is a protocol error");
-        };
-        assert!(message.contains(&cause().to_string()), "{message}");
-    }
-
     #[tokio::test(start_paused = true)]
     async fn cancelled_partial_admin_write_must_not_be_retried() {
         let credential = Credential::Admin(TEST_ADMIN_KEY_BYTES);

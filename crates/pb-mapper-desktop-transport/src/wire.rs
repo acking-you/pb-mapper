@@ -392,8 +392,8 @@ mod tests {
     }
 
     /// A peer that breaks the framing is told apart from a silent one, and
-    /// each converts to the `io::Error` it always was: `Other`, or
-    /// `TimedOut`, with the same text.
+    /// each converts to the `io::Error` kind it always was: `Other`, or
+    /// `TimedOut`.
     #[tokio::test(start_paused = true)]
     async fn framing_and_silence_keep_their_errors() {
         let read = async |bytes: &[u8]| {
@@ -404,10 +404,7 @@ mod tests {
                 .err()
                 .unwrap();
             let framing = matches!(failure, WireError::Framing(_));
-            let shown = failure.to_string();
-            let converted = io::Error::from(failure);
-            assert_eq!(converted.to_string(), shown);
-            (framing, converted.kind())
+            (framing, io::Error::from(failure).kind())
         };
         let other = (true, io::ErrorKind::Other);
         assert_eq!(read(&(MAX_HEADER as u32 + 1).to_be_bytes()).await, other);

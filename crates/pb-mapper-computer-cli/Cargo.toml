@@ -20,6 +20,7 @@ doc = false
 pb-mapper-client = { workspace = true, features = ["p2p", "relay-quic", "port-mapping"] }
 pb-mapper-computer-agent.workspace = true
 pb-mapper-computer-host.workspace = true
+pb-mapper-computer-mcp.workspace = true
 pb-mapper-computer-proto.workspace = true
 pb-mapper-core.workspace = true
 pb-mapper-desktop-host.workspace = true

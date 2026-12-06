@@ -16,6 +16,7 @@ harness = false
 
 [dependencies]
 pb-mapper-core.workspace = true
+pb-mapper-timing-wheel.workspace = true
 
 parking_lot.workspace = true
 rand.workspace = true

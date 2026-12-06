@@ -14,18 +14,16 @@
 //!
 //! A step falls to the next when the host is unreachable, a permission is
 //! missing, or another desktop (UAC, the lock screen) owns the screen. Every
-//! result says which step served it. [`mcp`] serves the driver to an agent
-//! as MCP tools over stdio.
+//! result says which step served it. `pb-mapper-computer-mcp` serves the
+//! driver to an agent as MCP tools over stdio.
 
 mod desktop;
 mod driver;
-pub mod mcp;
-pub mod ocr;
-#[cfg(target_os = "macos")]
-mod platform;
 mod remote;
 
+pub use pb_mapper_computer_ocr as ocr;
+
 pub use desktop::DesktopLink;
-pub use driver::{ActionReport, Driver, Shot, Target, Tier, Via};
+pub use driver::{ActionReport, Driver, Gesture, Shot, Target, Tier, Via};
 pub use ocr::{Match, TextBox};
 pub use remote::{CallError, Remote};

@@ -90,7 +90,7 @@ pub(crate) struct SlotHot {
     pub(crate) state: SlotState,
     pub(crate) expires_at: u64,
     /// `Weak`, because the actor's timing wheel holds the strong reference and is
-    /// the single place a lease's lifetime ends. See `timing_wheel.rs`.
+    /// the single place a lease's lifetime ends. See `pb-mapper-timing-wheel`.
     pub(crate) lease: Weak<AuthLease>,
 }
 

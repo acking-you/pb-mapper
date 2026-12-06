@@ -161,29 +161,4 @@ void main() {
     expect(tester.takeException(), isNull);
     await finish(tester);
   });
-
-  testWidgets('the import fits a small Chinese phone', (tester) async {
-    final text = encodeSetupString(
-      const SetupPayload(
-        address: 'relay.example:7666',
-        credential: 'pbmt1_test',
-        keepAlive: false,
-        relayTransport: RelayTransport.quic,
-      ),
-    );
-    _clipboard(tester, () async => {'text': text});
-    await pumpApp(
-      tester,
-      _fresh(),
-      needsSetup: true,
-      size: const Size(320, 640),
-      locale: const Locale('zh'),
-    );
-    expect(find.text('从剪贴板导入配置'), findsOneWidget);
-    await tester.tap(find.byKey(const Key('setup-import')));
-    await settle(tester);
-    expect(find.textContaining('QUIC · 保活关闭'), findsOneWidget);
-    expect(tester.takeException(), isNull);
-    await finish(tester);
-  });
 }

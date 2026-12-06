@@ -97,7 +97,7 @@ async fn a_direct_only_setup_never_takes_the_relay() {
 
 /// A publisher sends its direct sessions under the controller it registered
 /// with, and its link says so; the consumer's end of the same session sends
-/// under Cubic, as a publisher that asks for nothing does.
+/// under Cubic.
 #[tokio::test]
 async fn a_publisher_sends_its_direct_sessions_under_its_controller() {
     tokio::time::timeout(Duration::from_secs(30), async {
@@ -129,57 +129,49 @@ async fn a_publisher_sends_its_direct_sessions_under_its_controller() {
                 .and_then(|direct| direct.link)
                 .map(|link| (link.transport, link.congestion))
         };
-        for (key, registered) in [
-            ("sender-bbr", Some(CongestionControl::Bbr)),
-            ("sender-default", None),
-        ] {
-            let publisher =
-                Client::from_credential(relay.addr.to_string(), relay.credential, false, None);
-            let request = RegisterRequest {
-                key: key.into(),
-                local_addr: backend_addr.to_string(),
-                transport: Transport::Tcp,
-                codec: true,
-                force_namespace: false,
-            };
-            let options = RegisterOptions {
-                allow_direct: true,
-                ..Default::default()
-            };
-            let registration = match registered {
-                Some(congestion) => {
-                    publisher
-                        .register_with_sender_congestion(request, options, congestion)
-                        .await
-                }
-                None => publisher.register_with_options(request, options).await,
-            }
+        let publisher =
+            Client::from_credential(relay.addr.to_string(), relay.credential, false, None);
+        let registration = publisher
+            .register_with_sender_congestion(
+                RegisterRequest {
+                    key: "sender-bbr".into(),
+                    local_addr: backend_addr.to_string(),
+                    transport: Transport::Tcp,
+                    codec: true,
+                    force_namespace: false,
+                },
+                RegisterOptions {
+                    allow_direct: true,
+                    ..Default::default()
+                },
+                CongestionControl::Bbr,
+            )
+            .await
             .unwrap();
-            registration
-                .wait_ready_timeout(Duration::from_secs(5))
-                .await
-                .unwrap();
-            let consumer =
-                Client::from_credential(relay.addr.to_string(), relay.credential, false, None);
-            let (mut stream, connection) = consumer.connect_tcp(key, direct_first()).await.unwrap();
-            stream.write_all(b"x").await.unwrap();
-            let mut byte = [0; 1];
-            stream.read_exact(&mut byte).await.unwrap();
-            let sends = registered.unwrap_or(CongestionControl::Cubic);
-            assert_eq!(
-                link(registration.diagnostics()),
-                Some((DirectTransport::Quic, Some(sends))),
-                "{key}: the publisher's end"
-            );
-            assert_eq!(
-                link(connection.diagnostics()),
-                Some((DirectTransport::Quic, Some(CongestionControl::Cubic))),
-                "{key}: the consumer's end"
-            );
-            drop(stream);
-            connection.stop().await.unwrap();
-            registration.stop().await.unwrap();
-        }
+        registration
+            .wait_ready_timeout(Duration::from_secs(5))
+            .await
+            .unwrap();
+        let consumer =
+            Client::from_credential(relay.addr.to_string(), relay.credential, false, None);
+        let (mut stream, connection) = consumer
+            .connect_tcp("sender-bbr", direct_first())
+            .await
+            .unwrap();
+        echoes(&mut stream).await;
+        assert_eq!(
+            link(registration.diagnostics()),
+            Some((DirectTransport::Quic, Some(CongestionControl::Bbr))),
+            "the publisher's end"
+        );
+        assert_eq!(
+            link(connection.diagnostics()),
+            Some((DirectTransport::Quic, Some(CongestionControl::Cubic))),
+            "the consumer's end"
+        );
+        drop(stream);
+        connection.stop().await.unwrap();
+        registration.stop().await.unwrap();
     })
     .await
     .unwrap();

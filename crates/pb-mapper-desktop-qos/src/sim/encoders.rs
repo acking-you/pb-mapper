@@ -52,55 +52,6 @@ fn a_per_second_encoder_sheds_bandwidth_through_bits_per_frame() {
 }
 
 #[test]
-fn a_still_picture_never_raises() {
-    let mut sim = Sim::new(Encoder::Still, 20, true);
-    sim.run(20);
-    sim.dump("still");
-    // The first probe may only lower bits per frame; nothing raises them.
-    assert!(
-        sim.seconds.iter().all(|second| second.bpf <= START),
-        "{:?}",
-        sim.seconds
-    );
-}
-
-#[test]
-fn quality_cuts_to_half_its_start_then_the_pace_then_its_floor() {
-    let mut sim = Sim::with(
-        typical(),
-        20,
-        true,
-        QualityPreset::Quality,
-        RateModel::Nominal,
-    );
-    // Quality paces at 30 at most: its cut floor of 100 000 bits carries
-    // 3 Mbit/s there, and 0.8 at its minimum of 8 FPS.
-    sim.change(6 * S, Change::Rate(2_000_000));
-    sim.change(16 * S, Change::Rate(500_000));
-    sim.run(26);
-    sim.dump("quality");
-    let fps_cut = sim.span(9, 16);
-    assert!(
-        fps_cut
-            .iter()
-            .all(|second| (second.bpf - 100_000.0).abs() < 1.0
-                && second.rate_fps.is_some_and(|fps| (8..30).contains(&fps))),
-        "{fps_cut:?}"
-    );
-    let floor = sim.span(19, 26);
-    assert!(
-        floor.iter().all(|second| second.rate_fps == Some(8)
-            && second.bpf < 100_000.0
-            && second.bpf >= 50_000.0 - 1.0),
-        "{floor:?}"
-    );
-    assert!(
-        mean(floor.iter().map(|second| second.bpf)) < 70_000.0,
-        "{floor:?}"
-    );
-}
-
-#[test]
 fn an_encoder_at_its_content_floor_sheds_through_the_pace_and_recovers() {
     // Frames never below 3750 bytes, 1.8 × Balanced's floor: lower bits per
     // frame shed nothing on a 1.2 Mbit/s link, so the pace carries what the

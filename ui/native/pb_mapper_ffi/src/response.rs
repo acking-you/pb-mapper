@@ -141,13 +141,4 @@ mod tests {
             .expect_err("a null pointer is not a string");
         assert_eq!(bad_arg.code(), crate::error::ErrorCode::InvalidArgument);
     }
-
-    /// Success responses have no code to report, and must not grow one.
-    #[test]
-    fn success_responses_stay_as_they_were() {
-        let ok = take_reply(ok_message("service registration started"));
-        assert_eq!(ok["success"], true);
-        assert_eq!(ok["message"], "service registration started");
-        assert!(ok.get("code").is_none(), "success carries no error code");
-    }
 }

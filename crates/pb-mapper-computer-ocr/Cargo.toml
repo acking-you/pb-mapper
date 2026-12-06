@@ -1,0 +1,26 @@
+[package]
+name = "pb-mapper-computer-ocr"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Text recognition for pb-mapper's computer-use agent: where text is drawn in a picture, and which match a click may take"
+publish = false
+
+[dependencies]
+pb-mapper-computer-proto.workspace = true
+serde.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-core-foundation.workspace = true
+objc2-core-graphics.workspace = true
+objc2-foundation.workspace = true
+objc2-image-io = { workspace = true, features = ["CGImageSource"] }
+objc2-vision = { workspace = true, features = ["objc2-core-graphics"] }
+
+[lints]
+workspace = true

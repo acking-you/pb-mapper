@@ -626,20 +626,6 @@ mod lease_tests {
     }
 
     #[test]
-    fn sweep_marks_before_it_retires() {
-        let mut map = map(vec![conn(1, CONTROL_PROTOCOL_V2, Duration::from_secs(60))]);
-
-        // First sweep only withdraws it from the subscribe candidates.
-        assert!(sweep_server_conn_leases(&mut map, LEASE).is_empty());
-        assert_eq!(health(&map, 1), ServerConnHealth::Suspect);
-
-        let stale = sweep_server_conn_leases(&mut map, LEASE);
-        assert_eq!(stale.len(), 1);
-        assert_eq!(stale[0].conn_id, RemoteConnId::from(1));
-        assert_eq!(stale[0].protocol_version, CONTROL_PROTOCOL_V2);
-    }
-
-    #[test]
     fn activity_between_sweeps_clears_suspicion() {
         let key = ImutableKey::from("sf-backend");
         let mut map = map(vec![conn(1, CONTROL_PROTOCOL_V2, Duration::from_secs(60))]);

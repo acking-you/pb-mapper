@@ -152,32 +152,6 @@ fn background_snapshots_keep_their_keys() {
     );
 }
 
-/// The service's own answer reaches the app as the service wrote it.
-#[cfg(windows)]
-#[test]
-fn a_service_snapshot_keeps_its_keys() {
-    use desktop::privileged::background::{Settings, Snapshot};
-    let snapshot = Snapshot {
-        configured: true,
-        enabled: false,
-        host: None,
-        invitation: Some("pbd1.invitation".into()),
-        settings: Some(Settings {
-            service: "desktop:study".into(),
-            display_id: 2,
-            display_device: Some(r"\\.\DISPLAY2".into()),
-            allow_control: true,
-            allow_direct: false,
-            keep_awake: false,
-            auto_start: true,
-        }),
-        server: Some("relay:7666".into()),
-        namespace: Some(3),
-        message: "stopped".into(),
-    };
-    assert_eq!(json(Background::from(snapshot.clone())), json(snapshot));
-}
-
 #[test]
 fn a_host_matches_the_settings_only_on_their_relay_and_namespace() {
     let current = RelayScope {

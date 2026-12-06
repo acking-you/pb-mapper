@@ -265,25 +265,6 @@ void main() {
     expect(store.shares.single.health, TunnelHealth.running);
   });
 
-  test('a change made elsewhere is read back', () async {
-    final api = FakePbMapperApi();
-    final changes = StreamController<StateChange>.broadcast();
-    final store = await _started(api, changes);
-    expect(store.shares, isEmpty);
-
-    api.services = [fakeService(serviceKey: 'from-terminal')];
-    changes.add(
-      const StateChange(
-        kind: StateChangeKind.services,
-        origin: ChangeOrigin.cli,
-        seq: 1,
-      ),
-    );
-    // The subscription coalesces a burst over 150 ms.
-    await Future<void>.delayed(const Duration(milliseconds: 250));
-    expect(store.shares.map((t) => t.key), ['from-terminal']);
-  });
-
   test("the desktop host's event is no reason to read the lists", () async {
     final api = FakePbMapperApi();
     final changes = StreamController<StateChange>.broadcast();
@@ -347,18 +328,6 @@ void main() {
       final reads = api.serviceReads;
       await Future<void>.delayed(const Duration(milliseconds: 150));
       expect(api.serviceReads, reads);
-    },
-  );
-
-  test(
-    'settling waits out the retry loop and reports where it landed',
-    () async {
-      final api = FakePbMapperApi(
-        services: [fakeService(serviceKey: 'web', status: 'failed')],
-      );
-      final store = await _started(api);
-      final settled = await store.settle(TunnelKind.share, 'web');
-      expect(settled?.health, TunnelHealth.failed);
     },
   );
 

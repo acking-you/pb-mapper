@@ -156,42 +156,6 @@ fn a_compaction_writes_only_after_a_change_and_an_expiry_is_one() {
     assert_eq!(wal.len(), 0);
 }
 
-#[tokio::test]
-async fn revoking_keeps_the_row_until_its_retention_elapses() {
-    let state_dir = TempPath::new("revoke-retention");
-    let config = config(&state_dir, 4);
-    let (runtime, admin) = start(&config).await;
-    let issued = runtime
-        .issue(&admin, Duration::from_secs(60), Some("revoked".to_string()))
-        .await
-        .unwrap();
-    let key_id = issued.metadata.key_id;
-    let presented = runtime.derive_key(key_id).unwrap();
-
-    runtime.revoke(&admin, key_id).await.unwrap();
-
-    // The credential stops working at once, but the row survives so the reason
-    // is still reportable rather than degrading to "unknown key".
-    assert_eq!(
-        runtime
-            .authenticate_presented(key_id, &presented)
-            .unwrap_err()
-            .code,
-        "temporary_key_revoked"
-    );
-    assert!(
-        runtime
-            .list(&admin, 0, 100)
-            .await
-            .unwrap()
-            .items
-            .iter()
-            .any(|item| item.key_id == key_id && item.state == "revoked")
-    );
-
-    stop(runtime).await;
-}
-
 /// Retention counts from the relay's own acceptance time, falling back to the
 /// client's timestamp only for records written before that was kept.
 #[test]

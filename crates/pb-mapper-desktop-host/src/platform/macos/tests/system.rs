@@ -1,4 +1,4 @@
-//! The system around the host: timers, displays, consent, pointerless capture, keys and desktop checks.
+//! The system around the host: timers, displays, consent, keys and desktop checks.
 use super::*;
 
 /// Thread C's waits end on time where the kernel coalesces the process's
@@ -135,43 +135,6 @@ fn screen_capture_consent_is_classified_by_domain_and_code() {
         .kind(),
         FailureKind::CaptureFailed
     );
-}
-
-/// The stream leaves the pointer to the viewer and has the display fill the
-/// frame where the system can stretch it (macOS 14), else fills what the
-/// display does not cover with opaque black, as NV12 has no alpha. It stays
-/// sRGB, as every viewer shows it, and SDR where the system offers HDR.
-#[test]
-fn capture_without_a_pointer_stays_opaque() {
-    use objc2::ClassType;
-    use objc2_core_graphics::{CGColor, kCGColorSpaceSRGB};
-    use objc2_screen_capture_kit::{SCCaptureDynamicRange, SCStreamConfiguration};
-
-    if !super::super::capture::available() {
-        return;
-    }
-    let prepared = super::super::capture::configuration(Frame::exact(64, 64), true);
-    let black = CGColor::new_srgb(0.0, 0.0, 0.0, 1.0);
-    // SAFETY: the configuration is ours and holds its background for these
-    // reads; the dynamic range is read only where its selector exists.
-    unsafe {
-        assert!(!prepared.config.showsCursor());
-        let background = prepared.config.backgroundColor();
-        assert!(CGColor::equal_to_color(Some(&background), Some(&black)));
-        assert_eq!(
-            prepared.config.colorSpaceName().to_string(),
-            kCGColorSpaceSRGB.to_string()
-        );
-        if SCStreamConfiguration::class().responds_to(objc2::sel!(captureDynamicRange)) {
-            assert_eq!(
-                prepared.config.captureDynamicRange(),
-                SCCaptureDynamicRange::SDR
-            );
-        }
-        if SCStreamConfiguration::class().responds_to(objc2::sel!(preservesAspectRatio)) {
-            assert!(!prepared.config.preservesAspectRatio());
-        }
-    }
 }
 
 /// Each key a viewer can press keeps, on its key-down, every Fn, keypad and

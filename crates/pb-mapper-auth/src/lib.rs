@@ -33,7 +33,7 @@
 //! verification costs an array index and churn does not grow memory. The
 //! `SlotState` docs (`state.rs`) cover the table's layout, why generations exist, and
 //! why dead rows linger. `Leases` (`leases.rs`) owns the three structures a
-//! key's lifetime spans; `timing_wheel.rs` schedules the expiries.
+//! key's lifetime spans; `pb-mapper-timing-wheel` schedules the expiries.
 //!
 //! # Namespaces
 //!
@@ -149,7 +149,6 @@ mod runtime;
 mod state;
 #[cfg(test)]
 mod tests;
-mod timing_wheel;
 mod types;
 
 // The published API. Each name is listed, so nothing becomes public by accident.
@@ -175,6 +174,7 @@ use keys::{
     temporary_root,
 };
 use leases::Leases;
+use pb_mapper_timing_wheel::{Timer, TimingWheel};
 use persistence::{
     AdminReplayRecord, AuditRecord, PersistedEntry, PersistedSnapshot, StateMutation, WalRecord,
     append_audit, append_mutation, append_record, atomic_write, audit_action, build_snapshot,
@@ -192,4 +192,3 @@ use state::{
     AdminState, AuthStateInner, ColdMetadata, LiveLeases, PreviousRoot, RestoredState, SlotHot,
     SlotState,
 };
-use timing_wheel::{Timer, TimingWheel};
