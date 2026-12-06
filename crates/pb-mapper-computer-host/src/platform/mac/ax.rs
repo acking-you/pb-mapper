@@ -536,6 +536,12 @@ fn set(element: &AXUIElement, name: &'static str, value: &CFType) -> Result<(), 
 
 pub(super) fn act(snapshots: &Snapshots, request: &UiActRequest) -> Result<UiActReply, Failure> {
     let element = resolve(snapshots, &request.element)?;
+    // A disabled element takes nothing: say so, rather than let the agent
+    // click or type at it instead.
+    let enabled = attribute(element, &named("AXEnabled")).ok().flatten();
+    if boolean(enabled.as_deref()) == Some(false) {
+        return Err(Failure::invalid(format!("{} is disabled", request.element)));
+    }
     let done = |route: &str| {
         Ok(UiActReply {
             route: route.into(),

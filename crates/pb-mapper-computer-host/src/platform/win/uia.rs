@@ -24,11 +24,24 @@ fn failure(error: windows::core::Error, what: &str) -> Failure {
     // UIA_E_ELEMENTNOTAVAILABLE and RPC_E_DISCONNECTED: the element is gone.
     let kind = match error.code().0 as u32 {
         0x8004_0201 | 0x8001_0108 => FailureKind::Stale,
-        0x8004_0200 => FailureKind::Unsupported, // UIA_E_ELEMENTNOTENABLED
-        0x8013_1505 => FailureKind::Timeout,     // UIA_E_TIMEOUT
+        // UIA_E_ELEMENTNOTENABLED: not to be clicked or typed into instead.
+        0x8004_0200 => FailureKind::InvalidRequest,
+        0x8013_1505 => FailureKind::Timeout, // UIA_E_TIMEOUT
         _ => FailureKind::Failed,
     };
     Failure::new(kind, format!("{what}: {error}"))
+}
+
+/// A pattern the element lacks is an action it does not have
+/// (`unsupported`, which the agent may click instead); a gone element or a
+/// timeout stays what it is.
+fn no_pattern(error: windows::core::Error, what: &str) -> Failure {
+    let failure = failure(error, what);
+    if failure.kind == FailureKind::Failed {
+        Failure::unsupported(failure.message)
+    } else {
+        failure
+    }
 }
 
 pub(super) struct Uia {
@@ -300,7 +313,7 @@ impl Uia {
                 UiAction::Toggle => {
                     let toggle = element
                         .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
-                        .map_err(|e| failure(e, "the element does not toggle"))?;
+                        .map_err(|e| no_pattern(e, "the element does not toggle"))?;
                     toggle.Toggle().map_err(|e| failure(e, "toggling"))?;
                     done("toggle")
                 }
@@ -309,7 +322,7 @@ impl Uia {
                         .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
                             UIA_SelectionItemPatternId,
                         )
-                        .map_err(|e| failure(e, "the element is not selectable"))?;
+                        .map_err(|e| no_pattern(e, "the element is not selectable"))?;
                     item.Select().map_err(|e| failure(e, "selecting"))?;
                     done("select")
                 }
@@ -318,7 +331,7 @@ impl Uia {
                         .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(
                             UIA_ExpandCollapsePatternId,
                         )
-                        .map_err(|e| failure(e, "the element does not expand"))?;
+                        .map_err(|e| no_pattern(e, "the element does not expand"))?;
                     if request.action == UiAction::Expand {
                         expand.Expand()
                     } else {
@@ -332,7 +345,7 @@ impl Uia {
                         .GetCurrentPatternAs::<IUIAutomationScrollItemPattern>(
                             UIA_ScrollItemPatternId,
                         )
-                        .map_err(|e| failure(e, "the element does not scroll into view"))?;
+                        .map_err(|e| no_pattern(e, "the element does not scroll into view"))?;
                     item.ScrollIntoView().map_err(|e| failure(e, "scrolling"))?;
                     done("scroll_item")
                 }
@@ -347,7 +360,7 @@ impl Uia {
                         .ok_or_else(|| Failure::invalid("set_value needs a value"))?;
                     let value = element
                         .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
-                        .map_err(|e| failure(e, "the element takes no value"))?;
+                        .map_err(|e| no_pattern(e, "the element takes no value"))?;
                     value
                         .SetValue(&BSTR::from(text))
                         .map_err(|e| failure(e, "setting the value"))?;
@@ -362,7 +375,7 @@ impl Uia {
                         .GetCurrentPatternAs::<IUIAutomationRangeValuePattern>(
                             UIA_RangeValuePatternId,
                         )
-                        .map_err(|e| failure(e, "the element has no range"))?;
+                        .map_err(|e| no_pattern(e, "the element has no range"))?;
                     let step = range.CurrentSmallChange().unwrap_or(1.0);
                     let now = range
                         .CurrentValue()

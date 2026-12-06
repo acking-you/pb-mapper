@@ -85,6 +85,16 @@ impl Ring {
     }
 }
 
+/// The host stopping ends its jobs: each waiter holds its tree too, so the
+/// table kills them itself.
+impl Drop for Jobs {
+    fn drop(&mut self) {
+        for job in lock(&self.table).jobs.values() {
+            job.tree.kill();
+        }
+    }
+}
+
 impl Jobs {
     pub fn spawn(&self, request: SpawnRequest) -> Result<SpawnReply, Failure> {
         let mut table = lock(&self.table);
@@ -246,6 +256,32 @@ mod tests {
         text.push("a中".as_bytes());
         assert_eq!(text.read(0, 2), (0, b"a".to_vec()));
         assert_eq!(text.read(1, 3), (1, "中".as_bytes().to_vec()));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_host_stopping_ends_its_jobs() {
+        let jobs = Jobs::default();
+        let started = jobs
+            .spawn(SpawnRequest {
+                command: "sleep".into(),
+                args: Some(vec!["30".into()]),
+                ..Default::default()
+            })
+            .unwrap();
+        let pid = started.pid.unwrap() as i32;
+        drop(jobs);
+        let mut gone = false;
+        for _ in 0..200 {
+            // SAFETY: signal 0 only asks whether the process exists; once
+            // it is a zombie the waiter reaps it.
+            gone = unsafe { libc::kill(pid, 0) } != 0;
+            if gone {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(gone, "job {pid} outlived the table");
     }
 
     #[cfg(unix)]

@@ -698,14 +698,10 @@ impl Driver {
                     return Ok(report);
                 }
                 // The element is there but takes no value: click it and type.
-                // Anything else (a stale id, a lost connection) is the
-                // agent's to see, not to type somewhere else.
-                Err(CallError::Remote(failure))
-                    if matches!(
-                        failure.kind,
-                        FailureKind::Unsupported | FailureKind::Failed | FailureKind::Timeout
-                    ) =>
-                {
+                // Anything else is the agent's to see: a stale id, a lost
+                // connection, or a set that failed or timed out and may yet
+                // have happened, which typing would repeat.
+                Err(CallError::Remote(failure)) if failure.kind == FailureKind::Unsupported => {
                     let reason = failure.to_string();
                     let bounds = self.element_bounds(&element)?;
                     self.click_screen(bounds.center(), MouseButton::Left, 1)
@@ -776,18 +772,18 @@ impl Driver {
                     .map(|value| format!("the value now reads {value:?}"));
                 Ok(report)
             }
+            // Only an action the element does not have becomes a click: one
+            // that failed or timed out may have happened.
             Err(CallError::Remote(failure))
-                if matches!(
-                    failure.kind,
-                    FailureKind::Unsupported | FailureKind::Failed | FailureKind::Timeout
-                ) && matches!(
-                    action,
-                    UiAction::Press
-                        | UiAction::ShowMenu
-                        | UiAction::Toggle
-                        | UiAction::Select
-                        | UiAction::Focus
-                ) =>
+                if failure.kind == FailureKind::Unsupported
+                    && matches!(
+                        action,
+                        UiAction::Press
+                            | UiAction::ShowMenu
+                            | UiAction::Toggle
+                            | UiAction::Select
+                            | UiAction::Focus
+                    ) =>
             {
                 let bounds = self.element_bounds(&element).map_err(|_| failure.clone())?;
                 let button = if action == UiAction::ShowMenu {
