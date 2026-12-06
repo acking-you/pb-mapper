@@ -717,14 +717,16 @@ Nothing in the SDK crates knows it exists.
     dispatch, `forward`
   - `backend.rs`: `ComputerBackend` and the one GUI thread that owns it;
     `picture.rs`: `plan_capture` (what part of which display, at what size)
-  - `shell.rs` (`exec`, the process tree killed whole, `Capture` keeping
-    both ends), `jobs.rs` (background jobs, a ring addressed by absolute
-    offsets), `files.rs`
+  - `shell.rs` (`exec`, its output read while the child runs, `Capture`
+    keeping both ends), `jobs.rs` (background jobs, a ring addressed by
+    absolute offsets, the tree finished when its first process exits),
+    `files.rs`
   - `platform/mac/`: ScreenCaptureKit stills through ImageIO, CGEvent input,
     the window server's list, the AX tree (`ax.rs`, snapshots of retained
     elements); `platform/win/`: xcap stills, `SendInput`, `EnumWindows`,
-    UI Automation (`uia.rs`, one `BuildUpdatedCache` per tree);
-    `platform/unsupported.rs` elsewhere
+    UI Automation (`uia.rs`, one `BuildUpdatedCache` per tree), job objects
+    (`process.rs`); `platform/unix.rs`: process groups and the host name;
+    `platform/unsupported.rs`: no GUI elsewhere
 - **`pb-mapper-computer-agent/`**: The controller
   - `remote.rs`: `Remote`, the pinned connection, two lanes (GUI and work),
     resend only what changes nothing; `desktop.rs`: `DesktopLink`, a JPEG
