@@ -337,6 +337,15 @@ async fn serve(state: Arc<State>, socket: TcpStream, busy: bool) -> Result<(), S
 }
 
 async fn send<S: AsyncWrite + Unpin>(stream: &mut S, id: u64, reply: Reply) -> Result<(), String> {
+    // A reply too large for one record is answered as that failure, so the
+    // controller learns it and the connection stays up.
+    let reply = if reply.json.len() + reply.binary.len() > wire::MAX_PAYLOAD {
+        Reply::error(&Failure::failed(
+            "the reply is larger than 4 MiB; ask for less",
+        ))
+    } else {
+        reply
+    };
     let Reply { mut json, binary } = reply;
     let header = Header::Reply {
         id,

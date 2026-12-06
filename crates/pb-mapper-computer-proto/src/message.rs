@@ -24,7 +24,9 @@ pub const DEFAULT_MAX_SIZE: u32 = 1568;
 pub const DEFAULT_EXEC_TIMEOUT_MS: u64 = 120_000;
 pub const MAX_EXEC_TIMEOUT_MS: u64 = 3_600_000;
 pub const DEFAULT_MAX_OUTPUT: u32 = 256 * 1024;
-pub const MAX_OUTPUT: u32 = 1024 * 1024;
+/// Each stream's ceiling: both, every byte widened to the three of U+FFFD,
+/// still fit in one reply.
+pub const MAX_OUTPUT: u32 = 512 * 1024;
 /// File transfer ceiling per call; larger files go in several calls.
 pub const MAX_FILE_CHUNK: u32 = 3 * 1024 * 1024;
 /// Accessibility tree defaults and ceilings.

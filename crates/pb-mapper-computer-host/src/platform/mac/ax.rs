@@ -524,6 +524,15 @@ fn perform(element: &AXUIElement, name: &'static str) -> Result<(), AXError> {
     if error.0 == 0 { Ok(()) } else { Err(error) }
 }
 
+fn settable(element: &AXUIElement, name: &'static str) -> bool {
+    let mut settable: u8 = 0;
+    // SAFETY: an attribute name on a retained element, and where to put
+    // the answer.
+    let error =
+        unsafe { element.is_attribute_settable(&named(name), NonNull::from(&mut settable)) };
+    error.0 == 0 && settable != 0
+}
+
 fn set(element: &AXUIElement, name: &'static str, value: &CFType) -> Result<(), Failure> {
     // SAFETY: an attribute name and a CF value on a retained element.
     let error = unsafe { element.set_attribute_value(&named(name), value) };
@@ -548,12 +557,17 @@ pub(super) fn act(snapshots: &Snapshots, request: &UiActRequest) -> Result<UiAct
             value: None,
         })
     };
+    // The next action is tried only when the element says it has no such
+    // action: one that failed or timed out may have happened, and must not
+    // be followed by another, nor become a click.
     let first = |names: &[&'static str]| -> Result<UiActReply, Failure> {
         let mut last = AXError(-25206);
         for name in names {
             match perform(element, name) {
                 Ok(()) => return done(name),
-                Err(error) => last = error,
+                // ActionUnsupported, NotImplemented: nothing was done.
+                Err(error) if matches!(error.0, -25206 | -25208) => last = error,
+                Err(error) => return Err(ax_failure(error, "the action")),
             }
         }
         Err(ax_failure(last, "the action"))
@@ -567,9 +581,12 @@ pub(super) fn act(snapshots: &Snapshots, request: &UiActRequest) -> Result<UiAct
         UiAction::Cancel => first(&["AXCancel"]),
         UiAction::Raise => first(&["AXRaise"]),
         UiAction::ScrollIntoView => first(&["AXScrollToVisible"]),
-        UiAction::Select => set(element, "AXSelected", CFBoolean::new(true))
-            .and_then(|()| done("AXSelected"))
-            .or_else(|_| first(&["AXPick", "AXPress"])),
+        // Selected by its attribute where it has a settable one, else by
+        // an action; never both.
+        UiAction::Select if settable(element, "AXSelected") => {
+            set(element, "AXSelected", CFBoolean::new(true)).and_then(|()| done("AXSelected"))
+        }
+        UiAction::Select => first(&["AXPick", "AXPress"]),
         UiAction::Expand => {
             set(element, "AXExpanded", CFBoolean::new(true)).and_then(|()| done("AXExpanded"))
         }

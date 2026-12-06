@@ -160,17 +160,49 @@ impl Capture {
     }
 
     /// The text kept, with a marker where the middle went, and how many
-    /// bytes went.
+    /// bytes went. Nothing dropped, head and tail are one run of bytes and
+    /// decode as one; otherwise each end keeps whole characters. Control
+    /// characters but tab and line breaks show as U+FFFD, which no encoding
+    /// of the reply widens past three bytes.
     pub fn finish(self) -> (String, u64) {
-        let mut text = String::from_utf8_lossy(&self.head).into_owned();
-        if self.dropped > 0 {
-            text.push_str(&format!("\n…[{} bytes omitted]…\n", self.dropped));
-        }
         let (front, back) = self.tail.as_slices();
+        if self.dropped == 0 {
+            let whole = [self.head.as_slice(), front, back].concat();
+            return (printable(&whole), 0);
+        }
+        let mut head = self.head;
+        if let Err(error) = std::str::from_utf8(&head)
+            && error.error_len().is_none()
+        {
+            head.truncate(error.valid_up_to());
+        }
         let tail = [front, back].concat();
-        text.push_str(&String::from_utf8_lossy(&tail));
+        // Continuation bytes of a character the cut began.
+        let skip = tail
+            .iter()
+            .take(3)
+            .take_while(|&&b| b & 0xc0 == 0x80)
+            .count();
+        let mut text = printable(&head);
+        text.push_str(&format!("\n…[{} bytes omitted]…\n", self.dropped));
+        text.push_str(&printable(tail.get(skip..).unwrap_or_default()));
         (text, self.dropped)
     }
+}
+
+/// `bytes` as text a reply can carry: invalid UTF-8 and control characters
+/// but tab and line breaks become U+FFFD.
+fn printable(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+        .chars()
+        .map(|c| {
+            if c.is_control() && !matches!(c, '\n' | '\r' | '\t') {
+                '\u{fffd}'
+            } else {
+                c
+            }
+        })
+        .collect()
 }
 
 /// Read `stream` to its end into `into`.
@@ -298,6 +330,26 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_keeps_characters_whole() {
+        // A character across head and tail, nothing dropped.
+        let mut capture = Capture::new(1024);
+        capture.push("a".repeat(255).as_bytes());
+        capture.push("中".as_bytes());
+        let (text, dropped) = capture.finish();
+        assert_eq!((dropped, text.chars().last()), (0, Some('中')));
+        // Cut ends: no broken characters, and no control characters.
+        let mut cut = Capture::new(16);
+        cut.push("abc中".as_bytes());
+        cut.push(&[0u8; 2]);
+        cut.push("x".repeat(30).as_bytes());
+        cut.push("é\u{7}é".as_bytes());
+        let (text, _) = cut.finish();
+        assert!(text.starts_with("abc\n"), "{text:?}");
+        assert!(text.ends_with("é\u{fffd}é"), "{text:?}");
+        assert!(!text.contains('\0'));
+    }
 
     #[test]
     fn capture_keeps_both_ends() {

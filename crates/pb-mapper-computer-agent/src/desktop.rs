@@ -7,9 +7,11 @@
 use bytes::Bytes;
 use pb_mapper_client::sdk::{Client, ConnectOptions};
 use pb_mapper_computer_proto::{Chord, Failure, FailureKind, KeyName, MouseButton};
-use pb_mapper_desktop_proto::{Button, HostOs, Input, Invitation, Key, KeyframeReason, VideoCodec};
+use pb_mapper_desktop_proto::{
+    Button, DesktopKind, Display, HostOs, Input, Invitation, Key, KeyframeReason, VideoCodec,
+};
 use pb_mapper_desktop_viewer::{
-    ConnectError, DesktopView, InputError, Pull, Viewer, ViewerConfig, ViewerState,
+    ConnectError, DesktopView, InputError, Pull, Viewer, ViewerConfig, ViewerState, ViewerStatus,
 };
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -26,6 +28,27 @@ pub(crate) struct Frame {
     pub width: u32,
     pub height: u32,
     pub at: Instant,
+    /// The session generation the picture belongs to.
+    pub generation: u64,
+}
+
+/// The picture a gesture's pixels are in: its size, and the display and
+/// desktop it showed. Pixels of another display, resolution or desktop (a
+/// UAC prompt, a lock screen) would land somewhere else, so they are
+/// refused.
+#[derive(Debug, Clone)]
+pub(crate) struct Shown {
+    pub width: u32,
+    pub height: u32,
+    display: Option<Display>,
+    desktop: DesktopKind,
+}
+
+fn changed() -> Failure {
+    Failure::new(
+        FailureKind::Stale,
+        "the remote desktop shows another display or desktop than that screenshot did: take a new one",
+    )
 }
 
 /// A live desktop session used as the agent's fallback.
@@ -100,6 +123,7 @@ impl DesktopLink {
                                     width,
                                     height,
                                     at: Instant::now(),
+                                    generation: unit.generation,
                                 });
                             }
                             consumer.presented(unit.generation, unit.frame_id);
@@ -144,29 +168,44 @@ impl DesktopLink {
     }
 
     /// A picture taken after this call began, or the newest one when the
-    /// screen sent nothing new within a moment.
-    pub(crate) async fn picture(&self) -> Result<Frame, Failure> {
+    /// A picture taken after this call began, or the newest one when the
+    /// screen sent nothing new within a moment, of the current generation
+    /// either way; and what it shows.
+    pub(crate) async fn picture(&self) -> Result<(Frame, Shown), Failure> {
         let asked = Instant::now();
         self.viewer.request_keyframe(KeyframeReason::User);
+        let shown = |frame: Frame, status: &ViewerStatus| {
+            let shown = Shown {
+                width: frame.width,
+                height: frame.height,
+                display: status.display.clone(),
+                desktop: status.desktop,
+            };
+            (frame, shown)
+        };
         loop {
-            let latest = lock(&self.latest).clone();
+            let status = self.viewer.status();
             let waited = asked.elapsed();
-            if let Some(frame) = &latest
+            // A picture of the current generation shows the display and
+            // desktop the status names: another of either starts a new one.
+            let current = lock(&self.latest)
+                .clone()
+                .filter(|frame| frame.generation == status.generation);
+            if let Some(frame) = &current
                 && frame.at >= asked
             {
-                return Ok(frame.clone());
+                return Ok(shown(frame.clone(), &status));
             }
             if waited > Duration::from_millis(700) {
                 // An older picture stands for the screen only while the
                 // session streams and it is recent: a capture that stopped
                 // (a lock screen, the secure desktop) must not be hidden
                 // behind the last picture before it.
-                let status = self.viewer.status();
-                if let Some(frame) = latest
+                if let Some(frame) = current
                     && status.state == ViewerState::Streaming
                     && frame.at.elapsed() < RECENT
                 {
-                    return Ok(frame);
+                    return Ok(shown(frame, &status));
                 }
                 if waited > Duration::from_secs(6)
                     || status.state == ViewerState::CaptureUnavailable
@@ -185,6 +224,16 @@ impl DesktopLink {
                 }
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    /// Whether the screen still shows what `shown` did.
+    fn showing(&self, shown: &Shown) -> Result<(), Failure> {
+        let status = self.viewer.status();
+        if status.display == shown.display && status.desktop == shown.desktop {
+            Ok(())
+        } else {
+            Err(changed())
         }
     }
 
@@ -248,8 +297,16 @@ impl DesktopLink {
         }
     }
 
-    fn point(view: &DesktopView, frame: (u32, u32), x: f64, y: f64) -> Result<Input, Failure> {
-        let (width, height) = (f64::from(frame.0.max(1)), f64::from(frame.1.max(1)));
+    fn point(view: &DesktopView, shown: &Shown, x: f64, y: f64) -> Result<Input, Failure> {
+        if shown.display.as_ref().is_some_and(|display| {
+            (display.width, display.height) != (view.display_width, view.display_height)
+        }) {
+            return Err(changed());
+        }
+        let (width, height) = (
+            f64::from(shown.width.max(1)),
+            f64::from(shown.height.max(1)),
+        );
         if !(0.0..width).contains(&x) || !(0.0..height).contains(&y) {
             return Err(Failure::invalid("the point is outside the picture"));
         }
@@ -267,14 +324,15 @@ impl DesktopLink {
 
     pub(crate) async fn click(
         &self,
-        frame: (u32, u32),
+        shown: &Shown,
         x: f64,
         y: f64,
         button: MouseButton,
         count: u8,
     ) -> Result<(), Failure> {
+        self.showing(shown)?;
         self.send(|view| {
-            let mut inputs = vec![Self::point(view, frame, x, y)?];
+            let mut inputs = vec![Self::point(view, shown, x, y)?];
             for _ in 0..count {
                 for down in [true, false] {
                     inputs.push(Input::Button {
@@ -289,21 +347,23 @@ impl DesktopLink {
         .await
     }
 
-    pub(crate) async fn moved(&self, frame: (u32, u32), x: f64, y: f64) -> Result<(), Failure> {
-        self.send(|view| Ok(vec![Self::point(view, frame, x, y)?]))
+    pub(crate) async fn moved(&self, shown: &Shown, x: f64, y: f64) -> Result<(), Failure> {
+        self.showing(shown)?;
+        self.send(|view| Ok(vec![Self::point(view, shown, x, y)?]))
             .await
     }
 
     pub(crate) async fn drag(
         &self,
-        frame: (u32, u32),
+        shown: &Shown,
         from: (f64, f64),
         to: (f64, f64),
         button: MouseButton,
     ) -> Result<(), Failure> {
+        self.showing(shown)?;
         self.send(|view| {
             let mut inputs = vec![
-                Self::point(view, frame, from.0, from.1)?,
+                Self::point(view, shown, from.0, from.1)?,
                 Input::Button {
                     button: Self::button(button),
                     down: true,
@@ -314,7 +374,7 @@ impl DesktopLink {
                 let t = f64::from(step) / 8.0;
                 inputs.push(Self::point(
                     view,
-                    frame,
+                    shown,
                     from.0 + (to.0 - from.0) * t,
                     from.1 + (to.1 - from.1) * t,
                 )?);
@@ -329,17 +389,20 @@ impl DesktopLink {
         .await
     }
 
+    /// A scroll at a point of a picture, or where the pointer is.
     pub(crate) async fn scroll(
         &self,
-        frame: (u32, u32),
-        at: Option<(f64, f64)>,
+        at: Option<(&Shown, (f64, f64))>,
         dx: i32,
         dy: i32,
     ) -> Result<(), Failure> {
+        if let Some((shown, _)) = at {
+            self.showing(shown)?;
+        }
         self.send(|view| {
             let mut inputs = Vec::new();
-            if let Some((x, y)) = at {
-                inputs.push(Self::point(view, frame, x, y)?);
+            if let Some((shown, (x, y))) = at {
+                inputs.push(Self::point(view, shown, x, y)?);
             }
             inputs.push(Input::Wheel {
                 horizontal: dx,

@@ -228,6 +228,36 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// `arg` as the C runtime and `CommandLineToArgvW` read it back: quoted
+/// when it has blanks or quotes, a quote escaped, and the backslashes before
+/// a quote, the closing one too, doubled.
+fn quote(arg: &str) -> String {
+    if !arg.is_empty() && !arg.contains([' ', '\t', '\n', '\u{b}', '"']) {
+        return arg.to_string();
+    }
+    let mut quoted = String::with_capacity(arg.len() + 2);
+    quoted.push('"');
+    let mut backslashes = 0;
+    for c in arg.chars() {
+        match c {
+            '\\' => backslashes += 1,
+            '"' => {
+                quoted.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
+                quoted.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                quoted.extend(std::iter::repeat_n('\\', backslashes));
+                quoted.push(c);
+                backslashes = 0;
+            }
+        }
+    }
+    quoted.extend(std::iter::repeat_n('\\', backslashes * 2));
+    quoted.push('"');
+    quoted
+}
+
 pub(super) fn launch(request: &LaunchRequest) -> Result<LaunchReply, Failure> {
     let trimmed = request.target.trim();
     let file = if trimmed.starts_with('~') {
@@ -238,13 +268,7 @@ pub(super) fn launch(request: &LaunchRequest) -> Result<LaunchReply, Failure> {
     let parameters = request
         .args
         .iter()
-        .map(|arg| {
-            if arg.is_empty() || arg.contains([' ', '\t', '"']) {
-                format!("\"{}\"", arg.replace('"', "\\\""))
-            } else {
-                arg.clone()
-            }
-        })
+        .map(|arg| quote(arg))
         .collect::<Vec<_>>()
         .join(" ");
     let parameters = wide(&parameters);
@@ -279,4 +303,19 @@ pub(super) fn launch(request: &LaunchRequest) -> Result<LaunchReply, Failure> {
         }
     };
     Ok(LaunchReply { pid })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::quote;
+
+    #[test]
+    fn arguments_reach_the_program_unchanged() {
+        assert_eq!(quote("plain"), "plain");
+        assert_eq!(quote(""), "\"\"");
+        assert_eq!(quote(r"C:\Program Files\"), r#""C:\Program Files\\""#);
+        assert_eq!(quote(r"a\b c"), r#""a\b c""#);
+        assert_eq!(quote(r#"say "hi""#), r#""say \"hi\"""#);
+        assert_eq!(quote(r#"a\"b"#), r#""a\\\"b""#);
+    }
 }

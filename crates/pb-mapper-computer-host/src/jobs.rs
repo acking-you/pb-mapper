@@ -70,14 +70,27 @@ impl Ring {
     }
     /// Up to `max` bytes from `offset`, or from the oldest kept, cut at a
     /// character boundary: where they start, and them.
-    pub fn read(&self, offset: u64, max: usize) -> (u64, Vec<u8>) {
-        let from = offset.clamp(self.start, self.end());
-        let skip = (from - self.start) as usize;
+    /// `open`: more output may come, so a character not yet whole is left
+    /// for a later read too, not only one `max` cut.
+    pub fn read(&self, offset: u64, max: usize, open: bool) -> (u64, Vec<u8>) {
+        let mut from = offset.clamp(self.start, self.end());
+        let mut skip = (from - self.start) as usize;
+        // Older output was dropped: skip what is left of a character the
+        // drop cut.
+        if from > offset {
+            let cut = self
+                .data
+                .range(skip..)
+                .take(3)
+                .take_while(|&&b| b & 0xc0 == 0x80)
+                .count();
+            skip += cut;
+            from += cut as u64;
+        }
         let mut bytes: Vec<u8> = self.data.range(skip..).take(max).copied().collect();
-        // Leave a character cut by `max` for the next read.
         if let Err(error) = std::str::from_utf8(&bytes)
             && error.error_len().is_none()
-            && bytes.len() == max
+            && (bytes.len() == max || open)
         {
             bytes.truncate(error.valid_up_to());
         }
@@ -237,7 +250,7 @@ impl Jobs {
             .ok_or_else(|| Failure::not_found(format!("no job {}", request.job)))?;
         let shared = lock(&job.shared);
         let max = request.max_bytes.unwrap_or(DEFAULT_READ).clamp(1, MAX_READ) as usize;
-        let (offset, bytes) = shared.ring.read(request.offset, max);
+        let (offset, bytes) = shared.ring.read(request.offset, max, shared.running);
         Ok(JobOutputReply {
             job: request.job,
             offset,
@@ -268,14 +281,24 @@ mod tests {
         let mut ring = Ring::new(8);
         ring.push(b"0123456789");
         assert_eq!((ring.start, ring.end()), (2, 10));
-        assert_eq!(ring.read(0, 100), (2, b"23456789".to_vec()));
-        assert_eq!(ring.read(8, 100), (8, b"89".to_vec()));
-        assert_eq!(ring.read(50, 100), (10, Vec::new()));
+        assert_eq!(ring.read(0, 100, false), (2, b"23456789".to_vec()));
+        assert_eq!(ring.read(8, 100, false), (8, b"89".to_vec()));
+        assert_eq!(ring.read(50, 100, false), (10, Vec::new()));
         // A character cut by the limit waits for the next read.
         let mut text = Ring::new(64);
         text.push("a中".as_bytes());
-        assert_eq!(text.read(0, 2), (0, b"a".to_vec()));
-        assert_eq!(text.read(1, 3), (1, "中".as_bytes().to_vec()));
+        assert_eq!(text.read(0, 2, false), (0, b"a".to_vec()));
+        assert_eq!(text.read(1, 3, false), (1, "中".as_bytes().to_vec()));
+        // A character arriving in two reads of a running job is read whole.
+        let mut split = Ring::new(64);
+        split.push(&"中".as_bytes()[..2]);
+        assert_eq!(split.read(0, 100, true), (0, Vec::new()));
+        split.push(&"中".as_bytes()[2..]);
+        assert_eq!(split.read(0, 100, true), (0, "中".as_bytes().to_vec()));
+        // A drop that cut a character leaves no stray bytes in front.
+        let mut dropped = Ring::new(3);
+        dropped.push("a中b".as_bytes());
+        assert_eq!(dropped.read(0, 100, false), (4, b"b".to_vec()));
     }
 
     #[cfg(unix)]

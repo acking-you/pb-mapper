@@ -347,6 +347,46 @@ async fn the_native_path_serves_gui_shell_files_and_forwarding() {
         .unwrap();
     assert_eq!(echoed.exit_code, Some(0), "{echoed:?}");
     assert_eq!(echoed.stdout.trim(), "computer-use");
+    // A long command holds up no other work: once it runs, a file read is
+    // answered while it still does.
+    let marker = std::env::temp_dir().join(format!("pb-computer-e2e-busy-{}", std::process::id()));
+    let _ = std::fs::remove_file(&marker);
+    let busy = {
+        let driver = Arc::clone(&machine.driver);
+        let command = if cfg!(windows) {
+            format!(
+                "Set-Content -LiteralPath '{}' -Value busy; Start-Sleep -Seconds 6",
+                marker.display()
+            )
+        } else {
+            format!("echo busy > '{}' && sleep 6", marker.display())
+        };
+        tokio::spawn(async move {
+            driver
+                .exec(ExecRequest {
+                    command,
+                    ..Default::default()
+                })
+                .await
+        })
+    };
+    for _ in 0..500 {
+        if marker.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let (_, bytes) = driver
+        .read_file(ReadFileRequest {
+            path: marker.display().to_string(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&bytes).contains("busy"));
+    assert!(!busy.is_finished(), "the read waited for the long command");
+    assert_eq!(busy.await.unwrap().unwrap().exit_code, Some(0));
+    let _ = std::fs::remove_file(&marker);
     let path = std::env::temp_dir()
         .join(format!("pb-computer-e2e-{}", std::process::id()))
         .join("note.txt")

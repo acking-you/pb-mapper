@@ -11,7 +11,7 @@
 //! acted on by accessibility, and by a click on their centre when the app
 //! offers no such action.
 
-use crate::desktop::DesktopLink;
+use crate::desktop::{DesktopLink, Shown};
 use crate::ocr::{self, TextBox};
 use crate::remote::{CallError, Remote};
 use bytes::Bytes;
@@ -147,9 +147,28 @@ impl ActionReport {
 
 #[derive(Clone)]
 struct Capture {
-    tier: Tier,
+    source: Source,
     meta: CaptureMeta,
     bytes: Bytes,
+}
+
+/// The path a capture came by, and what its pixels stay bound to.
+#[derive(Debug, Clone)]
+enum Source {
+    Native,
+    /// The remote desktop, showing this display and desktop.
+    Desktop {
+        shown: Shown,
+    },
+}
+
+impl Source {
+    fn tier(&self) -> Tier {
+        match self {
+            Self::Native => Tier::Native,
+            Self::Desktop { .. } => Tier::Desktop,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -325,19 +344,20 @@ impl Driver {
 
     fn keep(
         &self,
-        tier: Tier,
+        source: Source,
         meta: CaptureMeta,
         format: ImageFormat,
         bytes: Bytes,
         fallback: Option<String>,
     ) -> Shot {
+        let tier = source.tier();
         let mut state = self.state();
         state.next += 1;
         let capture = state.next;
         state.captures.push_back((
             capture,
             Capture {
-                tier,
+                source,
                 meta,
                 bytes: bytes.clone(),
             },
@@ -384,7 +404,7 @@ impl Driver {
             .await?
         {
             Ok((reply, bytes)) => {
-                return Ok(self.keep(Tier::Native, reply.meta, reply.format, bytes, None));
+                return Ok(self.keep(Source::Native, reply.meta, reply.format, bytes, None));
             }
             Err(reason) => reason,
         };
@@ -394,7 +414,7 @@ impl Driver {
             .desktop()
             .await
             .map_err(|failure| joined(&reason, failure))?;
-        let frame = link
+        let (frame, shown) = link
             .picture()
             .await
             .map_err(|failure| joined(&reason, failure))?;
@@ -406,7 +426,7 @@ impl Driver {
             display: None,
         };
         Ok(self.keep(
-            Tier::Desktop,
+            Source::Desktop { shown },
             meta,
             ImageFormat::Jpeg,
             frame.bytes,
@@ -421,23 +441,16 @@ impl Driver {
         gesture: Gesture,
         capture: Option<u32>,
     ) -> Result<ActionReport, Failure> {
-        let anchored = !matches!(gesture, Gesture::Scroll { at: None, .. });
-        let found = if anchored {
-            Some(self.capture(capture)?)
-        } else {
-            self.capture(capture).ok()
-        };
-        let Some((id, record)) = found else {
-            // A scroll where the pointer is: any path will do.
-            let Gesture::Scroll { dx, dy, .. } = gesture else {
-                return Err(Failure::invalid("take a screenshot first"));
-            };
+        // A scroll where the pointer is has no pixels to keep: it takes
+        // whichever path works, whatever path took the last capture.
+        if let Gesture::Scroll { at: None, dx, dy } = gesture {
             return self
                 .unanchored(Action::Scroll { at: None, dx, dy }, |link| async move {
-                    link.scroll((1, 1), None, dx, dy).await
+                    link.scroll(None, dx, dy).await
                 })
                 .await;
-        };
+        }
+        let (id, record) = self.capture(capture)?;
         let meta = record.meta;
         let inside = |(x, y): (f64, f64)| {
             if meta.holds(x, y) {
@@ -461,8 +474,8 @@ impl Driver {
                 }
             }
         }
-        match record.tier {
-            Tier::Native => {
+        match record.source {
+            Source::Native => {
                 let screen = |(x, y): (f64, f64)| meta.to_screen(x, y);
                 let action = match gesture {
                     Gesture::Click {
@@ -505,21 +518,22 @@ impl Driver {
                     Err(error) => Err(error.into_failure()),
                 }
             }
-            Tier::Desktop => {
+            Source::Desktop { shown } => {
                 let link = self.desktop().await?;
-                let frame = (meta.width, meta.height);
                 match gesture {
                     Gesture::Click {
                         x,
                         y,
                         button,
                         count,
-                    } => link.click(frame, x, y, button, count).await?,
-                    Gesture::Move { x, y } => link.moved(frame, x, y).await?,
+                    } => link.click(&shown, x, y, button, count).await?,
+                    Gesture::Move { x, y } => link.moved(&shown, x, y).await?,
                     Gesture::Drag { from, to, button } => {
-                        link.drag(frame, from, to, button).await?
+                        link.drag(&shown, from, to, button).await?
                     }
-                    Gesture::Scroll { at, dx, dy } => link.scroll(frame, at, dx, dy).await?,
+                    Gesture::Scroll { at, dx, dy } => {
+                        link.scroll(at.map(|at| (&shown, at)), dx, dy).await?
+                    }
                 }
                 Ok(ActionReport::new(
                     Tier::Desktop,
@@ -582,12 +596,19 @@ impl Driver {
                 .await
             }
             Target::Element(element) => {
-                if count > 1 {
-                    // Accessibility has no double press: click the centre,
-                    // and only that.
+                // Accessibility presses once, and has no middle button: such
+                // a click goes to the element's centre, and only there.
+                let physical = if count > 1 {
+                    Some("accessibility has no double press")
+                } else if button == MouseButton::Middle {
+                    Some("accessibility has no middle button")
+                } else {
+                    None
+                };
+                if let Some(why) = physical {
                     let bounds = self.element_bounds(&element)?;
                     let mut report = self.click_screen(bounds.center(), button, count).await?;
-                    report.detail = Some("accessibility has no double press".into());
+                    report.detail = Some(why.into());
                     return Ok(report);
                 }
                 let action = if button == MouseButton::Right {

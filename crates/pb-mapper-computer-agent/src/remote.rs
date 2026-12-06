@@ -1,8 +1,10 @@
 //! A client of one computer host: the pinned TLS connection through the
 //! relay (peer to peer where possible), the bearer token, and calls. GUI
-//! calls and work (commands, files) go on two connections, so a long build
-//! never holds up a screenshot. A connection that broke is reopened; only a
-//! request that changes nothing is sent again after it may have arrived.
+//! calls go on one connection, one at a time as the host runs them; work
+//! (commands, files) on up to `WORK_CONNECTIONS`, so a long build holds up
+//! neither a screenshot nor the next command. A connection that broke is
+//! reopened; only a request that changes nothing is sent again after it
+//! may have arrived.
 
 use bytes::Bytes;
 use pb_mapper_client::sdk::{Client, ConnectOptions, Connection};
@@ -16,13 +18,16 @@ use serde::de::DeserializeOwned;
 use std::io;
 use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Semaphore};
 use tokio_rustls::client::TlsStream;
 
 const HANDSHAKE: Duration = Duration::from_secs(20);
 /// An action is not sent on a connection idle this long: it is reopened
 /// first, as a silently dead path would leave the action's fate unknown.
 const STALE: Duration = Duration::from_secs(90);
+/// Work connections open at once: a long command holds one, and the next
+/// work call takes another instead of waiting it out.
+const WORK_CONNECTIONS: usize = 4;
 
 pub type Stream = TlsStream<TcpStream>;
 
@@ -126,7 +131,9 @@ pub struct Remote {
     invitation: ComputerInvitation,
     options: ConnectOptions,
     gui: Mutex<Option<Conn>>,
-    work: Mutex<Option<Conn>>,
+    /// Idle work connections; `working` has a permit for each one open.
+    work: std::sync::Mutex<Vec<Conn>>,
+    working: Semaphore,
 }
 
 struct Broken {
@@ -149,8 +156,15 @@ impl Remote {
             invitation,
             options,
             gui: Mutex::new(None),
-            work: Mutex::new(None),
+            work: std::sync::Mutex::new(Vec::new()),
+            working: Semaphore::new(WORK_CONNECTIONS),
         }
+    }
+
+    fn idle(&self) -> std::sync::MutexGuard<'_, Vec<Conn>> {
+        self.work
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub fn invitation(&self) -> &ComputerInvitation {
@@ -237,26 +251,41 @@ impl Remote {
                 "the request is larger than 4 MiB",
             )));
         }
-        let mut slot = if work {
-            self.work.lock().await
-        } else {
-            self.gui.lock().await
-        };
+        if !work {
+            let mut slot = self.gui.lock().await;
+            return self.on(&mut slot, &json, data, wait, read_only).await;
+        }
+        // An idle work connection, else another while fewer than
+        // `WORK_CONNECTIONS` are open.
+        let _permit = self.working.acquire().await.ok();
+        let mut slot = self.idle().pop();
+        let result = self.on(&mut slot, &json, data, wait, read_only).await;
+        if let Some(conn) = slot {
+            self.idle().push(conn);
+        }
+        result
+    }
+
+    /// One call on the connection in `slot`, opened when there is none. It
+    /// is out of the slot while the call runs: a call given up half-way
+    /// leaves no reply behind for the next one to read.
+    async fn on<T: DeserializeOwned>(
+        &self,
+        slot: &mut Option<Conn>,
+        json: &[u8],
+        data: &[u8],
+        wait: Duration,
+        read_only: bool,
+    ) -> Result<(T, Bytes), CallError> {
         for attempt in 1..=2 {
-            if !read_only
-                && slot
-                    .as_ref()
-                    .is_some_and(|conn| conn.used.elapsed() > STALE)
-            {
-                *slot = None;
-            }
-            let conn = match slot.as_mut() {
-                Some(conn) => conn,
-                None => slot.insert(self.open().await?),
+            let mut conn = match slot.take() {
+                Some(conn) if read_only || conn.used.elapsed() <= STALE => conn,
+                _ => self.open().await?,
             };
-            match exchange(conn, &json, data, wait).await {
+            match exchange(&mut conn, json, data, wait).await {
                 Ok((json, binary)) => {
                     conn.used = Instant::now();
+                    *slot = Some(conn);
                     return match serde_json::from_slice::<Outcome<T>>(&json) {
                         Ok(Outcome::Ok(value)) => Ok((value, binary)),
                         Ok(Outcome::Error(failure)) => Err(CallError::Remote(failure)),
@@ -264,7 +293,6 @@ impl Remote {
                     };
                 }
                 Err(Broken { sent, error }) => {
-                    *slot = None;
                     if attempt == 1 && (!sent || read_only) {
                         tracing::debug!(%error, "the computer connection broke; reconnecting");
                         continue;

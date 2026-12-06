@@ -167,7 +167,10 @@ impl GuiLane {
             Ok(Err(_)) => Err(Failure::failed("the GUI thread ended")),
             Err(_) => Err(Failure::new(
                 FailureKind::Timeout,
-                "the GUI call did not finish within 60 s",
+                format!(
+                    "the GUI call did not finish within {} s",
+                    GUI_WAIT.as_secs()
+                ),
             )),
         }
     }
