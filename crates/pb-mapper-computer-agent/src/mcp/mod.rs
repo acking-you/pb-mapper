@@ -57,22 +57,15 @@ where
     let calls = Arc::new(tokio::sync::Semaphore::new(CONCURRENT));
     let mut line = Vec::new();
     loop {
-        line.clear();
-        let read = (&mut input)
-            .take(MAX_LINE as u64 + 1)
-            .read_until(b'\n', &mut line)
-            .await?;
-        if read == 0 {
-            break;
-        }
-        if line.len() > MAX_LINE {
-            let _ = replies
-                .send(error(Value::Null, -32600, "message too large"))
-                .await;
-            // Skip the rest of the line.
-            let mut rest = Vec::new();
-            input.read_until(b'\n', &mut rest).await?;
-            continue;
+        match next_line(&mut input, &mut line, MAX_LINE).await? {
+            Line::End => break,
+            Line::TooLarge => {
+                let _ = replies
+                    .send(error(Value::Null, -32600, "message too large"))
+                    .await;
+                continue;
+            }
+            Line::Message => {}
         }
         let text = String::from_utf8_lossy(&line);
         if text.trim().is_empty() {
@@ -104,6 +97,52 @@ where
     drop(replies);
     let _ = writer.await;
     Ok(())
+}
+
+enum Line {
+    End,
+    TooLarge,
+    Message,
+}
+
+/// The next line into `line`, without its newline, when it is at most
+/// `max` bytes; the rest of a longer one is discarded a buffer at a time,
+/// up to its newline and no further.
+async fn next_line<R: AsyncBufRead + Unpin>(
+    input: &mut R,
+    line: &mut Vec<u8>,
+    max: usize,
+) -> std::io::Result<Line> {
+    line.clear();
+    let read = (&mut *input)
+        .take(max as u64 + 1)
+        .read_until(b'\n', line)
+        .await?;
+    if read == 0 {
+        return Ok(Line::End);
+    }
+    let ended = line.last() == Some(&b'\n');
+    if ended {
+        line.pop();
+    }
+    if line.len() <= max {
+        return Ok(Line::Message);
+    }
+    if !ended {
+        loop {
+            let buffer = input.fill_buf().await?;
+            if buffer.is_empty() {
+                break;
+            }
+            if let Some(at) = buffer.iter().position(|&b| b == b'\n') {
+                input.consume(at + 1);
+                break;
+            }
+            let all = buffer.len();
+            input.consume(all);
+        }
+    }
+    Ok(Line::TooLarge)
 }
 
 fn error(id: Value, code: i64, message: &str) -> Value {
@@ -167,6 +206,22 @@ async fn handle(driver: &Driver, message: Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_oversized_line_is_skipped_to_its_end_and_no_further() {
+        let mut input =
+            BufReader::with_capacity(4, &b"12345678\n123456789abc\nnext\n123456789\nlast"[..]);
+        let mut line = Vec::new();
+        let mut seen = Vec::new();
+        loop {
+            match next_line(&mut input, &mut line, 8).await.unwrap() {
+                Line::End => break,
+                Line::TooLarge => seen.push("too large".to_string()),
+                Line::Message => seen.push(String::from_utf8(line.clone()).unwrap()),
+            }
+        }
+        assert_eq!(seen, ["12345678", "too large", "next", "too large", "last"]);
+    }
 
     #[test]
     fn every_tool_has_a_schema() {

@@ -16,11 +16,15 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 const HANDSHAKE: Duration = Duration::from_secs(15);
+/// Connections still in their handshake, bounded apart from the
+/// controllers: a peer without the token takes no controller's place, and
+/// holds at most this many tasks.
+const PENDING: usize = 16;
 /// An idle controller connection is closed after this; the agent reconnects.
 const IDLE: Duration = Duration::from_secs(30 * 60);
 const READY: Duration = Duration::from_secs(20);
@@ -238,7 +242,8 @@ impl Drop for ComputerHost {
 }
 
 async fn accept_loop(listener: TcpListener, state: Arc<State>, cancel: CancellationToken) {
-    let permits = Arc::new(Semaphore::new(state.options.max_connections.max(1)));
+    let controllers = Arc::new(Semaphore::new(state.options.max_connections.max(1)));
+    let pending = Arc::new(Semaphore::new(PENDING));
     let mut connections = JoinSet::new();
     loop {
         tokio::select! {
@@ -247,14 +252,16 @@ async fn accept_loop(listener: TcpListener, state: Arc<State>, cancel: Cancellat
             Some(_) = connections.join_next(), if !connections.is_empty() => {}
             accepted = listener.accept() => {
                 let Ok((socket, _)) = accepted else { continue };
+                // Too many handshakes under way: this one is not served.
+                let Ok(handshaking) = Arc::clone(&pending).try_acquire_owned() else {
+                    continue;
+                };
                 let state = Arc::clone(&state);
-                let permit = Arc::clone(&permits).try_acquire_owned();
+                let controllers = Arc::clone(&controllers);
                 connections.spawn(async move {
-                    let busy = permit.is_err();
-                    if let Err(reason) = serve(state, socket, busy).await {
+                    if let Err(reason) = serve(state, socket, handshaking, controllers).await {
                         tracing::debug!(%reason, "computer connection ended");
                     }
-                    drop(permit);
                 });
             }
         }
@@ -264,7 +271,14 @@ async fn accept_loop(listener: TcpListener, state: Arc<State>, cancel: Cancellat
     connections.shutdown().await;
 }
 
-async fn serve(state: Arc<State>, socket: TcpStream, busy: bool) -> Result<(), String> {
+/// One connection: the handshake under a `handshaking` permit, then, for a
+/// controller with the token, the calls under a place of `controllers`.
+async fn serve(
+    state: Arc<State>,
+    socket: TcpStream,
+    handshaking: OwnedSemaphorePermit,
+    controllers: Arc<Semaphore>,
+) -> Result<(), String> {
     let _ = socket.set_nodelay(true);
     let mut stream = tokio::time::timeout(HANDSHAKE, state.acceptor.accept(socket))
         .await
@@ -273,25 +287,30 @@ async fn serve(state: Arc<State>, socket: TcpStream, busy: bool) -> Result<(), S
     let hello: Option<Header> = wire::read_header(&mut stream, HANDSHAKE)
         .await
         .map_err(|e| format!("no hello: {e}"))?;
-    let denied = match hello {
+    let admitted = match hello {
         Some(Header::Hello { version, token }) => {
             if !state.identity.token_matches(&token) {
-                Some(DenyReason::Token)
+                Err(DenyReason::Token)
             } else if version != PROTOCOL_VERSION {
-                Some(DenyReason::Version)
-            } else if busy {
-                Some(DenyReason::Busy)
+                Err(DenyReason::Version)
             } else {
-                None
+                // Only a controller with the token takes a place.
+                controllers
+                    .try_acquire_owned()
+                    .map_err(|_| DenyReason::Busy)
             }
         }
         _ => return Err("the first message was not a hello".into()),
     };
-    if let Some(reason) = denied {
-        tracing::warn!(?reason, "refused a computer controller");
-        let _ = wire::write_message(&mut stream, &Header::Denied { reason }, None).await;
-        return Ok(());
-    }
+    drop(handshaking);
+    let _place = match admitted {
+        Ok(place) => place,
+        Err(reason) => {
+            tracing::warn!(?reason, "refused a computer controller");
+            let _ = wire::write_message(&mut stream, &Header::Denied { reason }, None).await;
+            return Ok(());
+        }
+    };
     wire::write_message(
         &mut stream,
         &Header::Welcome {

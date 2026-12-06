@@ -510,9 +510,23 @@ async fn a_forged_token_is_refused() {
     forged.desktop = None;
     let relay = machine._relay.addr().to_string();
     let client = Client::from_credential(relay, admin_credential(), true, None);
+    // Connections that never finish a handshake, as many as the host takes
+    // controllers, leave a controller's place free.
+    let service = machine.computer.invitation().service.clone();
+    let mut idle = Vec::new();
+    for _ in 0..8 {
+        idle.push(
+            client
+                .connect_tcp(service.clone(), relay_only())
+                .await
+                .unwrap(),
+        );
+    }
     let intruder = Driver::new(client, relay_only(), Some(forged), None).unwrap();
     let refused = intruder.info().await.unwrap_err();
     assert_eq!(refused.kind, FailureKind::PermissionDenied, "{refused}");
+    machine.driver.info().await.unwrap();
+    drop(idle);
     machine.stop().await;
 }
 

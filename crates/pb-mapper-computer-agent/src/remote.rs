@@ -345,7 +345,10 @@ async fn exchange(
     let mut payload = Vec::with_capacity(json.len() + data.len());
     payload.extend_from_slice(json);
     payload.extend_from_slice(data);
-    // A record that never arrived whole was never run.
+    // A write that failed or timed out left bytes of the record on this
+    // side: `write_message` ends only once its flush handed every TLS byte
+    // to the socket. So the host never had the record whole, and never ran
+    // it; only an error after this point leaves the outcome unknown.
     wire::write_message(&mut conn.stream, &header, Some(&payload))
         .await
         .map_err(broken(false))?;
