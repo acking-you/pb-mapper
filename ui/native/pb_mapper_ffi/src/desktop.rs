@@ -208,14 +208,16 @@ impl Request {
                 BackgroundVerb::Start => true,
                 BackgroundVerb::Status => false,
             },
+            // A display switch and a rename restart the desktop host: it
+            // stops before its replacement registers, so agents go first.
             Self::HostStop { .. }
             | Self::TrustRevoke
             | Self::HostEnable { .. }
             | Self::HostRestore
-            | Self::HelperAction { .. } => true,
-            Self::HostStart(_)
+            | Self::HelperAction { .. }
             | Self::HostSetDisplay { .. }
-            | Self::HostRename { .. }
+            | Self::HostRename { .. } => true,
+            Self::HostStart(_)
             | Self::Capabilities
             | Self::SetKeepAwake { .. }
             | Self::HostStatus

@@ -275,7 +275,16 @@ fn agents_lose_this_computer_before_an_op_that_may_take_control_away() {
             json!({"op": "background_action", "action": "status"}),
             false,
         ),
-        (json!({"op": "host_set_display", "display_id": 2}), false),
+        (json!({"op": "host_set_display", "display_id": 2}), true),
+        (
+            json!({"op": "host_rename", "service": "desktop:ffi-cu-2"}),
+            true,
+        ),
+        (
+            json!({"op": "host_start", "service": "desktop:ffi-cu", "display_id": 1,
+            "allow_control": true}),
+            false,
+        ),
     ] {
         let request: Request = serde_json::from_value(op.clone()).unwrap();
         assert_eq!(request.withdraws_control(), withdraws, "{op}");
