@@ -780,8 +780,8 @@ Nothing in the SDK crates knows it exists.
     (127.0.0.1 and ::1, one port, so nothing else can take ::1 and the
     token sent to `localhost`; hyper), bounded calls, bodies and MCP
     sessions, a slot only for a call that drives a computer;
-    `places.rs`: the connection places, where one without a request under
-    way gives way to a new connection; `guard.rs`: loopback
+    `places.rs`: the connection places, where one with no request under
+    way and nothing left to send gives way to a new connection; `guard.rs`: loopback
     Host and Origin only (DNS rebinding), the bearer token compared in
     constant time; `routes.rs`: REST under `/v1`; `mcp_http.rs`: MCP
     Streamable HTTP, JSON answers, no event stream

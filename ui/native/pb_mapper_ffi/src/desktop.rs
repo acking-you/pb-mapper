@@ -194,17 +194,26 @@ impl Request {
         }
     }
 
-    /// Whether the op withdraws a viewer's control or stops sharing, which
-    /// computer use rides on: its host stops before the op, not after.
+    /// Whether the op may withdraw a viewer's control or end this app's own
+    /// sharing, which computer use rides on: its host stops before the op,
+    /// not after. Besides withdrawing control and stopping, that is handing
+    /// the desktop to the background service (`host_enable`, a restore of a
+    /// grant the service owns, a resume through setup), which stops or adopts
+    /// this app's host and may wait on a Windows prompt meanwhile, and
+    /// changing the helper a privileged host runs through.
     fn withdraws_control(&self) -> bool {
         match self {
             Self::HostPermission { allow_control } => !allow_control,
-            Self::HostStop { .. } | Self::TrustRevoke => true,
-            Self::HostEnable { .. }
-            | Self::HelperAction { .. }
-            | Self::BackgroundAction { .. }
-            | Self::HostStart(_)
+            Self::BackgroundAction { action, .. } => match action {
+                BackgroundVerb::Start => true,
+                BackgroundVerb::Status => false,
+            },
+            Self::HostStop { .. }
+            | Self::TrustRevoke
+            | Self::HostEnable { .. }
             | Self::HostRestore
+            | Self::HelperAction { .. } => true,
+            Self::HostStart(_)
             | Self::HostSetDisplay { .. }
             | Self::HostRename { .. }
             | Self::Capabilities

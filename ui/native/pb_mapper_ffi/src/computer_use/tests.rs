@@ -8,7 +8,7 @@ use crate::test_support::{TempRoot, take_reply, test_handle};
 use base64::Engine;
 use pb_mapper::desktop::{HostIdentity, trust::Sealer};
 use pb_mapper_computer_proto::ComputerInvitation;
-use pb_mapper_core::test_support::PROCESS_CREDENTIAL_TEST_LOCK;
+use pb_mapper_core::test_support::{PROCESS_CREDENTIAL_TEST_LOCK, TEST_ADMIN_KEY};
 use serde_json::{Value, json};
 use std::ffi::CString;
 use std::io::{Read, Write};
@@ -436,4 +436,48 @@ fn the_gateway_listens_before_it_is_saved_on_and_follows_its_token() {
         (&json!(false), &json!(false))
     );
     assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+}
+
+/// Rotating the administrator key on the Relay page moves the computers
+/// agents work onto the new key at once: no page has to read computer use
+/// first.
+#[test]
+fn a_rotated_administrator_key_reaches_the_computers_agents_work_at_once() {
+    // The rotation saves the new key as the process credential.
+    let _credential = PROCESS_CREDENTIAL_TEST_LOCK.blocking_lock();
+    let root = TempRoot::new("computer-use-rotation");
+    let mut handle = test_handle(root.path());
+    handle.computer_use = Arc::new(ComputerUse::with_sealer(Some(Box::new(Xor(0x5a)))));
+    let relay = handle
+        .runtime
+        .block_on(pb_mapper_testkit::Relay::start("ffi-computer-use-rotation"));
+    handle
+        .state
+        .blocking_lock()
+        .update_config(crate::state::AppConfig {
+            server_address: relay.addr().to_string(),
+            msg_header_key: TEST_ADMIN_KEY.into(),
+            ..Default::default()
+        })
+        .unwrap();
+    // The key the fleet reaches computers with.
+    let reaching = |handle: &PbMapperHandle| {
+        handle.runtime.block_on(async {
+            let relay = handle.computer_use.relay.lock().await;
+            relay.as_ref().map(|config| config.msg_header_key.clone())
+        })
+    };
+    status(&handle);
+    assert_eq!(reaching(&handle).as_deref(), Some(TEST_ADMIN_KEY));
+
+    let request = CString::new(json!({"op": "rotate_root_key"}).to_string()).unwrap();
+    // SAFETY: a live handle and a NUL-terminated request.
+    let rotated = ok(take_reply(unsafe {
+        crate::pb_mapper_relay_call_json(std::ptr::from_ref(&handle).cast_mut(), request.as_ptr())
+    }));
+    assert_eq!(rotated["saved"], true, "{rotated}");
+    let key = rotated["adminKey"].as_str().unwrap();
+    assert_ne!(key, TEST_ADMIN_KEY);
+    assert_eq!(reaching(&handle).as_deref(), Some(key));
+    let _ = pb_mapper_core::checksum::set_process_msg_header_key(None);
 }

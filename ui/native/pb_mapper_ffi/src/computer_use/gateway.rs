@@ -95,7 +95,8 @@ fn show(cu: &ComputerUse, gateway: Option<&Gateway>, error: Option<String>) -> b
 
 /// `computer_use_set_gateway`. Turned on, it listens before it is saved
 /// on: a port another program has is `ADDRESS_IN_USE` and changes
-/// nothing. Port 0 is any free one.
+/// nothing. Port 0 is any free one. Turned off, it lets go of every
+/// computer agents were working.
 pub(super) async fn set(
     handle: &PbMapperHandle,
     enabled: bool,
@@ -151,6 +152,10 @@ pub(super) async fn set(
         if let Some(gateway) = lane.take() {
             gateway.stop().await;
         }
+        // No agent can reach the computers now: their remote desktop
+        // sessions, the input control those hold, and their connections go
+        // too, as the headless gateway's do when it stops.
+        cu.fleet.close().await;
     }
     show(cu, lane.as_ref(), None);
     live::emit(Origin::Ui);

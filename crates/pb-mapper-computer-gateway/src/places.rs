@@ -1,10 +1,11 @@
 //! The connections the gateway serves at once, and which gives way. A
 //! connection holds a place from the moment it is accepted. When every
-//! place is taken, a connection with no request under way is closed to
-//! make room for the new one: one that never sent a request first, else the
-//! one idle longest. So connections that never speak, or stopped speaking,
-//! lock out no one. Only while every connection has a request under way
-//! does a new one wait.
+//! place is taken, an idle connection is closed to make room for the new
+//! one: one that never sent a request first, else the one idle longest. A
+//! connection is idle while it has no request under way and all it answered
+//! has gone out to its socket, so connections that never speak, or stopped
+//! speaking, lock out no one, and an answer still being sent is never cut
+//! off. Only while no connection is idle does a new one wait.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -29,29 +30,42 @@ struct Taken {
 /// A taken place, as the others see it.
 struct Held {
     id: u64,
-    /// Requests under way on its connection.
+    /// Requests under way on its connection, each until its whole answer
+    /// was handed to hyper.
     busy: usize,
+    /// An answer handed to hyper has not all gone out to the socket yet.
+    unsent: bool,
     /// A request came on its connection.
     spoke: bool,
-    /// Since when it has had none: since it was accepted, or since its last
-    /// request ended.
+    /// Since when it has been idle: since it was accepted, or since its
+    /// last answer went out.
     idle_since: Instant,
     /// Cancelled when it gives way to a new connection.
     give_way: CancellationToken,
 }
 
-/// A connection's place, given back when it is dropped.
+impl Held {
+    fn idle(&self) -> bool {
+        self.busy == 0 && !self.unsent
+    }
+}
+
+/// A connection's place, given back when the last of it is dropped.
 pub(crate) struct Place {
     places: Arc<Places>,
     id: u64,
     give_way: CancellationToken,
     /// A request came on the connection.
     spoke: AtomicBool,
+    /// What [`Self::sent`] looks at first: an answer may be going out.
+    unsent: AtomicBool,
 }
 
-/// A request under way: its connection keeps its place meanwhile.
-pub(crate) struct Busy<'a> {
-    place: &'a Place,
+/// A request under way, until its whole answer has been handed to hyper:
+/// held by the answer's body. Its connection keeps its place meanwhile, and
+/// until a flush has sent the answer out ([`Place::sent`]).
+pub(crate) struct Busy {
+    place: Arc<Place>,
 }
 
 impl Places {
@@ -72,12 +86,11 @@ impl Places {
             .send_modify(|count| *count = count.wrapping_add(1));
     }
 
-    /// A place for a connection just accepted: a free one, else that of a
-    /// connection with no request under way, which gives way: one that never
-    /// sent a request first, else the one idle longest. While every
-    /// connection has a request under way, it waits for one to end or go
-    /// idle.
-    pub(crate) async fn admit(self: &Arc<Self>) -> Place {
+    /// A place for a connection just accepted: a free one, else that of an
+    /// idle connection, which gives way: one that never sent a request
+    /// first, else the one idle longest. While no connection is idle, it
+    /// waits for one to end or go idle.
+    pub(crate) async fn admit(self: &Arc<Self>) -> Arc<Place> {
         // Subscribed before looking, so a place freed meanwhile is seen.
         let mut freed = self.freed.subscribe();
         loop {
@@ -89,14 +102,14 @@ impl Places {
         }
     }
 
-    fn try_admit(self: &Arc<Self>) -> Option<Place> {
+    fn try_admit(self: &Arc<Self>) -> Option<Arc<Place>> {
         let mut taken = self.taken();
         if taken.held.len() >= self.max {
             let idlest = taken
                 .held
                 .iter()
                 .enumerate()
-                .filter(|(_, held)| held.busy == 0)
+                .filter(|(_, held)| held.idle())
                 .min_by_key(|(_, held)| (held.spoke, held.idle_since))
                 .map(|(at, _)| at)?;
             taken.held.swap_remove(idlest).give_way.cancel();
@@ -107,34 +120,61 @@ impl Places {
         taken.held.push(Held {
             id,
             busy: 0,
+            unsent: false,
             spoke: false,
             idle_since: Instant::now(),
             give_way: give_way.clone(),
         });
-        Some(Place {
+        Some(Arc::new(Place {
             places: Arc::clone(self),
             id,
             give_way,
             spoke: AtomicBool::new(false),
-        })
+            unsent: AtomicBool::new(false),
+        }))
     }
 }
 
 impl Place {
-    /// A request under way on the connection, until the guard drops.
-    pub(crate) fn busy(&self) -> Busy<'_> {
-        self.spoke.store(true, Ordering::Relaxed);
-        if let Some(held) = self
-            .places
+    /// `f` on this place as the others see it; nothing once it gave way.
+    fn held<T>(&self, f: impl FnOnce(&mut Held) -> T) -> Option<T> {
+        self.places
             .taken()
             .held
             .iter_mut()
             .find(|held| held.id == self.id)
-        {
+            .map(f)
+    }
+
+    /// A request under way on the connection, until the guard drops.
+    pub(crate) fn busy(self: &Arc<Self>) -> Busy {
+        self.spoke.store(true, Ordering::Relaxed);
+        self.held(|held| {
             held.busy += 1;
             held.spoke = true;
+        });
+        Busy {
+            place: Arc::clone(self),
         }
-        Busy { place: self }
+    }
+
+    /// Everything written to the connection so far has gone out to its
+    /// socket: hyper flushes it only once its own buffer is empty. The
+    /// connection is idle from then on unless a request is under way.
+    pub(crate) fn sent(&self) {
+        if !self.unsent.swap(false, Ordering::Relaxed) {
+            return;
+        }
+        let idle = self.held(|held| {
+            held.unsent = false;
+            if held.idle() {
+                held.idle_since = Instant::now();
+            }
+            held.idle()
+        });
+        if idle == Some(true) {
+            self.places.freed();
+        }
     }
 
     /// Whether a request came on the connection.
@@ -156,25 +196,14 @@ impl Drop for Place {
     }
 }
 
-impl Drop for Busy<'_> {
+impl Drop for Busy {
     fn drop(&mut self) {
-        let place = self.place;
-        let idle = place
-            .places
-            .taken()
-            .held
-            .iter_mut()
-            .find(|held| held.id == place.id)
-            .is_some_and(|held| {
-                held.busy = held.busy.saturating_sub(1);
-                if held.busy == 0 {
-                    held.idle_since = Instant::now();
-                }
-                held.busy == 0
-            });
-        if idle {
-            place.places.freed();
-        }
+        // The answer is hyper's now, not yet the socket's.
+        self.place.held(|held| {
+            held.busy = held.busy.saturating_sub(1);
+            held.unsent = true;
+        });
+        self.place.unsent.store(true, Ordering::Relaxed);
     }
 }
 
@@ -184,13 +213,15 @@ mod tests {
     use std::time::Duration;
 
     /// Full, a new connection takes the place of one that never asked
-    /// anything, else of the one idle longest, never of one answering;
-    /// while every place answers, it waits until one is idle again.
+    /// anything, else of the one idle longest; never of one answering, or
+    /// whose answer has not all gone out. While no place is idle, it waits
+    /// until one is.
     #[tokio::test]
     async fn an_idle_place_gives_way_and_one_answering_never_does() {
         let places = Places::new(2);
         let first = places.admit().await;
         drop(first.busy());
+        first.sent();
         let second = places.admit().await;
         let third = places.admit().await;
         assert!(second.give_way.is_cancelled(), "never asked anything");
@@ -199,25 +230,31 @@ mod tests {
         let fourth = places.admit().await;
         assert!(first.give_way.is_cancelled(), "idle longest");
         assert!(!third.give_way.is_cancelled(), "answering");
-        let _also_answering = fourth.busy();
+        drop(fourth.busy());
 
         let waiting = tokio::spawn({
             let places = Arc::clone(&places);
             async move { places.admit().await }
         });
         tokio::time::sleep(Duration::from_millis(100)).await;
-        assert!(!waiting.is_finished(), "every place answers");
+        assert!(
+            !waiting.is_finished(),
+            "one answers, one's answer is going out"
+        );
         drop(answering);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!waiting.is_finished(), "both answers are still going out");
+        fourth.sent();
         let fifth = tokio::time::timeout(Duration::from_secs(5), waiting)
             .await
             .unwrap()
             .unwrap();
-        assert!(third.give_way.is_cancelled() && !fourth.give_way.is_cancelled());
-        assert!(!fifth.spoke() && fourth.spoke());
+        assert!(fourth.give_way.is_cancelled() && !third.give_way.is_cancelled());
+        assert!(!fifth.spoke() && third.spoke());
 
         // A connection gone gives its place back.
         drop(fifth);
         let _sixth = places.admit().await;
-        assert!(!fourth.give_way.is_cancelled());
+        assert!(!third.give_way.is_cancelled());
     }
 }

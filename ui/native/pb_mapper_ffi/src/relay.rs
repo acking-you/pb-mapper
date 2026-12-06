@@ -108,6 +108,9 @@ pub unsafe extern "C" fn pb_mapper_relay_call_json(
                 });
                 drop(state);
                 if saved {
+                    // The computers agents work are reached with the new key
+                    // at once, whether or not a page reads computer use.
+                    crate::computer_use::relay_changed(handle).await;
                     events::emit(events::ChangeKind::Config, None, Origin::Ui);
                 }
                 if let Some(fields) = data.as_object_mut() {

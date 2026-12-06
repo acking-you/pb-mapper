@@ -3,16 +3,23 @@
 //! answered by `routes`.
 
 use crate::fleet::Fleet;
-use crate::places::Places;
+use crate::places::{Busy, Place, Places};
+use crate::routes::Body;
 use crate::token::{MIN_TOKEN, random};
+use bytes::Bytes;
+use hyper::body::{Frame, Incoming, SizeHint};
+use hyper::rt::{Read, ReadBufCursor, Write};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
+use hyper::{Request, Response};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use std::collections::VecDeque;
 use std::convert::Infallible;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, IoSlice};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
@@ -40,10 +47,10 @@ pub struct GatewayOptions {
     pub token: String,
     /// The largest request body, a file written included.
     pub max_body: usize,
-    /// Connections served at once. When all are taken, one with no request
-    /// under way is closed for a new one (one that never sent a request
-    /// first, else the one idle longest); while every one has a request
-    /// under way, more wait to be accepted.
+    /// Connections served at once. When all are taken, an idle one (no
+    /// request under way, and all it answered sent) is closed for a new one:
+    /// one that never sent a request first, else the one idle longest. While
+    /// none is idle, more wait to be accepted.
     pub max_connections: usize,
     /// How long a new connection may take to send its first request head
     /// before it is closed.
@@ -297,6 +304,146 @@ impl Listeners {
     }
 }
 
+/// An answer's body: its request counts as under way, and its connection
+/// keeps its place, until hyper has taken all of it and dropped it.
+struct Answer {
+    body: Body,
+    _busy: Busy,
+}
+
+impl hyper::body::Body for Answer {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+        Pin::new(&mut self.get_mut().body).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
+    }
+}
+
+/// A connection's socket, telling its place when a flush completes: hyper
+/// flushes only once all it buffered was written, so everything answered
+/// so far has gone out.
+struct Sending {
+    io: TokioIo<TcpStream>,
+    place: Arc<Place>,
+}
+
+impl Read for Sending {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: ReadBufCursor<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().io).poll_read(cx, buf)
+    }
+}
+
+impl Write for Sending {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.get_mut().io).poll_write(cx, buf)
+    }
+
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[IoSlice<'_>],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.get_mut().io).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.io.is_write_vectored()
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        let flushed = Pin::new(&mut this.io).poll_flush(cx);
+        if matches!(flushed, Poll::Ready(Ok(()))) {
+            this.place.sent();
+        }
+        flushed
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().io).poll_shutdown(cx)
+    }
+}
+
+/// HTTP/1.1 as every connection is served.
+fn builder() -> http1::Builder {
+    let mut http = http1::Builder::new();
+    http.timer(TokioTimer::new())
+        .header_read_timeout(HEADER_WAIT);
+    http
+}
+
+/// One connection, holding `place`, each request answered by `answer`.
+/// Each request keeps the place busy until its answer has all gone out to
+/// the socket. It ends when the client does, when the place gives way, or
+/// when no first request comes within `head_wait`; later ones get
+/// `HEADER_WAIT`, which hyper keeps.
+async fn connection<A, F>(
+    http: http1::Builder,
+    stream: TcpStream,
+    place: Arc<Place>,
+    head_wait: Duration,
+    answer: A,
+) where
+    A: Fn(Request<Incoming>) -> F + Send + 'static,
+    F: Future<Output = Response<Body>> + Send + 'static,
+{
+    let service = {
+        let place = Arc::clone(&place);
+        service_fn(move |request| {
+            let busy = place.busy();
+            let answered = answer(request);
+            async move {
+                let response = answered.await;
+                Ok::<_, Infallible>(response.map(|body| Answer { body, _busy: busy }))
+            }
+        })
+    };
+    let io = Sending {
+        io: TokioIo::new(stream),
+        place: Arc::clone(&place),
+    };
+    let connection = http.serve_connection(io, service);
+    tokio::pin!(connection);
+    let silent = async {
+        tokio::time::sleep(head_wait).await;
+        if place.spoke() {
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::select! {
+        biased;
+        () = place.gave_way() => {
+            tracing::debug!("a gateway connection gave its place to a new one");
+        }
+        ended = &mut connection => {
+            if let Err(error) = ended {
+                tracing::debug!(%error, "a gateway connection ended");
+            }
+        }
+        () = silent => tracing::debug!("a gateway connection sent no request in time"),
+    }
+}
+
 async fn serve(
     listeners: Listeners,
     shared: Arc<Shared>,
@@ -305,9 +452,7 @@ async fn serve(
     head_wait: Duration,
 ) {
     let places = Places::new(max_connections);
-    let mut http = http1::Builder::new();
-    http.timer(TokioTimer::new())
-        .header_read_timeout(HEADER_WAIT);
+    let http = builder();
     let mut connections = JoinSet::new();
     loop {
         let next = async {
@@ -323,43 +468,11 @@ async fn serve(
             },
         };
         let shared = Arc::clone(&shared);
-        let http = http.clone();
-        connections.spawn(async move {
-            let place = Arc::new(place);
-            let service = {
-                let place = Arc::clone(&place);
-                service_fn(move |request| {
-                    let shared = Arc::clone(&shared);
-                    let place = Arc::clone(&place);
-                    async move {
-                        let _busy = place.busy();
-                        Ok::<_, Infallible>(crate::routes::answer(&shared, request).await)
-                    }
-                })
-            };
-            let connection = http.serve_connection(TokioIo::new(stream), service);
-            tokio::pin!(connection);
-            // The first request within `head_wait`; later ones within
-            // `HEADER_WAIT`, which hyper keeps.
-            let silent = async {
-                tokio::time::sleep(head_wait).await;
-                if place.spoke() {
-                    std::future::pending::<()>().await;
-                }
-            };
-            tokio::select! {
-                biased;
-                () = place.gave_way() => {
-                    tracing::debug!("a gateway connection gave its place to a new one");
-                }
-                ended = &mut connection => {
-                    if let Err(error) = ended {
-                        tracing::debug!(%error, "a gateway connection ended");
-                    }
-                }
-                () = silent => tracing::debug!("a gateway connection sent no request in time"),
-            }
-        });
+        let answer = move |request| {
+            let shared = Arc::clone(&shared);
+            async move { crate::routes::answer(&shared, request).await }
+        };
+        connections.spawn(connection(http.clone(), stream, place, head_wait, answer));
         // Those that ended, let go.
         while connections.try_join_next().is_some() {}
     }
@@ -501,6 +614,57 @@ mod tests {
             200
         );
         gateway.stop().await;
+    }
+
+    /// An answer still going out keeps its connection's place, however long
+    /// the client takes to read it: a new connection waits rather than cut
+    /// it off, and takes the place once it has all gone and the connection
+    /// is idle.
+    #[tokio::test]
+    async fn an_answer_still_going_out_keeps_its_place() {
+        // Far more than the sockets on both ends buffer.
+        const SIZE: usize = 64 << 20;
+        let places = Places::new(1);
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        let picture = Bytes::from(vec![b'x'; SIZE]);
+        let answer = move |_| {
+            let picture = picture.clone();
+            async move { Response::new(Body::new(picture)) }
+        };
+        let place = places.admit().await;
+        tokio::spawn(connection(builder(), stream, place, WAIT, answer));
+        client
+            .write_all(b"GET /screenshot HTTP/1.1\r\nhost: x\r\n\r\n")
+            .await
+            .unwrap();
+        let mut read = vec![0; 1 << 16];
+        let mut answered = client.read(&mut read).await.unwrap();
+        let head = loop {
+            if let Some(at) = read[..answered].windows(4).position(|w| w == b"\r\n\r\n") {
+                break at + 4;
+            }
+            answered += client.read(&mut read[answered..]).await.unwrap();
+        };
+        let mut body = answered - head;
+
+        let waiting = tokio::spawn({
+            let places = Arc::clone(&places);
+            async move { places.admit().await }
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!waiting.is_finished(), "the answer is still going out");
+        while body < SIZE {
+            let n = client.read(&mut read).await.unwrap();
+            assert!(n > 0, "the answer was cut off at {body} of {SIZE} bytes");
+            body += n;
+        }
+        assert_eq!(body, SIZE);
+        tokio::time::timeout(WAIT, waiting).await.unwrap().unwrap();
+        assert!(closed(&mut client).await, "idle once sent, it gave way");
     }
 
     /// Connections that send nothing take no place from one that asks: a
