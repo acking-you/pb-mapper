@@ -3,7 +3,7 @@
 
 use crate::call::call;
 use crate::reply::{Reply, mcp_result};
-use crate::tools::{COMPUTER, LIST_COMPUTERS, catalogue};
+use crate::tools::{COMPUTER, LIST_COMPUTERS, catalogue, is_tool};
 use pb_mapper_computer_agent::Driver;
 use pb_mapper_computer_proto::Failure;
 use serde_json::{Value, json};
@@ -136,10 +136,17 @@ pub async fn handle(scope: Scope<'_>, message: Value) -> Option<Value> {
     })
 }
 
-/// Tool `name` on the fleet's computer its arguments name.
+/// Tool `name` on the fleet's computer its arguments name. A call that
+/// names no tool, or no computer, is refused before any computer's driver
+/// is made.
 async fn call_in(roster: &dyn Roster, name: &str, mut arguments: Value) -> Result<Reply, Failure> {
     if name == LIST_COMPUTERS {
         return Ok(roster.listing());
+    }
+    if !is_tool(name) {
+        return Err(Failure::invalid(format!(
+            "no tool {name:?}: tools/list lists them"
+        )));
     }
     let named = arguments
         .as_object_mut()
@@ -159,6 +166,53 @@ async fn call_in(roster: &dyn Roster, name: &str, mut arguments: Value) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pb_mapper_computer_proto::FailureKind;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A fleet of none, counting the drivers asked of it.
+    #[derive(Default)]
+    struct Asked(AtomicUsize);
+
+    impl Roster for Asked {
+        fn listing(&self) -> Reply {
+            Reply::new(json!({ "computers": [] }), String::new())
+        }
+        fn driver(&self, computer: &str) -> Result<Arc<Driver>, Failure> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Err(Failure::not_found(format!("no computer {computer:?}")))
+        }
+    }
+
+    /// A call naming no tool, or no computer, reaches no computer's driver;
+    /// one naming both asks the fleet for it.
+    #[tokio::test]
+    async fn a_call_is_checked_before_any_computer_is_asked() {
+        let fleet = Asked::default();
+        let call = |name: &str, arguments: Value| {
+            let message = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": name, "arguments": arguments } });
+            handle(Scope::Fleet(&fleet), message)
+        };
+        for (name, arguments) in [
+            ("nope", json!({ "computer": "office" })),
+            (LIST_COMPUTERS, json!({})),
+            ("screenshot", json!({})),
+            ("screenshot", json!({ "computer": "  " })),
+        ] {
+            call(name, arguments).await;
+        }
+        assert_eq!(fleet.0.load(Ordering::Relaxed), 0);
+        let reply = call("screenshot", json!({ "computer": "office" }))
+            .await
+            .unwrap();
+        assert_eq!(reply["result"]["isError"], true);
+        assert_eq!(fleet.0.load(Ordering::Relaxed), 1);
+        let refused = call_in(&fleet, "nope", json!({ "computer": "office" })).await;
+        assert_eq!(
+            refused.err().map(|failure| failure.kind),
+            Some(FailureKind::InvalidRequest)
+        );
+    }
 
     #[test]
     fn a_later_dated_version_is_spoken_and_anything_else_is_not() {

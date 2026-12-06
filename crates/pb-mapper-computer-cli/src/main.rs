@@ -4,7 +4,7 @@
 //! the machine to drive                    the agent's machine
 //! pb-mapper-computer serve  ──relay / peer to peer──▶  pb-mapper-computer mcp   (Claude Code, …)
 //!   computer:<name>  accessibility, input,           pb-mapper-computer gateway  (several computers,
-//!                    screenshots, shell, files         MCP over HTTP and REST on 127.0.0.1)
+//!                    screenshots, shell, files         MCP over HTTP and REST on loopback)
 //!   desktop:<name>   the remote desktop, the fallback pb-mapper-computer exec / screenshot / status
 //!                                                    ssh -o ProxyCommand='pb-mapper-computer proxy' …
 //! ```
@@ -49,7 +49,7 @@ enum Command {
     Serve(serve::ServeArgs),
     /// Serve a remote computer to an agent as MCP tools over stdio.
     Mcp(Target),
-    /// Serve remote computers to agents on this machine: MCP (Streamable HTTP) and REST on 127.0.0.1.
+    /// Serve remote computers to agents on this machine: MCP (Streamable HTTP) and REST on loopback (127.0.0.1 and ::1).
     Gateway(gateway::GatewayArgs),
     /// Run a command on the remote computer, as ssh HOST COMMAND would.
     Exec(ExecArgs),

@@ -15,6 +15,7 @@ pub(super) async fn call(_: &PbMapperHandle, request: Request) -> Result<Value, 
             "gateway": {"enabled": false, "running": false, "port": crate::state::DEFAULT_GATEWAY_PORT,
                 "url": null, "mcp_url": null, "token": null, "error": null},
             "computers": [],
+            "added": "available",
         })),
         Request::SetHost { .. }
         | Request::SetGateway { .. }
@@ -32,6 +33,10 @@ pub(super) async fn call(_: &PbMapperHandle, request: Request) -> Result<Value, 
 }
 
 pub(super) async fn desktop_host_changed(_: &PbMapperHandle) {}
+
+pub(super) async fn withdrawing<T>(_: &PbMapperHandle, op: impl Future<Output = T>) -> T {
+    op.await
+}
 
 pub(super) async fn computers_changed(_: &PbMapperHandle) {}
 

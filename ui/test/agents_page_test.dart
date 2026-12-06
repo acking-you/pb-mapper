@@ -293,6 +293,39 @@ void main() {
     await finish(tester);
   });
 
+  testWidgets('added computers the secure storage will not unlock are said '
+      'to be unavailable, and a change waits for it', (tester) async {
+    final api = FakePbMapperApi();
+    api.desktop.computerUse
+      ..supportAll()
+      ..gatewayEnabled = true
+      ..addComputer('Studio')
+      ..addedUnavailable = true;
+    await pumpApp(tester, api, page: AppPage.remote, size: _tall);
+    expect(_key('agents-added-unavailable'), findsOneWidget);
+    expect(_key('agents-computer-c1'), findsNothing);
+    await _tap(tester, 'agents-add');
+    await tester.enterText(_key('agents-add-invite'), 'pbc1.lab.SECRET-0003');
+    await tester.pump(const Duration(milliseconds: 300));
+    await settle(tester);
+    await _tap(tester, 'agents-add-submit');
+    expect(
+      _text(tester, _key('agents-add-error')),
+      "This computer's secure storage didn't unlock the computers you added "
+      "(it's locked, or access was denied). Nothing was changed.",
+    );
+    await _tap(tester, 'agents-add-close');
+
+    // It answers: the next read lists them, and the notice goes.
+    api.desktop.computerUse.addedUnavailable = false;
+    final scope = AppScope.of(tester.element(find.byType(RemotePage)));
+    await scope.computerUse.refresh();
+    await settle(tester);
+    expect(_key('agents-added-unavailable'), findsNothing);
+    expect(_text(tester, _key('agents-computer-c1')), 'Studio');
+    await finish(tester);
+  });
+
   testWidgets('the computer on view can be let to agents', (tester) async {
     final api = FakePbMapperApi();
     api.desktop.computerUse

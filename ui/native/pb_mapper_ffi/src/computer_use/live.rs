@@ -173,6 +173,10 @@ pub(super) async fn desktop_host_changed(handle: &PbMapperHandle) {
     }
 }
 
+pub(super) async fn withdrawing<T>(handle: &PbMapperHandle, op: impl Future<Output = T>) -> T {
+    host::withdrawing(handle, op).await
+}
+
 pub(super) async fn computers_changed(handle: &PbMapperHandle) {
     if computers::refresh(handle).await {
         emit(Origin::Internal);
@@ -191,6 +195,11 @@ pub(super) async fn status(handle: &PbMapperHandle) -> Value {
         emit(Origin::Internal);
     }
     let settings = handle.state.lock().await.computer_use();
+    let added = if computers::refused(handle).await {
+        "unavailable"
+    } else {
+        "available"
+    };
     let view = cu.view();
     // Read now, unless a lifecycle call holds the desktop host.
     let blocked = handle
@@ -221,6 +230,7 @@ pub(super) async fn status(handle: &PbMapperHandle) -> Value {
             "error": view.gateway.error,
         },
         "computers": cu.fleet.list(),
+        "added": added,
     })
 }
 

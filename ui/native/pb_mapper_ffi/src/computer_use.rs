@@ -22,6 +22,11 @@
 //! computer_use_preview       {id, max_size?}            → {format, data, width, height, tier}
 //! ```
 //!
+//! STATUS's `added` is `unavailable` while the computers added for agents
+//! cannot be read because what seals them refuses (a locked or denied
+//! Keychain, DPAPI failing): they are left as they are, and the ops that
+//! change them are `AGENT_COMPUTERS_UNAVAILABLE` until it answers.
+//!
 //! The gateway runs on macOS, Windows and Linux, the host on macOS and
 //! Windows; on Android and iOS status says neither, and every other op is
 //! `UNSUPPORTED`.
@@ -115,6 +120,14 @@ pub(crate) async fn call(handle: &PbMapperHandle, request: Value) -> Result<Valu
 /// desktop host, or changed its control: the computer-use host follows.
 pub(crate) async fn desktop_host_changed(handle: &PbMapperHandle) {
     imp::desktop_host_changed(handle).await;
+}
+
+/// `op`, a desktop op that withdraws control or stops sharing, run with the
+/// computer-use host stopped first: agents lose this computer no later than
+/// a viewer loses control. [`desktop_host_changed`] after it starts the
+/// host again where control stayed.
+pub(crate) async fn withdrawing<T>(handle: &PbMapperHandle, op: impl Future<Output = T>) -> T {
+    imp::withdrawing(handle, op).await
 }
 
 /// After an op on the remembered computers, which computer use lists.

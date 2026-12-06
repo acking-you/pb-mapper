@@ -16,13 +16,17 @@
 //! computer service and carries its desktop's `pbd1.`; a `pbd1.` alone
 //! implies the computer service of the same name, certificate and token
 //! ([`computer_from_desktop`]), and where that does not answer the agent
-//! works the remote desktop. The gateway listens on 127.0.0.1 alone and
-//! answers only requests that name it by a loopback name at its port, from
-//! no web page but one served on loopback (DNS rebinding), with the token.
+//! works the remote desktop. The gateway listens on 127.0.0.1 and `[::1]` at
+//! one port, so no other program there gets what agents send to
+//! `localhost`, and answers only requests that name it by a loopback name
+//! at its port, from no web page but one served on loopback (DNS
+//! rebinding), with the token. Connections that send nothing lock out no
+//! one, and a handshake or a list never waits for the computers.
 
 mod fleet;
 mod guard;
 mod mcp_http;
+mod places;
 mod routes;
 mod server;
 mod token;

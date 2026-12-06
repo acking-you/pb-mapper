@@ -62,6 +62,14 @@ class AgentComputersCard extends StatelessWidget {
                 ),
                 const SizedBox(height: 10),
               ],
+              if (store.status.addedUnavailable) ...[
+                AgentNotice(
+                  key: const Key('agents-added-unavailable'),
+                  icon: AppIcons.lock,
+                  text: l10n.agentsAddedUnavailable,
+                ),
+                const SizedBox(height: 10),
+              ],
               if (!store.gateway.enabled) ...[
                 Text(
                   l10n.agentsAccessOffNote,

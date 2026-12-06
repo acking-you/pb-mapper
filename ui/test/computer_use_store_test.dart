@@ -81,6 +81,15 @@ void main() {
     },
   );
 
+  test('status says when the added computers cannot be read', () {
+    final read = ComputerUseStatus.fromJson(const {'added': 'available'});
+    final refused = ComputerUseStatus.fromJson(const {'added': 'unavailable'});
+    expect(read.addedUnavailable, isFalse);
+    expect(refused.addedUnavailable, isTrue);
+    expect(refused, isNot(read));
+    expect(ComputerUseStatus.fromJson(const {}).addedUnavailable, isFalse);
+  });
+
   test('a phone asks Rust nothing and shows nothing', () async {
     final api = FakeDesktopApi();
     api.computerUse.supportAll();

@@ -1,9 +1,10 @@
 //! The computer-use host: this computer for agents while the app shares its
 //! desktop with control allowed, as `computer:<name>` beside
 //! `desktop:<name>`, under the desktop host's identity, certificate and
-//! token. It starts and stops with the desktop host and its control, and
-//! starts again when what it serves changes. Its invitation carries the
-//! desktop's for the agents' fallback.
+//! token, through the desktop host's relay session. It starts and stops
+//! with the desktop host and its control, stops before an op withdraws that
+//! control, and starts again when what it serves changes. Its invitation
+//! carries the desktop's for the agents' fallback.
 
 use super::live::{self, HOST_SUPPORTED, HostView};
 use crate::ctl::Origin;
@@ -99,15 +100,35 @@ async fn apply(handle: &PbMapperHandle) -> (bool, Option<CtlError>) {
     let share = handle.desktop.share().await;
     let settings = handle.state.lock().await.computer_use();
     let blocked = blocked(&share);
-    let (view, this, failure) = follow(&mut lane, handle, &share, blocked, &settings).await;
+    let (view, this, failure) = follow(&mut lane, &share, blocked, &settings).await;
     *cu.this.lock() = this;
     (cu.update(|shown| shown.host = view), failure)
+}
+
+/// `op`, a desktop op that withdraws control or stops sharing, run with
+/// this computer's host stopped first and kept from starting again until
+/// `op` ends: agents lose this computer no later than a viewer loses
+/// control. The [`reconcile`] after `op` starts it again where control
+/// stayed.
+pub(super) async fn withdrawing<T>(handle: &PbMapperHandle, op: impl Future<Output = T>) -> T {
+    let cu = &handle.computer_use;
+    let mut lane = cu.host.lock().await;
+    if stop(&mut lane).await {
+        *cu.this.lock() = None;
+        cu.update(|shown| {
+            shown.host.running = false;
+            shown.host.service = None;
+            shown.host.invitation = None;
+        });
+        super::computers::refresh(handle).await;
+        live::emit(Origin::Internal);
+    }
+    op.await
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
 async fn follow(
     _: &mut Lane,
-    _: &PbMapperHandle,
     _: &DesktopShare,
     blocked: Option<&'static str>,
     _: &ComputerUseConfig,
@@ -119,22 +140,28 @@ async fn follow(
     (view, None, None)
 }
 
+/// No host runs here.
+#[cfg(not(any(target_os = "macos", windows)))]
+async fn stop(_: &mut Lane) -> bool {
+    false
+}
+
 #[cfg(any(target_os = "macos", windows))]
-use serving::follow;
+use serving::{follow, stop};
 
 #[cfg(any(target_os = "macos", windows))]
 mod serving {
     use super::{Computer, ComputerUseConfig, CtlError, DesktopShare, HostView, Lane};
-    use crate::desktop::LocalShare;
+    use crate::desktop::{LocalShare, RelayIdentity};
     use crate::error::{ErrorCode, sdk_error};
-    use crate::handle::PbMapperHandle;
     use pb_mapper_client::sdk::RegisterOptions;
     use pb_mapper_computer_gateway::Source;
     use pb_mapper_computer_host::{ComputerHost, ComputerOptions, StartError};
     use pb_mapper_computer_proto::{FailureKind, valid_service};
 
-    /// What the host serves: a change of any starts it again.
-    #[derive(Clone, PartialEq, Eq)]
+    /// What the host serves, and through which relay session: a change of
+    /// any starts it again.
+    #[derive(Clone, Debug, PartialEq, Eq)]
     struct Desired {
         service: String,
         /// The desktop host's `pbd1.`, which the host's invitation carries.
@@ -143,6 +170,10 @@ mod serving {
         files: bool,
         allow_direct: bool,
         lan_first: bool,
+        /// The desktop host's: a restart on another display or under
+        /// another service takes the client the settings name then (a
+        /// rotated key, another carrier), and this host follows it.
+        relay: RelayIdentity,
     }
 
     pub(super) struct Running {
@@ -166,6 +197,7 @@ mod serving {
             files: settings.files,
             allow_direct: local.allow_direct,
             lan_first: local.lan_first,
+            relay: local.relay.identity.clone(),
         })
     }
 
@@ -183,24 +215,9 @@ mod serving {
         }
     }
 
-    /// The host for `desired`, published where the desktop host is.
-    async fn start(
-        handle: &PbMapperHandle,
-        local: &LocalShare,
-        desired: Desired,
-    ) -> Result<Running, CtlError> {
-        let (client, relay) = {
-            let state = handle.state.lock().await;
-            (
-                state.relay_client()?,
-                state.get_config_status().server_address,
-            )
-        };
-        if relay != local.relay || client.credential_namespace() != local.namespace {
-            return Err(CtlError::invalid_argument(
-                "the relay settings changed since the desktop was shared: share it again",
-            ));
-        }
+    /// The host for `desired`, published through the desktop host's own
+    /// relay client.
+    async fn start(local: &LocalShare, desired: Desired) -> Result<Running, CtlError> {
         let mut options = ComputerOptions::new(desired.service.clone());
         options.shell = desired.shell;
         options.files = desired.files;
@@ -210,7 +227,7 @@ mod serving {
             lan_first: desired.lan_first,
             ..Default::default()
         };
-        let mut host = ComputerHost::start(&client, &local.identity, options)
+        let mut host = ComputerHost::start(&local.relay.client, &local.identity, options)
             .await
             .map_err(start_error)?;
         host.with_desktop(desired.desktop.clone());
@@ -222,7 +239,6 @@ mod serving {
     /// the fleet lists it, and why a start failed.
     pub(super) async fn follow(
         lane: &mut Lane,
-        handle: &PbMapperHandle,
         share: &DesktopShare,
         blocked: Option<&'static str>,
         settings: &ComputerUseConfig,
@@ -241,13 +257,9 @@ mod serving {
             None => None,
         };
         if lane.running.as_ref().map(|running| &running.desired) != wanted.as_ref() {
-            if let Some(running) = lane.running.take()
-                && let Err(error) = running.host.stop().await
-            {
-                tracing::warn!(event = "computer_use_host_stop_failed", %error);
-            }
+            stop(lane).await;
             if let (Some(wanted), Some(local)) = (wanted, local) {
-                match start(handle, local, wanted).await {
+                match start(local, wanted).await {
                     Ok(running) => lane.running = Some(running),
                     Err(error) => {
                         tracing::warn!(event = "computer_use_host_not_started", %error);
@@ -281,5 +293,65 @@ mod serving {
             desktop: Some(local.invitation.clone()),
         };
         (view, Some(this), None)
+    }
+
+    /// Stops the running host; whether one ran.
+    pub(super) async fn stop(lane: &mut Lane) -> bool {
+        let Some(running) = lane.running.take() else {
+            return false;
+        };
+        if let Err(error) = running.host.stop().await {
+            tracing::warn!(event = "computer_use_host_stop_failed", %error);
+        }
+        true
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::desktop::HostRelay;
+        use pb_mapper::Client;
+        use pb_mapper::desktop::HostIdentity;
+        use pb_mapper_client::sdk::RelayTransport;
+        use pb_mapper_core::checksum::Credential;
+
+        fn share(identity: &HostIdentity, relay: HostRelay) -> LocalShare {
+            LocalShare {
+                identity: identity.clone(),
+                invitation: identity.invitation("desktop:office".into()).unwrap(),
+                control_allowed: true,
+                allow_direct: true,
+                lan_first: true,
+                relay,
+            }
+        }
+
+        /// The desktop host restarted onto another relay session (a moved
+        /// relay, a rotated key, another carrier) wants this host there too;
+        /// the same session, a clone of its client included, wants nothing.
+        #[test]
+        fn what_the_host_serves_follows_the_desktops_relay_session() {
+            let identity = HostIdentity::generate().unwrap();
+            let settings = ComputerUseConfig::default();
+            let key = Credential::Admin([7; 32]);
+            let client = |relay: &str, credential| {
+                Client::from_credential(relay.to_string(), credential, false, None)
+            };
+            let tcp = client("relay:7666", key);
+            let wanted = |relay| desired(&share(&identity, relay), &settings).unwrap();
+            let shared = wanted(HostRelay::new(tcp.clone(), key));
+            assert_eq!(wanted(HostRelay::new(tcp.clone(), key)), shared);
+            let quic = tcp.with_relay_transport(RelayTransport::Quic).unwrap();
+            for moved in [
+                HostRelay::new(quic, key),
+                HostRelay::new(
+                    client("relay:7666", Credential::Admin([8; 32])),
+                    Credential::Admin([8; 32]),
+                ),
+                HostRelay::new(client("other:7666", key), key),
+            ] {
+                assert_ne!(wanted(moved), shared);
+            }
+        }
     }
 }

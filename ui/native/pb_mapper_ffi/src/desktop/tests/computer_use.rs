@@ -96,6 +96,7 @@ fn computer_use_serves_beside_the_apps_host_while_it_allows_control() {
                 background: false,
             },
             remembered: false,
+            relay: HostRelay::new(client.clone(), crate::state::process_credential().unwrap()),
         });
     }
 
@@ -128,6 +129,41 @@ fn computer_use_serves_beside_the_apps_host_while_it_allows_control() {
     assert_eq!(check["success"], true, "{check}");
     assert_eq!(check["data"]["path"], "native", "{check}");
     assert_eq!(check["data"]["desktop"]["ok"], true, "{check}");
+
+    // An op that withdraws control runs with it stopped already: agents
+    // lose this computer no later than a viewer does. Control kept, it
+    // serves again after.
+    let during = handle
+        .runtime
+        .block_on(crate::computer_use::withdrawing(&handle, async {
+            crate::computer_use::call(&handle, json!({"op": "computer_use_status"})).await
+        }))
+        .unwrap();
+    assert_eq!(
+        (&during["host"]["running"], &during["computers"]),
+        (&json!(false), &json!([]))
+    );
+    handle
+        .runtime
+        .block_on(crate::computer_use::desktop_host_changed(&handle));
+    let status = computer_use(&handle);
+    assert_eq!(status["host"]["invitation"], invitation, "{status}");
+    for (op, withdraws) in [
+        (
+            json!({"op": "host_permission", "allow_control": false}),
+            true,
+        ),
+        (
+            json!({"op": "host_permission", "allow_control": true}),
+            false,
+        ),
+        (json!({"op": "host_stop"}), true),
+        (json!({"op": "trust_revoke"}), true),
+        (json!({"op": "host_set_display", "display_id": 2}), false),
+    ] {
+        let request: Request = serde_json::from_value(op.clone()).unwrap();
+        assert_eq!(request.withdraws_control(), withdraws, "{op}");
+    }
 
     // View-only: it stops, and says why.
     let view_only = call_json(

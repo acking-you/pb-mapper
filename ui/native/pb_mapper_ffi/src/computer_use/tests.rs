@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use std::ffi::CString;
 use std::io::{Read, Write};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// XOR with a key byte, tagged with it: another key opens nothing, as
 /// another user's Keychain or DPAPI does not.
@@ -32,14 +33,41 @@ impl Sealer for Xor {
     }
 }
 
+/// A Keychain the owner may leave locked, or deny: while `locked`, every
+/// seal and open fails, as a Keychain call does then; else `Xor`.
+struct Lockable {
+    locked: Arc<AtomicBool>,
+    key: Xor,
+}
+
+impl Sealer for Lockable {
+    fn seal(&self, plain: &[u8]) -> pb_mapper::desktop::Result<Vec<u8>> {
+        if self.locked.load(Ordering::Relaxed) {
+            return Err(std::io::Error::other("the Keychain is locked"));
+        }
+        self.key.seal(plain)
+    }
+    fn open(&self, sealed: &[u8]) -> pb_mapper::desktop::Result<Vec<u8>> {
+        if self.locked.load(Ordering::Relaxed) {
+            return Err(std::io::Error::other("the Keychain is locked"));
+        }
+        self.key.open(sealed)
+    }
+}
+
 /// A handle rooted in `root` whose added computers `Xor` seals, never the
 /// login Keychain.
 fn handle(root: &TempRoot) -> PbMapperHandle {
+    sealed_by(root, Xor(0x5a))
+}
+
+/// A handle rooted in `root` whose added computers `sealer` seals.
+fn sealed_by(root: &TempRoot, sealer: impl Sealer + Send + Sync + 'static) -> PbMapperHandle {
     let mut handle = {
         let _credential = PROCESS_CREDENTIAL_TEST_LOCK.blocking_lock();
         test_handle(root.path())
     };
-    handle.computer_use = Arc::new(ComputerUse::with_sealer(Some(Box::new(Xor(0x5a)))));
+    handle.computer_use = Arc::new(ComputerUse::with_sealer(Some(Box::new(sealer))));
     handle
 }
 
@@ -124,6 +152,7 @@ fn requests_are_strict_and_status_says_everything_once() {
             "mcp_url": null, "token": null, "error": null})
     );
     assert_eq!(status["computers"], json!([]));
+    assert_eq!(status["added"], "available");
 }
 
 /// Agents may use this computer only on a Mac or a Windows PC, and only
@@ -270,6 +299,81 @@ fn added_computers_are_renamed_kept_sealed_and_removed() {
         )),
         "NOT_FOUND"
     );
+}
+
+/// While what seals the added computers refuses (a locked or denied
+/// Keychain, DPAPI failing), they are left as they are: status says they
+/// are unavailable, a change is `AGENT_COMPUTERS_UNAVAILABLE` and saves
+/// nothing over them, and the first change once it answers finds them. A
+/// file only another key opens is set aside instead, and the next change
+/// replaces it.
+#[test]
+fn a_refusing_sealer_leaves_the_added_computers_as_they_were() {
+    let root = TempRoot::new("computer-use-refused");
+    let locked = Arc::new(AtomicBool::new(false));
+    let lockable = |key| Lockable {
+        locked: Arc::clone(&locked),
+        key: Xor(key),
+    };
+    let handle = sealed_by(&root, lockable(0x5a));
+    let office = desktop_invitation("office");
+    let added = ok(call(
+        &handle,
+        json!({"op": "computer_use_add", "invitation": office}),
+    ));
+    let id = added["computers"][0]["id"].as_str().unwrap().to_string();
+    let file = root
+        .path()
+        .join("pb-mapper-ui")
+        .join("computer-use-computers.sealed");
+    let saved = std::fs::read(&file).unwrap();
+    drop(handle);
+
+    locked.store(true, Ordering::Relaxed);
+    let handle = sealed_by(&root, lockable(0x5a));
+    let refused = status(&handle);
+    assert_eq!(
+        (&refused["added"], &refused["computers"]),
+        (&json!("unavailable"), &json!([]))
+    );
+    let lab = desktop_invitation("lab");
+    for change in [
+        json!({"op": "computer_use_add", "invitation": lab}),
+        json!({"op": "computer_use_rename", "id": id, "name": "Front office"}),
+        json!({"op": "computer_use_remove", "id": id}),
+    ] {
+        let reply = call(&handle, change.clone());
+        assert_eq!(code(&reply), "AGENT_COMPUTERS_UNAVAILABLE", "{change}");
+    }
+    assert_eq!(std::fs::read(&file).unwrap(), saved);
+
+    locked.store(false, Ordering::Relaxed);
+    let renamed = ok(call(
+        &handle,
+        json!({"op": "computer_use_rename", "id": id, "name": "Front office"}),
+    ));
+    assert_eq!(renamed["added"], "available");
+    assert_eq!(
+        (
+            &renamed["computers"][0]["id"],
+            &renamed["computers"][0]["name"]
+        ),
+        (&json!(id), &json!("Front office"))
+    );
+    drop(handle);
+
+    // Another key opens nothing: set aside, and replaced by the next add.
+    let other = sealed_by(&root, lockable(0x11));
+    let unreadable = status(&other);
+    assert_eq!(
+        (&unreadable["added"], &unreadable["computers"]),
+        (&json!("available"), &json!([]))
+    );
+    ok(call(
+        &other,
+        json!({"op": "computer_use_add", "invitation": lab}),
+    ));
+    assert_ne!(std::fs::read(&file).unwrap(), saved);
 }
 
 /// The gateway is saved on only once it listens; its token is the one

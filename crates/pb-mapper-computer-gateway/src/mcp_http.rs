@@ -1,7 +1,9 @@
 //! MCP's Streamable HTTP transport as a server of tools needs it: one
 //! JSON-RPC message a POST, answered as JSON (202 to a notification); a
 //! session id from `initialize`, which a client then sends back and may end
-//! with DELETE; no event stream, so GET is 405.
+//! with DELETE; no event stream, so GET is 405. Only a call of a tool that
+//! works a computer waits for one of the gateway's call slots: a
+//! handshake, a ping or a list is answered however busy the computers are.
 
 use crate::routes::{Body, empty, json, read_body, refusal};
 use crate::server::Shared;
@@ -9,12 +11,22 @@ use hyper::body::Incoming;
 use hyper::header::HeaderValue;
 use hyper::{Request, Response, StatusCode};
 use pb_mapper_computer_mcp::{
-    INVALID_REQUEST, PARSE_ERROR, Scope, handle, rpc_error, version_supported,
+    INVALID_REQUEST, PARSE_ERROR, Scope, handle, is_tool, rpc_error, version_supported,
 };
 use serde_json::Value;
 
 const SESSION: &str = "mcp-session-id";
 const VERSION: &str = "mcp-protocol-version";
+
+/// Whether `message` calls a tool that works a computer, which waits for a
+/// call slot; `list_computers` and every other method do not.
+fn works_a_computer(message: &Value) -> bool {
+    message.get("method").and_then(Value::as_str) == Some("tools/call")
+        && message
+            .pointer("/params/name")
+            .and_then(Value::as_str)
+            .is_some_and(is_tool)
+}
 
 fn header<'a, B>(request: &'a Request<B>, name: &str) -> Option<&'a str> {
     request
@@ -66,7 +78,11 @@ pub(crate) async fn post(shared: &Shared, request: Request<Incoming>) -> Respons
             &rpc_error(id, INVALID_REQUEST, "no such session: initialize again"),
         );
     }
-    let _turn = shared.calls.acquire().await;
+    let _turn = if works_a_computer(&message) {
+        Some(shared.calls.acquire().await)
+    } else {
+        None
+    };
     let Some(reply) = handle(Scope::Fleet(shared.fleet.as_ref()), message).await else {
         return empty(StatusCode::ACCEPTED);
     };

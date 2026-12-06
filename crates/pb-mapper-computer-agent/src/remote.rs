@@ -16,6 +16,8 @@ use pb_mapper_desktop_transport::{security, wire};
 use quinn::rustls::pki_types::ServerName;
 use serde::de::DeserializeOwned;
 use std::io;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 use tokio::sync::{Mutex, Semaphore};
@@ -112,9 +114,26 @@ impl std::error::Error for CallError {
     }
 }
 
+/// A connection to the host counted open while it lives.
+struct Open(Arc<AtomicUsize>);
+
+impl Open {
+    fn new(count: &Arc<AtomicUsize>) -> Self {
+        count.fetch_add(1, Ordering::Relaxed);
+        Self(Arc::clone(count))
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 struct Conn {
     stream: Stream,
     _tunnel: Connection,
+    _open: Open,
     next: u64,
     used: Instant,
 }
@@ -134,6 +153,8 @@ pub struct Remote {
     /// Idle work connections; `working` has a permit for each one open.
     work: std::sync::Mutex<Vec<Conn>>,
     working: Semaphore,
+    /// The connections open to the host, idle or in a call.
+    open: Arc<AtomicUsize>,
 }
 
 struct Broken {
@@ -158,7 +179,15 @@ impl Remote {
             gui: Mutex::new(None),
             work: std::sync::Mutex::new(Vec::new()),
             working: Semaphore::new(WORK_CONNECTIONS),
+            open: Arc::default(),
         }
+    }
+
+    /// Whether a connection to the computer service is open: one a call
+    /// opened, kept until it breaks or the driver goes. Making a driver
+    /// opens none.
+    pub fn connected(&self) -> bool {
+        self.open.load(Ordering::Relaxed) > 0
     }
 
     fn idle(&self) -> std::sync::MutexGuard<'_, Vec<Conn>> {
@@ -206,6 +235,7 @@ impl Remote {
             Some(Header::Welcome { .. }) => Ok(Conn {
                 stream,
                 _tunnel: tunnel,
+                _open: Open::new(&self.open),
                 next: 0,
                 used: Instant::now(),
             }),

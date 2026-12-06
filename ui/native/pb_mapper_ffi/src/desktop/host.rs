@@ -11,6 +11,10 @@ use pb_mapper::{
     Client,
     desktop::{self, Access, DisplaySelection, Host, HostChanges, HostOptions, StopReason},
 };
+#[cfg(any(target_os = "macos", windows))]
+use pb_mapper_client::sdk::RelayTransport;
+#[cfg(any(target_os = "macos", windows))]
+use pb_mapper_core::checksum::Credential;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -46,7 +50,7 @@ impl HostSlot {
 
 /// What computer use shares with this app's own desktop host: its
 /// identity, its invitation, its live control policy, how it is published,
-/// and the relay and namespace it was published on.
+/// and the relay session it is published through.
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 #[cfg_attr(
     target_os = "linux",
@@ -61,8 +65,43 @@ pub(crate) struct LocalShare {
     pub(crate) control_allowed: bool,
     pub(crate) allow_direct: bool,
     pub(crate) lan_first: bool,
-    pub(crate) relay: String,
-    pub(crate) namespace: u64,
+    #[cfg(any(target_os = "macos", windows))]
+    pub(crate) relay: HostRelay,
+}
+
+/// The relay session a local host is published through: its client, and
+/// what tells it from another.
+#[cfg(any(target_os = "macos", windows))]
+#[derive(Clone)]
+pub(crate) struct HostRelay {
+    pub(crate) client: Client,
+    pub(crate) identity: RelayIdentity,
+}
+
+/// What tells one relay session from another: the relay, the credential
+/// (its namespace and key; a rotated key is another session) and the
+/// carrier. A restart on another display or under another service takes
+/// the client the settings name then, and what shares the host's identity
+/// follows it there.
+#[cfg(any(target_os = "macos", windows))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RelayIdentity {
+    relay: String,
+    credential: Credential,
+    transport: RelayTransport,
+}
+
+#[cfg(any(target_os = "macos", windows))]
+impl HostRelay {
+    /// `client`, made from `credential`.
+    pub(crate) fn new(client: Client, credential: Credential) -> Self {
+        let identity = RelayIdentity {
+            relay: client.server().to_string(),
+            credential,
+            transport: client.relay_transport(),
+        };
+        Self { client, identity }
+    }
 }
 
 /// How this computer's desktop is shared, as computer use sees it.
@@ -86,8 +125,8 @@ impl HostSlot {
                 control_allowed: host.status().control_allowed,
                 allow_direct: host.options().allow_direct,
                 lan_first: host.options().lan_first,
-                relay: local.scope.relay.clone(),
-                namespace: local.scope.namespace,
+                #[cfg(any(target_os = "macos", windows))]
+                relay: local.relay.clone(),
             })),
             _ if background => DesktopShare::Background,
             _ => DesktopShare::Nothing,
@@ -145,6 +184,10 @@ pub(super) struct LocalIdentity {
     pub(super) identity: desktop::HostIdentity,
     pub(super) settings: trust::Settings,
     pub(super) remembered: bool,
+    /// The relay session the host is published through, which the
+    /// computer-use host follows.
+    #[cfg(any(target_os = "macos", windows))]
+    pub(super) relay: HostRelay,
 }
 
 #[derive(Deserialize)]
@@ -561,6 +604,8 @@ pub(super) async fn start_local(handle: &PbMapperHandle, start: Start) -> Result
         identity: identity.clone(),
         settings,
         remembered: remember,
+        #[cfg(any(target_os = "macos", windows))]
+        relay: HostRelay::new(client.clone(), credential),
     };
     let host = launch(
         &client,
@@ -684,6 +729,12 @@ pub(super) async fn restart_host(
         .map_err(host_err)?;
     let host = persist_or_stop(host, persisted, &local.scope.directory).await?;
     let invitation = host.invitation().encode();
-    slot.hold(host, LocalIdentity { settings, ..local });
+    let local = LocalIdentity {
+        settings,
+        #[cfg(any(target_os = "macos", windows))]
+        relay: HostRelay::new(client, credential),
+        ..local
+    };
+    slot.hold(host, local);
     Ok(json!({"invitation": invitation}))
 }

@@ -245,6 +245,17 @@ impl Driver {
         self.desktop_invitation.is_some()
     }
 
+    /// Whether it holds a live connection now: to the computer service, or
+    /// a remote desktop session that has not stopped. Making a driver
+    /// connects nothing, and one being connected is not connected yet.
+    pub fn connected(&self) -> bool {
+        self.remote.as_ref().is_some_and(Remote::connected)
+            || self
+                .desktop
+                .try_lock()
+                .is_ok_and(|link| link.as_ref().is_some_and(|link| link.alive()))
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }

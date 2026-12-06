@@ -32,13 +32,15 @@ use background::{
 };
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 pub(crate) use host::DesktopShare;
-#[cfg(any(target_os = "macos", windows))]
-pub(crate) use host::LocalShare;
+#[cfg(all(test, any(target_os = "macos", windows)))]
+pub(crate) use host::HostRelay;
 use host::{
     HostChange, HostSlot, HostStart, Start, host_end_session, host_permission, host_restore,
     host_restore_display_mode, host_status, host_stop, restart_host, revoke_trust_with_background,
     start_local, trust_status,
 };
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) use host::{LocalShare, RelayIdentity};
 pub(crate) use viewer::Connected;
 use viewer::{ConnectRequest, Live, PendingConnect, connect_request, inspection, invitation_error};
 pub use viewer::{
@@ -191,6 +193,32 @@ impl Request {
             | Self::Disconnect => false,
         }
     }
+
+    /// Whether the op withdraws a viewer's control or stops sharing, which
+    /// computer use rides on: its host stops before the op, not after.
+    fn withdraws_control(&self) -> bool {
+        match self {
+            Self::HostPermission { allow_control } => !allow_control,
+            Self::HostStop { .. } | Self::TrustRevoke => true,
+            Self::HostEnable { .. }
+            | Self::HelperAction { .. }
+            | Self::BackgroundAction { .. }
+            | Self::HostStart(_)
+            | Self::HostRestore
+            | Self::HostSetDisplay { .. }
+            | Self::HostRename { .. }
+            | Self::Capabilities
+            | Self::SetKeepAwake { .. }
+            | Self::HostStatus
+            | Self::TrustStatus
+            | Self::HostRestoreDisplayMode
+            | Self::HostEndSession
+            | Self::HostRequestPermission { .. }
+            | Self::InspectInvitation { .. }
+            | Self::Connect(_)
+            | Self::Disconnect => false,
+        }
+    }
 }
 
 /// The namespace the process credential owns, if there is one.
@@ -273,7 +301,15 @@ pub unsafe extern "C" fn pb_mapper_desktop_call_json(
             let request = serde_json::from_value::<Request>(request)
                 .map_err(|_| CtlError::invalid_argument("invalid desktop request"))?;
             let moves_host = request.moves_host();
-            let reply = handle.runtime.block_on(call(handle, request));
+            let reply = if request.withdraws_control() {
+                // Agents lose this computer before a viewer loses control.
+                handle.runtime.block_on(crate::computer_use::withdrawing(
+                    handle,
+                    call(handle, request),
+                ))
+            } else {
+                handle.runtime.block_on(call(handle, request))
+            };
             // Computer use runs only beside this app's host, with control.
             if moves_host {
                 handle

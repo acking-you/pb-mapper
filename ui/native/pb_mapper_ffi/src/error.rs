@@ -81,6 +81,10 @@ pub enum ErrorCode {
     DisplayNotListed,
     /// The remembered computers are locked or cannot be read.
     VaultUnavailable,
+    /// The computers added for agents cannot be read now: what seals them
+    /// refused (the login Keychain locked or denied, DPAPI failing). Nothing
+    /// was changed, and they are kept as they were; it may answer later.
+    AgentComputersUnavailable,
     /// Resuming would move this computer's host to the relay or namespace
     /// the settings name now, which changes its invitation: ask first.
     RelayChanged,

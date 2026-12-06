@@ -71,7 +71,7 @@ async fn renew(handle: &PbMapperHandle) -> Result<String, CtlError> {
 fn gateway_error(error: GatewayError, port: u16) -> CtlError {
     if error.port_taken() {
         return CtlError::address_in_use(format!(
-            "another program listens on port {port} of 127.0.0.1: choose another port"
+            "another program listens on port {port} of this computer's loopback (127.0.0.1 or ::1): choose another port"
         ));
     }
     let message = error.to_string();

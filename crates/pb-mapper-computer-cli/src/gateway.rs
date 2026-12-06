@@ -1,5 +1,5 @@
 //! `gateway`: computers served to agents on this machine, MCP (Streamable
-//! HTTP) and REST on 127.0.0.1, behind a bearer token.
+//! HTTP) and REST on loopback (127.0.0.1 and ::1), behind a bearer token.
 
 use crate::{Outcome, Relay};
 use clap::Args;
@@ -24,7 +24,7 @@ pub(crate) struct GatewayArgs {
         required = true
     )]
     computers: Vec<String>,
-    /// The port on 127.0.0.1.
+    /// The port, on 127.0.0.1 and ::1.
     #[arg(long, default_value_t = DEFAULT_PORT)]
     port: u16,
 }

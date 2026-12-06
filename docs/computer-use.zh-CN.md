@@ -153,7 +153,8 @@ ssh -o ProxyCommand='pb-mapper-computer proxy --port 22' user@win-dev
 | `POST /v1/computers/{id}/check` | 两条路径各自是否可用 |
 | `GET /health` | 不需要令牌 |
 
-安全：只监听 127.0.0.1；除 `/health` 外都要 `Authorization: Bearer <令牌>`（常量时间比较，随机 32
+安全：只监听本机回环地址（127.0.0.1 与 ::1 的同一端口，两者都占住，别的进程无法在 ::1 上冒充它截走
+令牌；对外只公布 127.0.0.1）；除 `/health` 外都要 `Authorization: Bearer <令牌>`（常量时间比较，随机 32
 字节）；`Host` 必须是本机回环名加网关端口，带 `Origin` 的请求只接受回环页面（MCP 规范要求的
 DNS rebinding 防护）；请求体、连接数、并发调用数与会话数都有上限。
 

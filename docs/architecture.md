@@ -776,8 +776,12 @@ Nothing in the SDK crates knows it exists.
     kept while it is reached the same way; `check` and `preview` on a
     driver of their own; `computer_from_desktop`, the computer service a
     `pbd1.` implies
-  - `server.rs`: `Gateway`, HTTP/1.1 on 127.0.0.1 (hyper), bounded
-    connections, calls, bodies and MCP sessions; `guard.rs`: loopback
+  - `server.rs`: `Gateway`, HTTP/1.1 on both loopback addresses
+    (127.0.0.1 and ::1, one port, so nothing else can take ::1 and the
+    token sent to `localhost`; hyper), bounded calls, bodies and MCP
+    sessions, a slot only for a call that drives a computer;
+    `places.rs`: the connection places, where one without a request under
+    way gives way to a new connection; `guard.rs`: loopback
     Host and Origin only (DNS rebinding), the bearer token compared in
     constant time; `routes.rs`: REST under `/v1`; `mcp_http.rs`: MCP
     Streamable HTTP, JSON answers, no event stream

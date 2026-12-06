@@ -132,8 +132,8 @@ pub struct Summary {
     pub native: bool,
     /// Its remote desktop's invitation is known.
     pub desktop: bool,
-    /// An agent worked it since it was last reached otherwise: its driver
-    /// is live.
+    /// Agents hold a live connection to it now: to its computer service, or
+    /// its remote desktop session.
     pub connected: bool,
 }
 
@@ -320,7 +320,10 @@ impl Fleet {
                 source: slot.computer.source,
                 native: slot.computer.native(),
                 desktop: slot.computer.desktop_known(),
-                connected: slot.driver.is_some(),
+                connected: slot
+                    .driver
+                    .as_ref()
+                    .is_some_and(|driver| driver.connected()),
             })
             .collect()
     }
@@ -497,7 +500,8 @@ mod tests {
 
     /// Replacing the list keeps the driver of a computer reached as before,
     /// whatever it is called now, and drops one reached otherwise; ids and
-    /// unique names both name a computer.
+    /// unique names both name a computer. A driver made connects nothing,
+    /// and is not listed as connected.
     #[tokio::test]
     async fn a_new_list_keeps_the_drivers_of_computers_reached_as_before() {
         let fleet = Fleet::new();
@@ -535,7 +539,8 @@ mod tests {
             Some(FailureKind::InvalidRequest),
             "two are named lab"
         );
-        fleet.driver("b").unwrap();
+        let lab = fleet.driver("b").unwrap();
+        assert!(fleet.list().iter().all(|listed| !listed.connected));
 
         fleet
             .replace(vec![
@@ -545,9 +550,12 @@ mod tests {
             .await;
         let listed = fleet.list();
         assert_eq!(listed.len(), 2);
-        assert!(listed[0].connected && listed[0].desktop && !listed[0].native);
+        assert!(listed[0].desktop && !listed[0].native);
         assert_eq!(listed[0].name, "Front office");
-        assert!(!listed[1].connected, "another invitation, another driver");
         assert!(Arc::ptr_eq(&driver, &fleet.driver("a").unwrap()));
+        assert!(
+            !Arc::ptr_eq(&lab, &fleet.driver("b").unwrap()),
+            "another invitation, another driver"
+        );
     }
 }

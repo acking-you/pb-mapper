@@ -29,6 +29,7 @@ String agentErrorText(
   return switch (error.code) {
     'INVALID_INVITATION' => l10n.agentsErrorInvitation,
     'ALREADY_EXISTS' => l10n.agentsAddExists,
+    'AGENT_COMPUTERS_UNAVAILABLE' => l10n.agentsErrorAddedUnavailable,
     'NOT_FOUND' when session => l10n.agentsErrorNoSession,
     'NOT_FOUND' => l10n.agentsErrorNotFound,
     'ADDRESS_IN_USE' when port != null => l10n.agentsPortInUse(port),

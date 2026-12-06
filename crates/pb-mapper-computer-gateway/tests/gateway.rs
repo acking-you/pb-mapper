@@ -615,6 +615,19 @@ async fn a_desktop_invitation_alone_is_worked_through_the_remote_desktop() {
         ),
         (&json!(false), &json!(true))
     );
+    // A call of no tool reaches no computer: it is not connected after it.
+    let nothing = agent
+        .mcp(
+            None,
+            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "nope", "arguments": {"computer": "desk"}}}),
+        )
+        .await
+        .json();
+    assert_eq!(nothing["result"]["isError"], true);
+    assert_eq!(
+        agent.get("/v1/computers").await.json()["computers"][0]["connected"],
+        false
+    );
     let shot = agent
         .post("/v1/computers/desk/tools/screenshot", json!({}))
         .await;
@@ -641,6 +654,11 @@ async fn a_desktop_invitation_alone_is_worked_through_the_remote_desktop() {
         String::from_utf8_lossy(&click.body)
     );
     assert_eq!(click.json()["result"]["tier"], "desktop");
+    // Its remote desktop session is live now.
+    assert_eq!(
+        agent.get("/v1/computers").await.json()["computers"][0]["connected"],
+        true
+    );
 
     let check = agent
         .post("/v1/computers/desk/check", json!({}))

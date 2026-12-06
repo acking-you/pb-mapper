@@ -311,6 +311,7 @@ class ComputerUseStatus {
     this.host = const ComputerUseHost(),
     this.gateway = const ComputerUseGateway(),
     this.computers = const [],
+    this.addedUnavailable = false,
   });
 
   factory ComputerUseStatus.fromJson(Map<String, dynamic> json) =>
@@ -325,6 +326,7 @@ class ComputerUseStatus {
                   : const [])
             ?AgentComputer.fromJson(c),
         ],
+        addedUnavailable: json['added'] == 'unavailable',
       );
 
   /// Nothing for agents: a phone, or a library without computer use.
@@ -334,6 +336,13 @@ class ComputerUseStatus {
   final ComputerUseHost host;
   final ComputerUseGateway gateway;
   final List<AgentComputer> computers;
+
+  /// The computers added here cannot be read now: what seals them on this
+  /// computer (the Keychain, Windows' protection) refused, locked or
+  /// denied. They are kept as they were and left out of [computers];
+  /// adding, renaming or removing one is `AGENT_COMPUTERS_UNAVAILABLE`
+  /// until it answers.
+  final bool addedUnavailable;
 
   AgentComputer? computer(String id) {
     for (final c in computers) {
@@ -348,10 +357,16 @@ class ComputerUseStatus {
       other.supported == supported &&
       other.host == host &&
       other.gateway == gateway &&
-      listEquals(other.computers, computers);
+      listEquals(other.computers, computers) &&
+      other.addedUnavailable == addedUnavailable;
   @override
-  int get hashCode =>
-      Object.hash(supported, host, gateway, Object.hashAll(computers));
+  int get hashCode => Object.hash(
+    supported,
+    host,
+    gateway,
+    Object.hashAll(computers),
+    addedUnavailable,
+  );
 }
 
 /// Which way agents reach a computer, as a check found it.
@@ -476,7 +491,10 @@ abstract interface class ComputerUseApi {
   /// again.
   Future<ComputerUseStatus> computerUseResetToken();
 
-  /// Adds a computer by its `pbc1` or `pbd1` invitation.
+  /// Adds a computer by its `pbc1` or `pbd1` invitation. This and the
+  /// other changes of the added computers throw
+  /// `AGENT_COMPUTERS_UNAVAILABLE` while they cannot be read
+  /// ([ComputerUseStatus.addedUnavailable]).
   Future<ComputerUseStatus> computerUseAdd(String invitation, {String? name});
 
   /// Adds the computer the live remote-desktop viewer shows.

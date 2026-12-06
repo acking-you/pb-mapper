@@ -50,8 +50,9 @@ Rules for changing this repository. `CLAUDE.md` is a symlink to this file.
   viewer. Only the mac, win, ocr and shell crates (the latter in
   `process/`) name an OS API, and every GUI call runs on the host's one GUI
   thread. `pb-mapper-computer-gateway` (above the MCP crate) serves a
-  fleet of computers to local agents over MCP and REST, on 127.0.0.1 only,
-  behind a bearer token, refusing foreign Host and Origin headers. It ships
+  fleet of computers to local agents over MCP and REST, on the loopback
+  addresses only (127.0.0.1 and ::1, both held), behind a bearer token,
+  refusing foreign Host and Origin headers. It ships
   in the app (the FFI's `computer_use_*` desktop ops) and as the
   `pb-mapper-computer` binary (`pb-mapper-computer-cli`), never through the
   relay CLI. The app's computer-use host shares its desktop host's identity

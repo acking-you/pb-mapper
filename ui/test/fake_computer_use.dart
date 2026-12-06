@@ -28,6 +28,11 @@ class FakeComputerUseState {
   /// use it.
   final computers = <AgentComputer>[];
 
+  /// What seals the added computers refuses now, as a locked or denied
+  /// Keychain does: status says so and lists none of them, and changing
+  /// them is refused.
+  bool addedUnavailable = false;
+
   /// What checking a computer answers, by id; otherwise each way it has
   /// answers.
   final checks = <String, ComputerUseCheck>{};
@@ -146,8 +151,10 @@ mixin FakeComputerUse implements ComputerUseApi {
             native: true,
             desktop: true,
           ),
-        ...s.computers,
+        for (final c in s.computers)
+          if (!s.addedUnavailable || c.source != AgentComputerSource.added) c,
       ],
+      addedUnavailable: s.addedUnavailable,
     );
   }
 
@@ -160,6 +167,16 @@ mixin FakeComputerUse implements ComputerUseApi {
   void _needGateway() {
     if (!computerUse.supported.gateway) {
       throw const DesktopCallException('UNSUPPORTED', 'not on this computer');
+    }
+  }
+
+  /// As Rust: the added computers must be read before they change.
+  void _needAdded() {
+    if (computerUse.addedUnavailable) {
+      throw const DesktopCallException(
+        'AGENT_COMPUTERS_UNAVAILABLE',
+        'the keychain did not unlock them',
+      );
     }
   }
 
@@ -273,6 +290,7 @@ mixin FakeComputerUse implements ComputerUseApi {
         'not a computer or desktop invitation',
       );
     }
+    _needAdded();
     if (computerUse._services.containsValue(service)) {
       throw DesktopCallException('ALREADY_EXISTS', '$service is listed');
     }
@@ -295,6 +313,7 @@ mixin FakeComputerUse implements ComputerUseApi {
         'no remote desktop session is live',
       );
     }
+    _needAdded();
     final service = (name ?? 'remote').toLowerCase();
     if (computerUse._services.containsValue(service)) {
       throw DesktopCallException('ALREADY_EXISTS', '$service is listed');
@@ -307,6 +326,7 @@ mixin FakeComputerUse implements ComputerUseApi {
   Future<ComputerUseStatus> computerUseRemove(String id) async {
     logComputerUse('computer_use_remove', {'id': id});
     _needGateway();
+    _needAdded();
     computerUse.computers.removeAt(_added(id));
     computerUse._services.remove(id);
     return computerUseSnapshot;
@@ -319,6 +339,7 @@ mixin FakeComputerUse implements ComputerUseApi {
     if (name.trim().isEmpty) {
       throw const DesktopCallException('INVALID_ARGUMENT', 'an empty name');
     }
+    _needAdded();
     final at = _added(id);
     final c = computerUse.computers[at];
     computerUse.computers[at] = AgentComputer(
