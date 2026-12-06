@@ -9,7 +9,7 @@ use objc2_core_graphics::{
     kCGWindowOwnerPID,
 };
 use pb_mapper_computer_proto::{
-    Failure, FailureKind, FocusRequest, LaunchReply, LaunchRequest, Rect, WindowInfo,
+    Failure, FocusRequest, LaunchReply, LaunchRequest, Rect, WindowInfo,
 };
 use std::process::Command;
 
@@ -136,6 +136,9 @@ pub(super) fn launch(request: &LaunchRequest) -> Result<LaunchReply, Failure> {
     let target = expanded.as_str();
     let mut open = Command::new("/usr/bin/open");
     let path = std::path::Path::new(target);
+    if path.is_absolute() && !path.exists() {
+        return Err(Failure::not_found(format!("{target} does not exist")));
+    }
     if target.contains("://") || path.is_absolute() {
         open.arg(target);
     } else if !target.contains(' ') && target.matches('.').count() >= 2 && !target.contains('/') {
@@ -158,13 +161,8 @@ fn run(command: &mut Command) -> Result<(), Failure> {
     if output.status.success() {
         return Ok(());
     }
+    // `open` says why only in words, in the system's language: they are
+    // reported, never read.
     let message = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    Err(Failure::new(
-        if message.contains("Unable to find application") || message.contains("does not exist") {
-            FailureKind::NotFound
-        } else {
-            FailureKind::Failed
-        },
-        message,
-    ))
+    Err(Failure::failed(format!("open failed: {message}")))
 }

@@ -82,7 +82,9 @@ computer 服务与远程桌面共用一个 `HostIdentity`：同一张证书、�
   `serve --reset-identity` 作废旧邀请。
 - 端到端 TLS 1.3，控制端钉扎证书指纹，令牌常量时间比较；relay 与同命名空间的其他客户端只看得到密文，
   伪造令牌被拒（`tests/computer.rs` 覆盖）。
-- `--no-shell`、`--no-files` 关掉命令与文件；`forward` 只能到 `--forward` 列出的本机端口。
+- `--no-shell` 关掉命令、后台任务与带参数的 `launch`，`--no-files` 关掉文件读写；`forward` 只能到
+  `--forward` 列出的本机端口。这两个开关只是去掉对应的 API，不是沙箱：能操作屏幕的人仍可以打开
+  终端输入命令，要限制 agent 只能看不能动，应只共享桌面且不允许控制。
 - 身份默认用 macOS 钥匙串 / Windows DPAPI 封存在本机，`--ephemeral` 则每次启动换新；Linux 没有
   封存手段，总是临时身份。
 - 命令在主机用户的权限下运行，进程组（Unix）/ Job Object（Windows）整体超时击杀；输出只保留首尾，

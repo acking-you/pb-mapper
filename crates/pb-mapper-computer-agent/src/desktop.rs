@@ -16,6 +16,9 @@ use std::time::{Duration, Instant};
 
 /// Inputs the viewer takes in one call.
 const BATCH: usize = 16;
+/// How old a picture may be and still stand for the screen when nothing
+/// newer came: the host sends one at least this often while it streams.
+const RECENT: Duration = Duration::from_secs(10);
 
 #[derive(Clone)]
 pub(crate) struct Frame {
@@ -148,22 +151,40 @@ impl DesktopLink {
         loop {
             let latest = lock(&self.latest).clone();
             let waited = asked.elapsed();
-            match latest {
-                Some(frame) if frame.at >= asked => return Ok(frame),
-                Some(frame) if waited > Duration::from_millis(700) => return Ok(frame),
-                None if waited > Duration::from_secs(6) => {
-                    let status = self.viewer.status();
+            if let Some(frame) = &latest
+                && frame.at >= asked
+            {
+                return Ok(frame.clone());
+            }
+            if waited > Duration::from_millis(700) {
+                // An older picture stands for the screen only while the
+                // session streams and it is recent: a capture that stopped
+                // (a lock screen, the secure desktop) must not be hidden
+                // behind the last picture before it.
+                let status = self.viewer.status();
+                if let Some(frame) = latest
+                    && status.state == ViewerState::Streaming
+                    && frame.at.elapsed() < RECENT
+                {
+                    return Ok(frame);
+                }
+                if waited > Duration::from_secs(6)
+                    || status.state == ViewerState::CaptureUnavailable
+                {
                     return Err(Failure::new(
                         if status.state == ViewerState::CaptureUnavailable {
                             FailureKind::SecureDesktop
                         } else {
                             FailureKind::Timeout
                         },
-                        format!("the remote desktop sent no picture: {}", status.message),
+                        format!(
+                            "the remote desktop sent no current picture: {}",
+                            status.message
+                        ),
                     ));
                 }
-                _ => tokio::time::sleep(Duration::from_millis(25)).await,
             }
+            tokio::time::sleep(Duration::from_millis(25)).await;
         }
     }
 

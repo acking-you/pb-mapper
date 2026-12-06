@@ -18,11 +18,12 @@ pub(crate) struct Tree {
 }
 
 impl Tree {
-    pub(crate) fn adopt(child: &Child) -> Self {
-        Self {
+    /// The group `child` leads, which `contain` made it lead.
+    pub(crate) fn adopt(child: &Child) -> Result<Self, pb_mapper_computer_proto::Failure> {
+        Ok(Self {
             group: child.id().and_then(|pid| i32::try_from(pid).ok()),
             armed: AtomicBool::new(true),
-        }
+        })
     }
 
     /// Kill every process of the tree. Best effort; never blocks.

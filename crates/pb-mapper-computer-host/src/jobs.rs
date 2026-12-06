@@ -3,7 +3,7 @@
 //! addressed by absolute offsets, so a reader that falls behind learns what
 //! it missed instead of reading it twice.
 
-use crate::shell::{Tree, command, lock, pump, spawn_failure};
+use crate::shell::{DRAIN_AFTER_EXIT, Tree, command, lock, pump, spawn_failure};
 use pb_mapper_computer_proto::{
     Failure, FailureKind, JobInfo, JobOutputReply, JobOutputRequest, SpawnReply, SpawnRequest,
 };
@@ -127,7 +127,13 @@ impl Jobs {
         command.stdin(Stdio::null());
         let mut child = command.spawn().map_err(spawn_failure)?;
         let pid = child.id();
-        let tree = Arc::new(Tree::adopt(&child));
+        let tree = match Tree::adopt(&child) {
+            Ok(tree) => Arc::new(tree),
+            Err(failure) => {
+                let _ = child.start_kill();
+                return Err(failure);
+            }
+        };
         let shared = Arc::new(Mutex::new(Shared {
             ring: Ring::new(RING),
             running: true,
@@ -152,12 +158,26 @@ impl Jobs {
                 tokio::join!(out, err);
             }
         };
-        tokio::spawn(pumps);
+        let mut pumping = tokio::spawn(pumps);
         {
             let shared = Arc::clone(&shared);
             let tree = Arc::clone(&tree);
             tokio::spawn(async move {
                 let status = child.wait().await;
+                // What is still in the pipes is read before the job says it
+                // ended; a straggler holding them dies with the tree.
+                if tokio::time::timeout(DRAIN_AFTER_EXIT, &mut pumping)
+                    .await
+                    .is_err()
+                {
+                    tree.kill();
+                    if tokio::time::timeout(DRAIN_AFTER_EXIT, &mut pumping)
+                        .await
+                        .is_err()
+                    {
+                        pumping.abort();
+                    }
+                }
                 // A job ends with its first process: what it left running
                 // goes with it, and its group is never signalled again.
                 tree.finish();
@@ -256,6 +276,34 @@ mod tests {
         text.push("a中".as_bytes());
         assert_eq!(text.read(0, 2), (0, b"a".to_vec()));
         assert_eq!(text.read(1, 3), (1, "中".as_bytes().to_vec()));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_finished_job_has_all_its_output() {
+        let jobs = Jobs::default();
+        let started = jobs
+            .spawn(SpawnRequest {
+                command: "yes 0123456789 | head -c 200000".into(),
+                shell: pb_mapper_computer_proto::Shell::Sh,
+                ..Default::default()
+            })
+            .unwrap();
+        let mut finished = None;
+        for _ in 0..500 {
+            let listed = jobs.list();
+            if let Some(job) = listed
+                .iter()
+                .find(|job| job.job == started.job && !job.running)
+            {
+                finished = Some(job.clone());
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let finished = finished.expect("the job ends");
+        assert_eq!(finished.exit_code, Some(0));
+        assert_eq!(finished.output, 200_000);
     }
 
     #[cfg(unix)]

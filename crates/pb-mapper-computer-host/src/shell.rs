@@ -22,7 +22,7 @@ pub(crate) use crate::platform::Tree;
 
 /// How long readers may run on after the child exits: a grandchild that
 /// kept the pipes open is killed with the tree after it.
-const DRAIN_AFTER_EXIT: Duration = Duration::from_secs(2);
+pub(crate) const DRAIN_AFTER_EXIT: Duration = Duration::from_secs(2);
 
 /// A command line ready to spawn.
 pub(crate) fn command(
@@ -218,7 +218,13 @@ pub(crate) async fn exec(request: ExecRequest) -> Result<ExecReply, Failure> {
     });
     let started = Instant::now();
     let mut child = command.spawn().map_err(spawn_failure)?;
-    let tree = Tree::adopt(&child);
+    let tree = match Tree::adopt(&child) {
+        Ok(tree) => tree,
+        Err(failure) => {
+            let _ = child.start_kill();
+            return Err(failure);
+        }
+    };
     if let (Some(text), Some(mut stdin)) = (request.stdin, child.stdin.take()) {
         tokio::spawn(async move {
             let _ = stdin.write_all(text.as_bytes()).await;
@@ -254,6 +260,8 @@ pub(crate) async fn exec(request: ExecRequest) -> Result<ExecReply, Failure> {
     };
     if timed_out {
         tree.kill();
+        // The child itself too, whatever became of its tree.
+        let _ = child.start_kill();
         let _ = child.wait().await;
     }
     if tokio::time::timeout(DRAIN_AFTER_EXIT, reading.join_next())

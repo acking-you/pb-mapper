@@ -1,7 +1,9 @@
 //! `SendInput`, in physical pixels of the virtual desktop. The pointer
 //! moves for real; text goes as Unicode key events, whatever the layout.
 
-use pb_mapper_computer_proto::{Action, Chord, Failure, KeyName, Modifiers, MouseButton, Point};
+use pb_mapper_computer_proto::{
+    Action, Chord, Failure, FailureKind, KeyName, Modifiers, MouseButton, Point,
+};
 use std::time::Duration;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
@@ -21,18 +23,6 @@ const TEXT_RUN: usize = 32;
 
 fn pause(ms: u64) {
     std::thread::sleep(Duration::from_millis(ms));
-}
-
-fn send(inputs: &[INPUT]) -> Result<(), Failure> {
-    // SAFETY: initialised `INPUT`s and their size, as the call requires.
-    let sent = unsafe { SendInput(inputs, size_of::<INPUT>() as i32) };
-    if sent as usize == inputs.len() {
-        Ok(())
-    } else {
-        Err(Failure::failed(
-            "SendInput refused the input: another desktop or an elevated window has it",
-        ))
-    }
 }
 
 fn mouse(flags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32, data: i32) -> INPUT {
@@ -65,119 +55,6 @@ fn key(vk: u16, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
             },
         },
     }
-}
-
-fn move_to(at: Point) -> Result<(), Failure> {
-    // SAFETY: plain metrics reads.
-    let (left, top, width, height) = unsafe {
-        (
-            GetSystemMetrics(SM_XVIRTUALSCREEN),
-            GetSystemMetrics(SM_YVIRTUALSCREEN),
-            GetSystemMetrics(SM_CXVIRTUALSCREEN).max(2),
-            GetSystemMetrics(SM_CYVIRTUALSCREEN).max(2),
-        )
-    };
-    let normal = |value: f64, origin: i32, side: i32| {
-        (((value - f64::from(origin)) * 65535.0) / f64::from(side - 1))
-            .round()
-            .clamp(0.0, 65535.0) as i32
-    };
-    send(&[mouse(
-        MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
-        normal(at.x, left, width),
-        normal(at.y, top, height),
-        0,
-    )])
-}
-
-fn button(button: MouseButton, down: bool) -> Result<(), Failure> {
-    let flags = match (button, down) {
-        (MouseButton::Left, true) => MOUSEEVENTF_LEFTDOWN,
-        (MouseButton::Left, false) => MOUSEEVENTF_LEFTUP,
-        (MouseButton::Right, true) => MOUSEEVENTF_RIGHTDOWN,
-        (MouseButton::Right, false) => MOUSEEVENTF_RIGHTUP,
-        (MouseButton::Middle, true) => MOUSEEVENTF_MIDDLEDOWN,
-        (MouseButton::Middle, false) => MOUSEEVENTF_MIDDLEUP,
-    };
-    send(&[mouse(flags, 0, 0, 0)])
-}
-
-pub(super) fn perform(actions: &[Action]) -> Result<u32, Failure> {
-    let mut performed = 0;
-    for action in actions {
-        match action {
-            Action::Move { at } => move_to(*at)?,
-            Action::Click {
-                at,
-                button: which,
-                count,
-            } => {
-                if let Some(at) = at {
-                    move_to(*at)?;
-                    pause(15);
-                }
-                for _ in 0..*count {
-                    button(*which, true)?;
-                    pause(8);
-                    button(*which, false)?;
-                    pause(8);
-                }
-            }
-            Action::Button {
-                button: which,
-                down,
-            } => button(*which, *down)?,
-            Action::Drag {
-                from,
-                to,
-                button: which,
-            } => {
-                move_to(*from)?;
-                pause(30);
-                button(*which, true)?;
-                pause(60);
-                const STEPS: u32 = 16;
-                let mut moved = Ok(());
-                for step in 1..=STEPS {
-                    let t = f64::from(step) / f64::from(STEPS);
-                    moved = move_to(Point::new(
-                        from.x + (to.x - from.x) * t,
-                        from.y + (to.y - from.y) * t,
-                    ));
-                    if moved.is_err() {
-                        break;
-                    }
-                    pause(12);
-                }
-                pause(60);
-                // The button goes up whatever happened: none is left held.
-                let released = button(*which, false);
-                moved.and(released)?;
-            }
-            Action::Scroll { at, dx, dy } => {
-                if let Some(at) = at {
-                    move_to(*at)?;
-                    pause(15);
-                }
-                // Windows counts up and right as positive.
-                if *dy != 0 {
-                    send(&[mouse(MOUSEEVENTF_WHEEL, 0, 0, -dy * WHEEL_DELTA)])?;
-                }
-                if *dx != 0 {
-                    send(&[mouse(MOUSEEVENTF_HWHEEL, 0, 0, dx * WHEEL_DELTA)])?;
-                }
-            }
-            Action::Type { text } => self::text(text)?,
-            Action::Keys { chord } => {
-                let chord =
-                    Chord::parse(chord, false).map_err(|e| Failure::invalid(e.to_string()))?;
-                self::chord(chord)?;
-            }
-            Action::Wait { ms } => pause(u64::from(*ms)),
-        }
-        performed += 1;
-    }
-    Ok(performed)
 }
 
 fn press(vk: u16, down: bool) -> INPUT {
@@ -214,61 +91,207 @@ fn held(modifiers: Modifiers) -> Vec<u16> {
     held
 }
 
-pub(super) fn chord(chord: Chord) -> Result<(), Failure> {
-    let held = held(chord.modifiers);
-    let mut inputs: Vec<INPUT> = held.iter().map(|&vk| press(vk, true)).collect();
-    if let Some(name) = chord.key {
-        let vk = virtual_key(name);
-        inputs.push(press(vk, true));
-        inputs.push(press(vk, false));
-    }
-    inputs.extend(held.iter().rev().map(|&vk| press(vk, false)));
-    let sent = send(&inputs);
-    if sent.is_err() {
-        // SendInput may have taken only the first events: let every
-        // modifier go, so none is left held.
-        let ups: Vec<INPUT> = held.iter().rev().map(|&vk| press(vk, false)).collect();
-        let _ = send(&ups);
-    }
-    sent
+/// One request's input. What it injected so far decides what a refusal
+/// means: refused before anything went in, the input is the system's to
+/// refuse (UIPI keeps a process from an elevated window, and another desktop
+/// takes none), and the remote desktop's helper may do it instead; refused
+/// after, part of it happened, and nothing is done again.
+pub(super) struct Injector {
+    injected: bool,
 }
 
-fn text(text: &str) -> Result<(), Failure> {
-    let mut run: Vec<INPUT> = Vec::with_capacity(TEXT_RUN * 2);
-    let flush = |run: &mut Vec<INPUT>| -> Result<(), Failure> {
+impl Injector {
+    pub(super) fn new() -> Self {
+        Self { injected: false }
+    }
+
+    fn send(&mut self, inputs: &[INPUT]) -> Result<(), Failure> {
+        // SAFETY: initialised `INPUT`s and their size, as the call requires.
+        let sent = unsafe { SendInput(inputs, size_of::<INPUT>() as i32) } as usize;
+        if sent == inputs.len() {
+            self.injected |= sent > 0;
+            return Ok(());
+        }
+        if sent == 0 && !self.injected {
+            return Err(Failure::new(
+                FailureKind::PermissionDenied,
+                "Windows refused the input: an elevated window or another desktop has it",
+            ));
+        }
+        self.injected = true;
+        Err(Failure::failed("SendInput took only part of the input"))
+    }
+
+    fn move_to(&mut self, at: Point) -> Result<(), Failure> {
+        // SAFETY: plain metrics reads.
+        let (left, top, width, height) = unsafe {
+            (
+                GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN),
+                GetSystemMetrics(SM_CXVIRTUALSCREEN).max(2),
+                GetSystemMetrics(SM_CYVIRTUALSCREEN).max(2),
+            )
+        };
+        let normal = |value: f64, origin: i32, side: i32| {
+            (((value - f64::from(origin)) * 65535.0) / f64::from(side - 1))
+                .round()
+                .clamp(0.0, 65535.0) as i32
+        };
+        self.send(&[mouse(
+            MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+            normal(at.x, left, width),
+            normal(at.y, top, height),
+            0,
+        )])
+    }
+
+    fn button(&mut self, button: MouseButton, down: bool) -> Result<(), Failure> {
+        let flags = match (button, down) {
+            (MouseButton::Left, true) => MOUSEEVENTF_LEFTDOWN,
+            (MouseButton::Left, false) => MOUSEEVENTF_LEFTUP,
+            (MouseButton::Right, true) => MOUSEEVENTF_RIGHTDOWN,
+            (MouseButton::Right, false) => MOUSEEVENTF_RIGHTUP,
+            (MouseButton::Middle, true) => MOUSEEVENTF_MIDDLEDOWN,
+            (MouseButton::Middle, false) => MOUSEEVENTF_MIDDLEUP,
+        };
+        self.send(&[mouse(flags, 0, 0, 0)])
+    }
+
+    pub(super) fn perform(&mut self, actions: &[Action]) -> Result<u32, Failure> {
+        let mut performed = 0;
+        for action in actions {
+            match action {
+                Action::Move { at } => self.move_to(*at)?,
+                Action::Click { at, button, count } => {
+                    if let Some(at) = at {
+                        self.move_to(*at)?;
+                        pause(15);
+                    }
+                    for _ in 0..*count {
+                        self.button(*button, true)?;
+                        pause(8);
+                        self.button(*button, false)?;
+                        pause(8);
+                    }
+                }
+                Action::Button { button, down } => self.button(*button, *down)?,
+                Action::Drag { from, to, button } => self.drag(*from, *to, *button)?,
+                Action::Scroll { at, dx, dy } => {
+                    if let Some(at) = at {
+                        self.move_to(*at)?;
+                        pause(15);
+                    }
+                    // Windows counts up and right as positive.
+                    if *dy != 0 {
+                        self.send(&[mouse(MOUSEEVENTF_WHEEL, 0, 0, -dy * WHEEL_DELTA)])?;
+                    }
+                    if *dx != 0 {
+                        self.send(&[mouse(MOUSEEVENTF_HWHEEL, 0, 0, dx * WHEEL_DELTA)])?;
+                    }
+                }
+                Action::Type { text } => self.text(text)?,
+                Action::Keys { chord } => {
+                    let chord =
+                        Chord::parse(chord, false).map_err(|e| Failure::invalid(e.to_string()))?;
+                    self.chord(chord)?;
+                }
+                Action::Wait { ms } => pause(u64::from(*ms)),
+            }
+            performed += 1;
+        }
+        Ok(performed)
+    }
+
+    fn drag(&mut self, from: Point, to: Point, button: MouseButton) -> Result<(), Failure> {
+        self.move_to(from)?;
+        pause(30);
+        self.button(button, true)?;
+        pause(60);
+        const STEPS: u32 = 16;
+        let mut moved = Ok(());
+        for step in 1..=STEPS {
+            let t = f64::from(step) / f64::from(STEPS);
+            moved = self.move_to(Point::new(
+                from.x + (to.x - from.x) * t,
+                from.y + (to.y - from.y) * t,
+            ));
+            if moved.is_err() {
+                break;
+            }
+            pause(12);
+        }
+        pause(60);
+        // The button goes up whatever happened: none is left held.
+        let released = self.button(button, false);
+        moved.and(released)
+    }
+
+    pub(super) fn chord(&mut self, chord: Chord) -> Result<(), Failure> {
+        let held = held(chord.modifiers);
+        let mut inputs: Vec<INPUT> = held.iter().map(|&vk| press(vk, true)).collect();
+        if let Some(name) = chord.key {
+            let vk = virtual_key(name);
+            inputs.push(press(vk, true));
+            inputs.push(press(vk, false));
+        }
+        inputs.extend(held.iter().rev().map(|&vk| press(vk, false)));
+        let sent = self.send(&inputs);
+        if sent.is_err() {
+            // SendInput may have taken only the first events: let every
+            // modifier go, so none is left held.
+            let ups: Vec<INPUT> = held.iter().rev().map(|&vk| press(vk, false)).collect();
+            // SAFETY: initialised `INPUT`s and their size.
+            let _ = unsafe { SendInput(&ups, size_of::<INPUT>() as i32) };
+        }
+        sent
+    }
+
+    fn text(&mut self, text: &str) -> Result<(), Failure> {
+        let mut run: Vec<INPUT> = Vec::with_capacity(TEXT_RUN * 2);
+        for c in text.chars() {
+            let named = match c {
+                '\n' => Some(KeyName::Enter),
+                '\t' => Some(KeyName::Tab),
+                '\r' => continue,
+                _ => None,
+            };
+            if let Some(name) = named {
+                self.flush(&mut run)?;
+                self.chord(Chord {
+                    modifiers: Modifiers::default(),
+                    key: Some(name),
+                })?;
+                continue;
+            }
+            let mut units = [0u16; 2];
+            for &unit in c.encode_utf16(&mut units).iter() {
+                run.push(key(0, unit, KEYEVENTF_UNICODE));
+                run.push(key(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
+            }
+            if run.len() >= TEXT_RUN * 2 {
+                self.flush(&mut run)?;
+            }
+        }
+        self.flush(&mut run)
+    }
+
+    fn flush(&mut self, run: &mut Vec<INPUT>) -> Result<(), Failure> {
         if run.is_empty() {
             return Ok(());
         }
-        send(run)?;
+        self.send(run)?;
         run.clear();
         pause(4);
         Ok(())
-    };
-    for c in text.chars() {
-        let named = match c {
-            '\n' => Some(KeyName::Enter),
-            '\t' => Some(KeyName::Tab),
-            '\r' => continue,
-            _ => None,
-        };
-        if let Some(name) = named {
-            flush(&mut run)?;
-            chord(Chord {
-                modifiers: Modifiers::default(),
-                key: Some(name),
-            })?;
-            continue;
-        }
-        let mut units = [0u16; 2];
-        for &unit in c.encode_utf16(&mut units).iter() {
-            run.push(key(0, unit, KEYEVENTF_UNICODE));
-            run.push(key(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
-        }
-        if run.len() >= TEXT_RUN * 2 {
-            flush(&mut run)?;
-        }
     }
-    flush(&mut run)
+}
+
+pub(super) fn perform(actions: &[Action]) -> Result<u32, Failure> {
+    Injector::new().perform(actions)
+}
+
+pub(super) fn chord(chord: Chord) -> Result<(), Failure> {
+    Injector::new().chord(chord)
 }
 
 /// The US-layout virtual key of `name`.

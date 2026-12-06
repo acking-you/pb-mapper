@@ -115,6 +115,8 @@ pub struct ComputerHost {
     registration: Option<Registration>,
     cancel: CancellationToken,
     accept: Option<tokio::task::JoinHandle<()>>,
+    /// Drops the GUI calls still queued when the host stops.
+    gui_stopped: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl ComputerHost {
@@ -144,6 +146,7 @@ impl ComputerHost {
         let acceptor = identity.acceptor_for(ALPN).map_err(StartError::Identity)?;
         let (fingerprint, token) = identity.grant().map_err(StartError::Identity)?;
         let gui = GuiLane::start(factory).map_err(StartError::Backend)?;
+        let gui_stopped = gui.stopper();
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .map_err(StartError::Listen)?;
@@ -187,6 +190,7 @@ impl ComputerHost {
             registration: Some(registration),
             cancel,
             accept: Some(accept),
+            gui_stopped,
         })
     }
 
@@ -206,7 +210,7 @@ impl ComputerHost {
 
     /// Withdraw the service, close every connection and kill every job.
     pub async fn stop(mut self) -> Result<(), pb_mapper_client::sdk::Error> {
-        self.cancel.cancel();
+        self.halt();
         if let Some(accept) = self.accept.take() {
             let _ = accept.await;
         }
@@ -217,9 +221,19 @@ impl ComputerHost {
     }
 }
 
+impl ComputerHost {
+    /// Nothing queued for the screen runs from now on, and every connection
+    /// ends.
+    fn halt(&self) {
+        self.gui_stopped
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.cancel.cancel();
+    }
+}
+
 impl Drop for ComputerHost {
     fn drop(&mut self) {
-        self.cancel.cancel();
+        self.halt();
     }
 }
 
@@ -404,7 +418,13 @@ async fn dispatch(state: &State, request: Request, data: &[u8]) -> Result<Reply,
         Request::Input(request) => state.gui.call(GuiCall::Input(request)).await,
         Request::Windows(request) => state.gui.call(GuiCall::Windows(request)).await,
         Request::Focus(request) => state.gui.call(GuiCall::Focus(request)).await,
-        Request::Launch(request) => state.gui.call(GuiCall::Launch(request)).await,
+        Request::Launch(request) => {
+            // Arguments make a launch a command line (`cmd.exe /c …`).
+            if !request.args.is_empty() {
+                allowed(options.shell, "launching with arguments, like the shell,")?;
+            }
+            state.gui.call(GuiCall::Launch(request)).await
+        }
         Request::UiTree(request) => state.gui.call(GuiCall::UiTree(request)).await,
         Request::UiAct(request) => state.gui.call(GuiCall::UiAct(request)).await,
         Request::Exec(request) => {

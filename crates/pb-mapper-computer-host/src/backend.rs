@@ -9,6 +9,8 @@ use pb_mapper_computer_proto::{
     InputReply, InputRequest, LaunchReply, LaunchRequest, Permissions, ScreenshotRequest,
     UiActReply, UiActRequest, UiTree, UiTreeRequest, WindowInfo, WindowsReply, WindowsRequest,
 };
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
@@ -99,6 +101,8 @@ const GUI_WAIT: Duration = Duration::from_secs(120);
 #[derive(Clone)]
 pub(crate) struct GuiLane {
     sender: mpsc::Sender<Job>,
+    /// Set when the host stops: what is still queued is dropped, not run.
+    stopped: Arc<AtomicBool>,
 }
 
 impl GuiLane {
@@ -111,6 +115,8 @@ impl GuiLane {
     {
         let (sender, mut receiver) = mpsc::channel::<Job>(LANE_DEPTH);
         let (ready, started) = std::sync::mpsc::sync_channel(1);
+        let stopped = Arc::new(AtomicBool::new(false));
+        let halt = Arc::clone(&stopped);
         std::thread::Builder::new()
             .name("pb-mapper-computer-gui".into())
             .spawn(move || {
@@ -125,6 +131,17 @@ impl GuiLane {
                     }
                 };
                 while let Some(Job { call, answer }) = receiver.blocking_recv() {
+                    // A call whose caller left (its connection closed, its
+                    // wait ran out) or whose host stopped is not run: input
+                    // must not land after the owner ended the session.
+                    if answer.is_closed() {
+                        continue;
+                    }
+                    if halt.load(Ordering::Acquire) {
+                        let _ =
+                            answer.send(Err(Failure::failed("the computer service is stopping")));
+                        continue;
+                    }
                     let _ = answer.send(run(&mut backend, call));
                 }
             })
@@ -132,7 +149,12 @@ impl GuiLane {
         started
             .recv()
             .map_err(|_| Failure::failed("the GUI thread ended while starting"))??;
-        Ok(Self { sender })
+        Ok(Self { sender, stopped })
+    }
+
+    /// What stops the lane: once set, every queued call is dropped unrun.
+    pub fn stopper(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.stopped)
     }
 
     pub async fn call(&self, call: GuiCall) -> Result<Reply, Failure> {
@@ -203,5 +225,87 @@ fn run<B: ComputerBackend>(backend: &mut B, call: GuiCall) -> Result<Reply, Fail
         }
         GuiCall::UiTree(request) => Reply::ok(&backend.ui_tree(&request)?),
         GuiCall::UiAct(request) => Reply::ok(&backend.ui_act(&request)?),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pb_mapper_computer_proto::{Action, Point};
+    use std::sync::Mutex;
+
+    /// Records its input; the first call takes a while.
+    struct Slow(Arc<Mutex<Vec<u32>>>);
+
+    impl ComputerBackend for Slow {
+        fn info(&mut self) -> BackendInfo {
+            BackendInfo::default()
+        }
+        fn screenshot(&mut self, _: &ScreenshotRequest) -> Result<Picture, Failure> {
+            Err(Failure::unsupported("no screen"))
+        }
+        fn input(&mut self, request: &InputRequest) -> Result<u32, Failure> {
+            let mut seen = self.0.lock().unwrap();
+            if seen.is_empty() {
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            seen.push(request.actions.len() as u32);
+            Ok(0)
+        }
+        fn windows(&mut self, _: &WindowsRequest) -> Result<Vec<WindowInfo>, Failure> {
+            Ok(Vec::new())
+        }
+        fn focus(&mut self, _: &FocusRequest) -> Result<(), Failure> {
+            Ok(())
+        }
+        fn launch(&mut self, _: &LaunchRequest) -> Result<LaunchReply, Failure> {
+            Ok(LaunchReply { pid: None })
+        }
+        fn ui_tree(&mut self, _: &UiTreeRequest) -> Result<UiTree, Failure> {
+            Err(Failure::unsupported("no tree"))
+        }
+        fn ui_act(&mut self, _: &UiActRequest) -> Result<UiActReply, Failure> {
+            Err(Failure::unsupported("no tree"))
+        }
+    }
+
+    fn input(n: usize) -> GuiCall {
+        GuiCall::Input(InputRequest {
+            actions: vec![
+                Action::Move {
+                    at: Point::new(1.0, 1.0)
+                };
+                n
+            ],
+        })
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn queued_input_whose_caller_left_or_whose_host_stopped_never_runs() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&seen);
+        let lane = GuiLane::start(move || Ok(Slow(recorded))).unwrap();
+        // The first call holds the thread; the second's caller gives up.
+        let first = tokio::spawn({
+            let lane = lane.clone();
+            async move { lane.call(input(1)).await }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let abandoned = tokio::spawn({
+            let lane = lane.clone();
+            async move { lane.call(input(2)).await }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        abandoned.abort();
+        // The third is queued when the host stops.
+        let stopped = tokio::spawn({
+            let lane = lane.clone();
+            async move { lane.call(input(3)).await }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        lane.stopper().store(true, Ordering::Release);
+        assert!(first.await.unwrap().is_ok());
+        assert!(stopped.await.unwrap().is_err());
+        assert_eq!(*seen.lock().unwrap(), vec![1]);
     }
 }

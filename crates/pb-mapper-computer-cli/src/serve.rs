@@ -28,10 +28,11 @@ pub(crate) struct ServeArgs {
     /// A local TCP port a controller may reach through `proxy`, such as 22 for ssh. Repeatable.
     #[arg(long)]
     forward: Vec<u16>,
-    /// Refuse commands and background jobs.
+    /// Refuse commands, background jobs and launches with arguments. Not a
+    /// sandbox: whoever drives the screen can still open a terminal.
     #[arg(long)]
     no_shell: bool,
-    /// Refuse reading and writing files.
+    /// Refuse reading and writing files. Not a sandbox either.
     #[arg(long)]
     no_files: bool,
     /// Do not keep the identity: a new invitation every start.
