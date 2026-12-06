@@ -1,12 +1,11 @@
 //! How results read to a model: short, regular text, and images.
 
-use base64::Engine;
+use crate::reply::{Image, Part};
 use pb_mapper_computer_agent::{ActionReport, Shot, Tier};
 use pb_mapper_computer_agent::{Match, TextBox};
 use pb_mapper_computer_proto::{
     EntryKind, ExecReply, JobInfo, JobOutputReply, ListDirReply, UiTree, WindowInfo,
 };
-use serde_json::{Value, json};
 use std::fmt::Write;
 
 /// `bytes` as text when they are UTF-8 but for a character cut at the end,
@@ -34,10 +33,6 @@ pub(super) fn utf8_window(bytes: &[u8], cut_front: bool) -> Option<(usize, &str)
     }
 }
 
-pub(super) fn text(text: String) -> Value {
-    json!({ "type": "text", "text": text })
-}
-
 fn tier(tier: Tier) -> &'static str {
     match tier {
         Tier::Native => "computer service",
@@ -45,7 +40,8 @@ fn tier(tier: Tier) -> &'static str {
     }
 }
 
-pub(super) fn shot(shot: &Shot) -> Vec<Value> {
+/// The picture, then what it is.
+pub(super) fn shot(shot: &Shot) -> Vec<Part> {
     let mut caption = format!(
         "capture {} · {}x{} · via {}",
         shot.capture,
@@ -58,12 +54,11 @@ pub(super) fn shot(shot: &Shot) -> Vec<Value> {
     }
     caption.push_str(" · x/y in other tools are pixels of this picture");
     vec![
-        json!({
-            "type": "image",
-            "data": base64::engine::general_purpose::STANDARD.encode(&shot.bytes),
-            "mimeType": shot.format.mime(),
+        Part::Image(Image {
+            mime: shot.format.mime(),
+            bytes: shot.bytes.clone(),
         }),
-        text(caption),
+        Part::Text(caption),
     ]
 }
 

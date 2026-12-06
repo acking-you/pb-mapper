@@ -1,0 +1,95 @@
+//! MCP's Streamable HTTP transport as a server of tools needs it: one
+//! JSON-RPC message a POST, answered as JSON (202 to a notification); a
+//! session id from `initialize`, which a client then sends back and may end
+//! with DELETE; no event stream, so GET is 405.
+
+use crate::routes::{Body, empty, json, read_body, refusal};
+use crate::server::Shared;
+use hyper::body::Incoming;
+use hyper::header::HeaderValue;
+use hyper::{Request, Response, StatusCode};
+use pb_mapper_computer_mcp::{
+    INVALID_REQUEST, PARSE_ERROR, Scope, handle, rpc_error, version_supported,
+};
+use serde_json::Value;
+
+const SESSION: &str = "mcp-session-id";
+const VERSION: &str = "mcp-protocol-version";
+
+fn header<'a, B>(request: &'a Request<B>, name: &str) -> Option<&'a str> {
+    request
+        .headers()
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+}
+
+pub(crate) async fn post(shared: &Shared, request: Request<Incoming>) -> Response<Body> {
+    if header(&request, VERSION).is_some_and(|version| !version_supported(version)) {
+        return json(
+            StatusCode::BAD_REQUEST,
+            &rpc_error(
+                Value::Null,
+                INVALID_REQUEST,
+                "unsupported MCP-Protocol-Version",
+            ),
+        );
+    }
+    let session = header(&request, SESSION).map(str::to_owned);
+    let body = match read_body(request, shared.max_body).await {
+        Ok(body) => body,
+        Err(refused) => return *refused,
+    };
+    let Ok(message) = serde_json::from_slice::<Value>(&body) else {
+        return json(
+            StatusCode::BAD_REQUEST,
+            &rpc_error(Value::Null, PARSE_ERROR, "parse error"),
+        );
+    };
+    if !message.is_object() {
+        return json(
+            StatusCode::BAD_REQUEST,
+            &rpc_error(
+                Value::Null,
+                INVALID_REQUEST,
+                "send one JSON-RPC message per request",
+            ),
+        );
+    }
+    let initialize = message.get("method").and_then(Value::as_str) == Some("initialize");
+    if !initialize
+        && let Some(session) = &session
+        && !shared.has_session(session)
+    {
+        let id = message.get("id").cloned().unwrap_or(Value::Null);
+        return json(
+            StatusCode::NOT_FOUND,
+            &rpc_error(id, INVALID_REQUEST, "no such session: initialize again"),
+        );
+    }
+    let _turn = shared.calls.acquire().await;
+    let Some(reply) = handle(Scope::Fleet(shared.fleet.as_ref()), message).await else {
+        return empty(StatusCode::ACCEPTED);
+    };
+    let mut response = json(StatusCode::OK, &reply);
+    if initialize
+        && reply.get("result").is_some()
+        && let Ok(id) = shared.open_session()
+        && let Ok(id) = HeaderValue::from_str(&id)
+    {
+        response.headers_mut().insert(SESSION, id);
+    }
+    response
+}
+
+/// Ends the session the request names.
+pub(crate) fn delete<B>(shared: &Shared, request: &Request<B>) -> Response<Body> {
+    match header(request, SESSION) {
+        None => refusal(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            "name the session to end in Mcp-Session-Id",
+        ),
+        Some(session) if shared.close_session(session) => empty(StatusCode::NO_CONTENT),
+        Some(_) => refusal(StatusCode::NOT_FOUND, "not_found", "no such session"),
+    }
+}

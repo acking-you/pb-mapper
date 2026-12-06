@@ -114,6 +114,8 @@ fn json(value: impl serde::Serialize) -> Value {
 }
 
 mod background;
+#[cfg(any(target_os = "macos", windows))]
+mod computer_use;
 mod connect;
 mod host;
 mod viewer;

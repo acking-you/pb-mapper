@@ -1,0 +1,257 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:pb_mapper_ui/src/common/l10n_extension.dart';
+import 'package:pb_mapper_ui/src/pages/remote/agents/agent_snippets.dart';
+import 'package:pb_mapper_ui/src/pages/remote/agents/agent_widgets.dart';
+import 'package:pb_mapper_ui/src/pages/remote/remote_format.dart';
+import 'package:pb_mapper_ui/src/shell/app_scope.dart';
+import 'package:pb_mapper_ui/src/state/computer_use_store.dart';
+import 'package:pb_mapper_ui/src/theme/app_icons.dart';
+import 'package:pb_mapper_ui/src/theme/app_theme.dart';
+import 'package:pb_mapper_ui/src/theme/fonts.dart';
+import 'package:pb_mapper_ui/src/theme/metrics.dart';
+import 'package:pb_mapper_ui/src/widgets/surfaces.dart';
+
+/// Connect an agent: what to paste into Claude Code, an MCP client's
+/// settings, or a script, each ready to copy with the token in it. The
+/// panel opens over the app's scope, so it is handed the store.
+Future<void> showConnectAgent(BuildContext context) {
+  final store = AppScope.of(context).computerUse;
+  return showAdaptivePanel<void>(
+    context: context,
+    maxWidth: 680,
+    builder: (_) => ConnectAgentPanel(store: store),
+  );
+}
+
+/// The snippets, with the token masked until asked for; Copy always copies
+/// the real one.
+class ConnectAgentPanel extends StatefulWidget {
+  const ConnectAgentPanel({super.key, required this.store});
+
+  final ComputerUseStore store;
+
+  @override
+  State<ConnectAgentPanel> createState() => _ConnectAgentPanelState();
+}
+
+class _ConnectAgentPanelState extends State<ConnectAgentPanel> {
+  bool _showToken = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final store = widget.store;
+    return ListenableBuilder(
+      listenable: store,
+      builder: (context, _) {
+        final l10n = context.l10n;
+        final scheme = Theme.of(context).colorScheme;
+        final gateway = store.gateway;
+        final url = gateway.url, mcpUrl = gateway.mcpUrl;
+        final token = gateway.token;
+        final shown = token == null
+            ? null
+            : _showToken
+            ? token
+            : maskToken(token);
+        final computerId = store.computers.firstOrNull?.id ?? 'COMPUTER_ID';
+        final comments = (
+          list: l10n.agentsRestList,
+          screenshot: l10n.agentsRestScreenshot,
+          click: l10n.agentsRestClick,
+        );
+        return Padding(
+          key: const Key('agents-connect-panel'),
+          padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      l10n.agentsConnect,
+                      style: const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    key: const Key('agents-connect-close'),
+                    tooltip: l10n.close,
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: const Icon(AppIcons.close, size: AppIconSize.button),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                l10n.agentsConnectIntro,
+                style: TextStyle(
+                  fontSize: 13,
+                  height: 1.5,
+                  color: quietText(scheme),
+                ),
+              ),
+              if (url == null ||
+                  mcpUrl == null ||
+                  token == null ||
+                  shown == null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 16),
+                  child: Text(l10n.agentsStateOff),
+                )
+              else ...[
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: TextButton.icon(
+                    key: const Key('agents-snippets-reveal'),
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                    ),
+                    onPressed: () => setState(() => _showToken = !_showToken),
+                    icon: Icon(
+                      _showToken ? AppIcons.hide : AppIcons.show,
+                      size: AppIconSize.inline,
+                    ),
+                    label: Text(
+                      _showToken ? l10n.agentsHideToken : l10n.agentsShowToken,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 4),
+                _Snippet(
+                  id: 'claude',
+                  title: 'Claude Code',
+                  help: l10n.agentsSnippetClaudeHelp,
+                  shown: AgentSnippets.claudeCode(mcpUrl: mcpUrl, token: shown),
+                  copied: AgentSnippets.claudeCode(
+                    mcpUrl: mcpUrl,
+                    token: token,
+                  ),
+                ),
+                const SizedBox(height: 18),
+                _Snippet(
+                  id: 'mcp',
+                  title: l10n.agentsSnippetMcpTitle,
+                  help: l10n.agentsSnippetMcpHelp,
+                  shown: AgentSnippets.mcpJson(mcpUrl: mcpUrl, token: shown),
+                  copied: AgentSnippets.mcpJson(mcpUrl: mcpUrl, token: token),
+                ),
+                const SizedBox(height: 18),
+                _Snippet(
+                  id: 'rest',
+                  title: 'REST',
+                  help: l10n.agentsSnippetRestHelp,
+                  shown: AgentSnippets.rest(
+                    url: url,
+                    token: shown,
+                    computerId: computerId,
+                    comments: comments,
+                  ),
+                  copied: AgentSnippets.rest(
+                    url: url,
+                    token: token,
+                    computerId: computerId,
+                    comments: comments,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// One way to set an agent up: what it is for, and the text in a code
+/// plate, wrapped so all of it shows; Copy takes it as it is.
+class _Snippet extends StatelessWidget {
+  const _Snippet({
+    required this.id,
+    required this.title,
+    required this.help,
+    required this.shown,
+    required this.copied,
+  });
+
+  final String id, title, help;
+
+  /// [shown] carries the token as the panel shows it; [copied] the real one.
+  final String shown, copied;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final scheme = Theme.of(context).colorScheme;
+    return Column(
+      key: Key('agents-snippet-$id'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: const TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    help,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      height: 1.45,
+                      color: quietText(scheme),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 10),
+            OutlinedButton.icon(
+              key: Key('agents-snippet-$id-copy'),
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size(0, 32),
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(kControlRadius),
+                ),
+                textStyle: buttonLabel(context, 13, weight: FontWeight.w400),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              onPressed: () => unawaited(
+                copyForAgents(context, copied, l10n.agentsSnippetCopied),
+              ),
+              icon: const Icon(AppIcons.copy, size: AppIconSize.inline),
+              label: Text(l10n.copy),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: codeSurface(scheme),
+            borderRadius: BorderRadius.circular(kRowRadius),
+          ),
+          child: Text(
+            shown,
+            key: Key('agents-snippet-$id-text'),
+            style: mono(fontSize: 12, height: 1.55),
+          ),
+        ),
+      ],
+    );
+  }
+}

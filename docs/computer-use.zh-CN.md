@@ -46,8 +46,9 @@ pb-mapper-computer serve                              pb-mapper-computer mcp  �
 | `pb-mapper-computer-host` | 被操作端：服务、GUI 线程、转发；本身不调用系统 API |
 | `pb-mapper-computer-ocr` | 文字识别（macOS 控制端用 Vision）与点击匹配规则 |
 | `pb-mapper-computer-agent` | 控制端：`Remote` 客户端、`DesktopLink`（无解码器的远程桌面观看者，取 JPEG）、`Driver` 回退链 |
-| `pb-mapper-computer-mcp` | MCP 服务器（stdio） |
-| `pb-mapper-computer-cli` | 二进制 `pb-mapper-computer`：`serve`、`mcp`、`exec`、`proxy`、`screenshot`、`status` |
+| `pb-mapper-computer-mcp` | MCP 工具：目录、结构化结果、与传输无关的 JSON-RPC 处理（stdio 服务一台电脑） |
+| `pb-mapper-computer-gateway` | 网关：本机 agent 可用的一组电脑（Fleet），127.0.0.1 上的 MCP（Streamable HTTP）与 REST |
+| `pb-mapper-computer-cli` | 二进制 `pb-mapper-computer`：`serve`、`mcp`、`gateway`、`exec`、`proxy`、`screenshot`、`status` |
 
 computer 服务与远程桌面共用一个 `HostIdentity`：同一张证书、同一个令牌，靠不同的 ALPN
 （`pb-mapper/computer/1` 与 `pb-mapper/desktop/2`）区分，互相握手即失败。`pbc1.` 邀请里装着
@@ -139,6 +140,50 @@ ssh -o ProxyCommand='pb-mapper-computer proxy --port 22' user@win-dev
 `exec` 在主机的交互会话里运行，所以启动的 GUI 程序会出现在桌面上——这是它比 Windows 上经 OpenSSH
 （session 0）启动更适合图形调试的地方；长期运行的被测程序用 `start_job`，再用 `job` 按偏移读输出。
 
+## 网关：一组电脑，MCP over HTTP 与 REST
+
+`pb-mapper-computer mcp` 经 stdio 服务一台电脑；网关（`pb-mapper-computer-gateway`）在
+127.0.0.1 上同时服务多台：
+
+| 路径 | 作用 |
+| --- | --- |
+| `POST /mcp` | MCP Streamable HTTP：每个 POST 一条 JSON-RPC 消息，JSON 应答（通知回 202）；`initialize` 发 `Mcp-Session-Id`，`DELETE /mcp` 结束会话；没有事件流，`GET /mcp` 回 405。每个工具多一个必填的 `computer`（id 或名字），另有 `list_computers` |
+| `GET /v1/computers`、`GET /v1/tools` | 电脑列表；工具的 schema（不含 `computer`） |
+| `POST /v1/computers/{id}/tools/{tool}` | 请求体就是该 MCP 工具的参数；成功 `{"ok":true,"result","text","images":[{"mime","data"}]}`，失败 `{"ok":false,"error":{"kind","message"}}`，HTTP 状态随 kind（`invalid_request` 400、`not_found` 404、`stale` 409、`unreachable` 502……） |
+| `POST /v1/computers/{id}/check` | 两条路径各自是否可用 |
+| `GET /health` | 不需要令牌 |
+
+安全：只监听 127.0.0.1；除 `/health` 外都要 `Authorization: Bearer <令牌>`（常量时间比较，随机 32
+字节）；`Host` 必须是本机回环名加网关端口，带 `Origin` 的请求只接受回环页面（MCP 规范要求的
+DNS rebinding 防护）；请求体、连接数、并发调用数与会话数都有上限。
+
+一台电脑凭 `pbd1.` 就能用：它的 computer 服务是同名的 `computer:<name>`，同一证书与令牌
+（`computer_from_desktop`）；那边没开 computer 服务时，连接很快失败，agent 改走远程桌面（截图、
+输入、文字识别），结果里写明回退原因。
+
+命令行：
+
+```sh
+export PB_MAPPER_SERVER=relay.example.com:7666 MSG_HEADER_KEY=pbmt1_…
+pb-mapper-computer gateway --computer pbc1.… --computer pbd1.…   # 令牌取 PB_MAPPER_GATEWAY_TOKEN，否则生成并打印一次
+claude mcp add --transport http computers http://127.0.0.1:47391/mcp --header "Authorization: Bearer <令牌>"
+```
+
+## App 集成
+
+App 经 `pb_mapper_desktop_call_json` 的 `computer_use_*` op 提供同样的能力（macOS、Windows、Linux；
+Android 与 iOS 上 status 说不支持，其余 op 回 `UNSUPPORTED`）：
+
+- **让 agent 使用本机**（macOS、Windows）：computer 服务与 App 自己的桌面共享同一身份、证书与令牌，
+  名为 `computer:<name>`，只在 App 以“允许控制”共享桌面时运行，随它启停；改为只看、停止共享或
+  交给 Windows 后台服务时随之停止，`blocked` 说明原因。邀请 `pbc1.` 内含桌面的 `pbd1.`。命令与文件
+  各自单独开启，默认关闭。
+- **网关**：默认端口 47391，打开时先监听成功再保存；令牌持久化在只有本用户可读的文件里，可重置。
+- **电脑列表**：本机（computer 服务运行时）、远程桌面记住的电脑（Windows 的保险库，id 与
+  `computers_list` 相同）、为 agent 添加的电脑（`pbc1.` 或 `pbd1.`，也可直接添加当前远程桌面会话的
+  电脑）。添加的电脑封存在单独的文件里（macOS 钥匙串、Windows DPAPI；其他平台只保留到本次运行）。
+- 状态变化（本机服务启停、网关启停、列表变化）发 `computerUse` 变更事件。
+
 ## 权限与限制
 
 - macOS：Accessibility（输入、控件树）与 Screen Recording（截图、窗口标题）要授予运行 `serve` 的
@@ -193,8 +238,8 @@ macOS 27.0，Apple M6，debug 构建，本机 relay（`--relay-only`），同一
 ## 后续
 
 1. 在 Windows 设备上验收：UIA 树与动作、`SendInput` 坐标、`--privileged` 回退到 UAC。
-2. App 集成：作为 `pb_mapper_desktop_call_json` 的新 `op` 在桌面 App 内启动 computer 服务，
-   省去命令行与终端授权。
+2. App 内 computer 服务尚未在 Windows 设备与 Linux 上实测；Windows 后台服务共享桌面时还不能同时提供
+   computer 服务。
 3. 后台投递（不抢焦点、不动真实指针）：macOS SkyLight、Windows `PostMessage`/UIA，按 cua 的
    `would_be_silently_dropped` 矩阵选择。
 4. 控件树增量（`since`）与 `run_steps` 批处理，减少模型往返。

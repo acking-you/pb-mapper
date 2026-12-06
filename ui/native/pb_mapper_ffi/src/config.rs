@@ -182,6 +182,10 @@ pub unsafe extern "C" fn pb_mapper_update_config(
             };
             Ok::<_, CtlError>((moving, reached, carried))
         })?;
+        // The computers agents work are reached the way the settings say.
+        handle
+            .runtime
+            .block_on(crate::computer_use::relay_changed(handle));
         events::emit(events::ChangeKind::Config, None, Origin::Ui);
         Ok(Reply::Data(json!({
             "move": named(moving),

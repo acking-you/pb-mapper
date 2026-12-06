@@ -41,10 +41,12 @@ mod views;
 use runtime::EmbeddedRelay;
 use status::LocalStatusCache;
 pub use status::{force_refresh_server_status, get_server_status_detail, get_service_conns};
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+pub use stored::ComputerUseConfig;
 pub(crate) use stored::map_when_needed;
 pub use stored::{
-    AppConfig, ClientConfigData, ClientConfigStore, DirectOptions, ServiceConfigData,
-    ServiceConfigStore,
+    AppConfig, ClientConfigData, ClientConfigStore, DEFAULT_GATEWAY_PORT, DirectOptions,
+    ServiceConfigData, ServiceConfigStore,
 };
 pub(crate) use tunnel::TunnelHandle;
 use tunnel::TunnelRuntime;

@@ -643,6 +643,42 @@ pub(crate) async fn call(handle: &PbMapperHandle, request: Value) -> Result<Valu
     .await?
 }
 
+/// A remembered computer as computer use lists it.
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+pub(crate) struct Remembered {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) invitation: Invitation,
+}
+
+/// The remembered computers, for computer use: none where there is no
+/// vault, and none while it is locked or cannot be read.
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+pub(crate) async fn remembered(handle: &PbMapperHandle) -> Vec<Remembered> {
+    let directory = handle.state.lock().await.desktop_config_dir();
+    crate::desktop::blocking(move || {
+        let mut slot = VAULT.lock();
+        let Ok(vault) = open(&mut slot, &directory, PLATFORM) else {
+            return Vec::new();
+        };
+        vault
+            .computers()
+            .map(|computers| {
+                computers
+                    .iter()
+                    .map(|computer| Remembered {
+                        id: computer.record.id.clone(),
+                        name: computer.record.name.clone(),
+                        invitation: computer.invitation.clone(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+    .await
+    .unwrap_or_default()
+}
+
 /// The invitation remembered under `id`, for `connect`. A locked or
 /// unreadable vault is `VAULT_UNAVAILABLE`, never a retryable failure.
 pub(crate) async fn invitation_for(

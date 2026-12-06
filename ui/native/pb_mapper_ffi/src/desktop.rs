@@ -30,6 +30,10 @@ use background::{
     BackgroundCache, BackgroundVerb, HelperVerb, background_action, enable_host, helper_action,
     revoke_background, start_background,
 };
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+pub(crate) use host::DesktopShare;
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) use host::LocalShare;
 use host::{
     HostChange, HostSlot, HostStart, Start, host_end_session, host_permission, host_restore,
     host_restore_display_mode, host_status, host_stop, restart_host, revoke_trust_with_background,
@@ -160,6 +164,35 @@ enum Request {
     Disconnect,
 }
 
+impl Request {
+    /// Whether the op may start, stop or restart this app's desktop host, or
+    /// allow or withdraw control: what computer use follows.
+    fn moves_host(&self) -> bool {
+        match self {
+            Self::HostEnable { .. }
+            | Self::HelperAction { .. }
+            | Self::BackgroundAction { .. }
+            | Self::HostStart(_)
+            | Self::HostStop { .. }
+            | Self::HostPermission { .. }
+            | Self::HostRestore
+            | Self::HostSetDisplay { .. }
+            | Self::HostRename { .. }
+            | Self::TrustRevoke => true,
+            Self::Capabilities
+            | Self::SetKeepAwake { .. }
+            | Self::HostStatus
+            | Self::TrustStatus
+            | Self::HostRestoreDisplayMode
+            | Self::HostEndSession
+            | Self::HostRequestPermission { .. }
+            | Self::InspectInvitation { .. }
+            | Self::Connect(_)
+            | Self::Disconnect => false,
+        }
+    }
+}
+
 /// The namespace the process credential owns, if there is one.
 fn credential_namespace() -> Option<u64> {
     get_process_credential()
@@ -220,18 +253,34 @@ pub unsafe extern "C" fn pb_mapper_desktop_call_json(
         }
         let request = serde_json::from_str::<Value>(&text)
             .map_err(|_| CtlError::invalid_argument("invalid desktop request"))?;
-        // The remembered computers have their own strict request type.
-        let reply = if request["op"]
-            .as_str()
-            .is_some_and(|op| op.starts_with("computers_"))
-        {
+        // The remembered computers and computer use have their own strict
+        // request types.
+        let op = request["op"].as_str().unwrap_or_default();
+        let reply = if op.starts_with("computers_") {
+            let reply = handle
+                .runtime
+                .block_on(crate::desktop_computers::call(handle, request));
+            // Computer use lists the remembered computers too.
             handle
                 .runtime
-                .block_on(crate::desktop_computers::call(handle, request))
+                .block_on(crate::computer_use::computers_changed(handle));
+            reply
+        } else if op.starts_with("computer_use_") {
+            handle
+                .runtime
+                .block_on(crate::computer_use::call(handle, request))
         } else {
             let request = serde_json::from_value::<Request>(request)
                 .map_err(|_| CtlError::invalid_argument("invalid desktop request"))?;
-            handle.runtime.block_on(call(handle, request))
+            let moves_host = request.moves_host();
+            let reply = handle.runtime.block_on(call(handle, request));
+            // Computer use runs only beside this app's host, with control.
+            if moves_host {
+                handle
+                    .runtime
+                    .block_on(crate::computer_use::desktop_host_changed(handle));
+            }
+            reply
         };
         reply.map(Reply::Data)
     })

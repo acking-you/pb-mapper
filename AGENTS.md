@@ -49,8 +49,14 @@ Rules for changing this repository. `CLAUDE.md` is a symlink to this file.
   (`pb-mapper/computer/1`), and the agent's fallback is an ordinary desktop
   viewer. Only the mac, win, ocr and shell crates (the latter in
   `process/`) name an OS API, and every GUI call runs on the host's one GUI
-  thread. It ships as the `pb-mapper-computer` binary
-  (`pb-mapper-computer-cli`), never through the relay CLI.
+  thread. `pb-mapper-computer-gateway` (above the MCP crate) serves a
+  fleet of computers to local agents over MCP and REST, on 127.0.0.1 only,
+  behind a bearer token, refusing foreign Host and Origin headers. It ships
+  in the app (the FFI's `computer_use_*` desktop ops) and as the
+  `pb-mapper-computer` binary (`pb-mapper-computer-cli`), never through the
+  relay CLI. The app's computer-use host shares its desktop host's identity
+  and token, so it runs only beside the app's own desktop host with control
+  allowed, and stops with it.
 - The app calls Rust through `ui/native/pb_mapper_ffi`, the Flutter C ABI. A
   call changes on every side at once: the Rust export, the Dart lookup, the
   client interface, its implementation and the test fake. A new relay or

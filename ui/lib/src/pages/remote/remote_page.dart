@@ -4,20 +4,23 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:pb_mapper_ui/src/common/l10n_extension.dart';
 import 'package:pb_mapper_ui/src/pages/remote/add_computer.dart';
+import 'package:pb_mapper_ui/src/pages/remote/agents/agents_section.dart';
 import 'package:pb_mapper_ui/src/pages/remote/computer_list.dart';
 import 'package:pb_mapper_ui/src/pages/remote/computer_list_compact.dart';
 import 'package:pb_mapper_ui/src/pages/remote/host_card.dart';
 import 'package:pb_mapper_ui/src/shell/app_scope.dart';
 import 'package:pb_mapper_ui/src/shell/page_frame.dart';
 import 'package:pb_mapper_ui/src/state/app_store.dart';
+import 'package:pb_mapper_ui/src/state/computer_use_store.dart';
 import 'package:pb_mapper_ui/src/state/desktop_store.dart';
 import 'package:pb_mapper_ui/src/theme/app_icons.dart';
 import 'package:pb_mapper_ui/src/theme/app_theme.dart';
 
-/// Remote desktop: this computer as a host, and the computers it views
-/// (Main, HostSetup, MobileHome). The page itself rebuilds only for its
-/// layout, whether this device can host, and whether any computer is
-/// remembered; each card listens to its own sources.
+/// Remote desktop: this computer as a host, the computers it views (Main,
+/// HostSetup, MobileHome), and what AI agents may use ([AgentsSection]).
+/// The page itself rebuilds only for its layout, whether this device can
+/// host, and whether any computer is remembered; each card listens to its
+/// own sources.
 class RemotePage extends StatefulWidget {
   const RemotePage({super.key});
 
@@ -27,6 +30,9 @@ class RemotePage extends StatefulWidget {
 
 class _RemotePageState extends State<RemotePage> {
   AppStore? _store;
+
+  /// Read on a clock while the page is on screen.
+  ComputerUseStore? _computerUse;
 
   /// The store polls the host for this page while it is mounted, where this
   /// device can host.
@@ -39,6 +45,11 @@ class _RemotePageState extends State<RemotePage> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final computerUse = AppScope.of(context).computerUse;
+    if (!identical(computerUse, _computerUse)) {
+      _computerUse?.unwatch();
+      _computerUse = computerUse..watch();
+    }
     final store = AppScope.of(context).store;
     if (identical(store, _store)) return;
     _detach();
@@ -84,6 +95,7 @@ class _RemotePageState extends State<RemotePage> {
   @override
   void dispose() {
     _detach();
+    _computerUse?.unwatch();
     super.dispose();
   }
 
@@ -126,6 +138,7 @@ class _RemotePageState extends State<RemotePage> {
           const RemoteComputerList(),
           const SizedBox(height: 14),
           _HostUnsupportedNote(_unsupportedReason),
+          const AgentsSection(),
         ];
       } else if (twoColumns) {
         content = [
@@ -137,6 +150,7 @@ class _RemotePageState extends State<RemotePage> {
               Expanded(child: RemoteComputerList(emptyMinHeight: 520)),
             ],
           ),
+          const AgentsSection(leadingWidth: 560),
         ];
       } else {
         content = [
@@ -149,6 +163,7 @@ class _RemotePageState extends State<RemotePage> {
                   HostCard(),
                   SizedBox(height: 20),
                   RemoteComputerList(),
+                  AgentsSection(),
                 ],
               ),
             ),
@@ -173,6 +188,7 @@ class _RemotePageState extends State<RemotePage> {
         const SizedBox(height: 12),
         _HostUnsupportedNote(_unsupportedReason),
       ],
+      const AgentsSection(),
     ],
   );
 }

@@ -105,6 +105,9 @@ pub enum ErrorCode {
     /// (macOS Screen Recording, or Accessibility for control): the
     /// `capabilities` op says which.
     PermissionMissing,
+    /// This computer cannot do that: its platform has no such feature, or
+    /// the Windows background service shares its desktop.
+    Unsupported,
     /// Anything with no more specific answer.
     ///
     /// Also where a code this build does not recognise lands, so an older CLI
@@ -160,6 +163,7 @@ constructors! {
     protocol => Protocol,
     io => Io,
     vault_unavailable => VaultUnavailable,
+    unsupported => Unsupported,
     internal => Internal,
 }
 

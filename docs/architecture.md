@@ -73,7 +73,9 @@ pb-mapper/
 │   ├── pb-mapper-computer-host/     # The served machine: service, GUI thread
 │   ├── pb-mapper-computer-ocr/      # Text recognition (Vision on macOS)
 │   ├── pb-mapper-computer-agent/    # The controller: the fallback chain
-│   ├── pb-mapper-computer-mcp/      # The MCP server over the agent
+│   ├── pb-mapper-computer-mcp/      # The agent's MCP tools, any transport
+│   ├── pb-mapper-computer-gateway/  # Computers for local agents: MCP over
+│   │                                # HTTP and REST on 127.0.0.1
 │   ├── pb-mapper-computer-cli/      # The `pb-mapper-computer` binary
 │   ├── pb-mapper/          # The published SDK facade over pb-mapper-client;
 │   │                       # feature `desktop` re-exports pb-mapper-desktop
@@ -141,11 +143,17 @@ loader, the native video decoders of the Windows, Apple and Linux runners
 (which find the library Dart loaded by name), two CMakeLists, three
 xcconfigs, and the release-ui hash checks expect.
 
-Computer use sits beside the remote desktop, above `pb-mapper-client`, and
-ships as its own binary rather than through the FFI or the relay CLI:
+Computer use sits beside the remote desktop, above `pb-mapper-client`. It
+ships as its own binary, never through the relay CLI, and in the app
+through the FFI (the computer-use host beside the app's desktop host, and
+the gateway):
 
 ```
-pb-mapper-computer-cli ─▶ pb-mapper-computer-{host,agent,mcp}, pb-mapper-desktop-host
+pb-mapper-computer-cli ─▶ pb-mapper-computer-{host,agent,mcp,gateway}, pb-mapper-desktop-host
+pb-mapper-ffi ─▶ pb-mapper-computer-{gateway,proto} (macOS, Windows, Linux),
+                 pb-mapper-computer-host (macOS, Windows)
+pb-mapper-computer-gateway ─▶ pb-mapper-computer-{mcp,agent,proto}, pb-mapper-desktop-proto,
+                              pb-mapper-client
 pb-mapper-computer-host ─▶ pb-mapper-computer-{backend,shell}, pb-mapper-computer-{mac,win} (per OS),
                            pb-mapper-desktop-transport, pb-mapper-client
 pb-mapper-computer-{mac,win} ─▶ pb-mapper-computer-backend ─▶ pb-mapper-computer-proto
@@ -756,11 +764,28 @@ Nothing in the SDK crates knows it exists.
   - `tests/computer.rs`: a scripted computer and a synthetic desktop over a
     real relay — the native path, the secure-desktop fallback, a forged
     token, the MCP loop
-- **`pb-mapper-computer-mcp/`**: the MCP server over stdio, its tools
-  (`tools.rs`) and how results read (`format.rs`)
+- **`pb-mapper-computer-mcp/`**: the agent's tools apart from what carries
+  them: the catalogue (`tools.rs`; a fleet's adds `computer` to every tool
+  and `list_computers`), each call's structured answer (`call.rs`,
+  `reply.rs`: JSON for programs, text and pictures for a model), how
+  results read (`format.rs`), and the JSON-RPC handler (`rpc.rs`) that
+  serves one computer over stdio (`lib.rs`) and a fleet over HTTP
+- **`pb-mapper-computer-gateway/`**: computers for agents on this machine
+  - `fleet.rs`: `Fleet`, the computers agents may use (this one,
+    remembered, added), each with a `Driver` made when first worked and
+    kept while it is reached the same way; `check` and `preview` on a
+    driver of their own; `computer_from_desktop`, the computer service a
+    `pbd1.` implies
+  - `server.rs`: `Gateway`, HTTP/1.1 on 127.0.0.1 (hyper), bounded
+    connections, calls, bodies and MCP sessions; `guard.rs`: loopback
+    Host and Origin only (DNS rebinding), the bearer token compared in
+    constant time; `routes.rs`: REST under `/v1`; `mcp_http.rs`: MCP
+    Streamable HTTP, JSON answers, no event stream
+  - `tests/gateway.rs`: REST and MCP over a real relay, the guards, and
+    a desktop-only machine worked through its remote desktop
 - **`pb-mapper-computer-cli/`**: `pb-mapper-computer` (`serve`, `mcp`,
-  `exec`, `proxy`, `screenshot`, `status`); on macOS its main thread
-  serves the main dispatch queue, which Vision needs
+  `gateway`, `exec`, `proxy`, `screenshot`, `status`); on macOS its
+  main thread serves the main dispatch queue, which Vision needs
 
 - **`pb-mapper/`**: The published SDK facade; `desktop` re-exports the
   remote desktop. `examples/desktop_{loopback,host,viewer,control,
@@ -1119,6 +1144,18 @@ The design and its rules are in `docs/ui-design.md`.
     is version 2: a resolution only when chosen (a version-1 `1080p`
     follows the native default), and `display_mode: "fit_local"`.
     `desktop/trust.rs` keeps the sharing side's remembered identity
+  - `computer_use.rs` and `computer_use/`: the `computer_use_*` ops of
+    `pb_mapper_desktop_call_json` (macOS, Windows and Linux; `absent.rs`
+    answers `UNSUPPORTED` on Android and iOS). `host.rs`: the
+    computer-use host, `computer:<name>` under the app's desktop host's
+    identity, which every op that moves that host or its control
+    reconciles (`desktop::DesktopShare`), so it runs only beside it with
+    control allowed. `gateway.rs`: the gateway, saved on only once it
+    listens, its token in a file only this user reads. `computers.rs`:
+    the fleet (this computer, the vault's remembered ones, those added,
+    sealed in `computer-use-computers.sealed`: Keychain on macOS, DPAPI on
+    Windows, the session alone elsewhere), its relay, check and preview.
+    Settings are `AppConfig::computer_use`; changes emit `computerUse`
   - `relay.rs`: `pb_mapper_relay_call_json`, one export for every question
     and administrator request to the relay, dispatched on the request's
     `"op"` and answered with the SDK's `Client`/`Admin`. A new relay

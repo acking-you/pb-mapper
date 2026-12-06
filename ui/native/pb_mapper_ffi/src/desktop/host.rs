@@ -44,6 +44,82 @@ impl HostSlot {
     }
 }
 
+/// What computer use shares with this app's own desktop host: its
+/// identity, its invitation, its live control policy, how it is published,
+/// and the relay and namespace it was published on.
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+#[cfg_attr(
+    target_os = "linux",
+    expect(
+        dead_code,
+        reason = "only the computer-use host, on macOS and Windows, reads more than its control"
+    )
+)]
+pub(crate) struct LocalShare {
+    pub(crate) identity: desktop::HostIdentity,
+    pub(crate) invitation: desktop::Invitation,
+    pub(crate) control_allowed: bool,
+    pub(crate) allow_direct: bool,
+    pub(crate) lan_first: bool,
+    pub(crate) relay: String,
+    pub(crate) namespace: u64,
+}
+
+/// How this computer's desktop is shared, as computer use sees it.
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+pub(crate) enum DesktopShare {
+    /// By this app's own host.
+    Local(Box<LocalShare>),
+    /// By the Windows background service, or the desktop is its to share.
+    Background,
+    /// Not at all.
+    Nothing,
+}
+
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+impl HostSlot {
+    fn share(&self, background: bool) -> DesktopShare {
+        match (self.host.as_ref(), self.identity.as_ref()) {
+            (Some(host), Some(local)) => DesktopShare::Local(Box::new(LocalShare {
+                identity: local.identity.clone(),
+                invitation: host.invitation().clone(),
+                control_allowed: host.status().control_allowed,
+                allow_direct: host.options().allow_direct,
+                lan_first: host.options().lan_first,
+                relay: local.scope.relay.clone(),
+                namespace: local.scope.namespace,
+            })),
+            _ if background => DesktopShare::Background,
+            _ => DesktopShare::Nothing,
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+impl super::DesktopState {
+    /// How the desktop is shared now, once a lifecycle call under way ends.
+    pub(crate) async fn share(&self) -> DesktopShare {
+        let slot = self.host.lock().await;
+        slot.share(self.background_owns())
+    }
+
+    /// The same without waiting: `None` while a lifecycle call holds the
+    /// host.
+    pub(crate) fn share_now(&self) -> Option<DesktopShare> {
+        let slot = self.host.try_lock().ok()?;
+        Some(slot.share(self.background_owns()))
+    }
+
+    /// Whether the background service shares this desktop, or holds it to.
+    fn background_owns(&self) -> bool {
+        self.background
+            .lock()
+            .snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.enabled || snapshot.configured)
+    }
+}
+
 /// Calls `emit` after each change `changes` wakes for, never twice within
 /// `gap`: what changed meanwhile is one more call after it. Ends once the
 /// host and what it ran are gone; it never keeps the host alive. This is

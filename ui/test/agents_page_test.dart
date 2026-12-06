@@ -1,0 +1,411 @@
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pb_mapper_ui/src/ffi/desktop_api.dart';
+import 'package:pb_mapper_ui/src/pages/remote/remote_page.dart';
+import 'package:pb_mapper_ui/src/shell/app_scope.dart';
+import 'package:pb_mapper_ui/src/state/remote_computers.dart';
+import 'package:pb_mapper_ui/src/state/viewer_prefs.dart';
+
+import 'fake_computer_use.dart';
+import 'fake_desktop_api.dart';
+import 'fake_pb_mapper_api.dart';
+import 'fake_remote_computer_vault.dart';
+import 'support.dart';
+
+Finder _key(String key) => find.byKey(Key(key));
+
+/// Tall enough that the whole Remote page, AI agents and all, is laid out.
+const _tall = Size(1280, 2600);
+
+/// What the app puts on the clipboard, in order.
+List<String> _clipboard(WidgetTester tester) {
+  final copied = <String>[];
+  final messenger = tester.binding.defaultBinaryMessenger;
+  messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+    if (call.method == 'Clipboard.setData') {
+      copied.add((call.arguments as Map)['text'] as String);
+    }
+    return null;
+  });
+  addTearDown(
+    () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+  );
+  return copied;
+}
+
+/// The words [finder] holds.
+String _text(WidgetTester tester, Finder finder) =>
+    tester.widget<Text>(finder).data ?? '';
+
+Future<void> _tap(WidgetTester tester, String key) async {
+  await tester.ensureVisible(_key(key));
+  await tester.pump();
+  await tester.tap(_key(key));
+  await settle(tester);
+}
+
+void main() {
+  testWidgets('turning agent access on shows where agents connect, with the '
+      'token masked, and every snippet copies the token', (tester) async {
+    final api = FakePbMapperApi();
+    api.desktop.computerUse.supportAll();
+    final copied = _clipboard(tester);
+    await pumpApp(tester, api, page: AppPage.remote, size: _tall);
+    expect(_key('agents-section'), findsOneWidget);
+    expect(_key('agents-connect'), findsNothing);
+
+    await _tap(tester, 'agents-access-switch');
+    expect(api.desktop.argsOf('computer_use_set_gateway'), [
+      {'enabled': true},
+    ]);
+    expect(_text(tester, _key('agents-mcp-url')), 'http://127.0.0.1:47391/mcp');
+    expect(_text(tester, _key('agents-rest-url')), 'http://127.0.0.1:47391/v1');
+    final token = api.desktop.computerUse.token;
+    expect(find.textContaining(token), findsNothing);
+    await _tap(tester, 'agents-token-show');
+    expect(_text(tester, _key('agents-token')), token);
+    await _tap(tester, 'agents-token-show');
+    expect(find.textContaining(token), findsNothing);
+
+    await _tap(tester, 'agents-connect');
+    expect(_key('agents-connect-panel'), findsOneWidget);
+    const mcp = 'http://127.0.0.1:47391/mcp';
+    final claude = _text(tester, _key('agents-snippet-claude-text'));
+    expect(
+      claude,
+      startsWith('claude mcp add --transport http pb-mapper $mcp'),
+    );
+    expect(claude, isNot(contains(token)));
+    await _tap(tester, 'agents-snippet-claude-copy');
+    expect(
+      copied.last,
+      'claude mcp add --transport http pb-mapper $mcp '
+      '--header "Authorization: Bearer $token"',
+    );
+    await _tap(tester, 'agents-snippet-mcp-copy');
+    expect((jsonDecode(copied.last) as Map)['mcpServers'], {
+      'pb-mapper': {
+        'type': 'http',
+        'url': mcp,
+        'headers': {'Authorization': 'Bearer $token'},
+      },
+    });
+    await _tap(tester, 'agents-snippet-rest-copy');
+    expect(copied.last, contains('http://127.0.0.1:47391/v1/computers'));
+    expect(copied.last, contains('/tools/screenshot'));
+    expect(copied.last, contains('/tools/click'));
+    expect(copied.last, contains('Bearer $token'));
+    // Shown only on request.
+    await _tap(tester, 'agents-snippets-reveal');
+    expect(_text(tester, _key('agents-snippet-rest-text')), contains(token));
+    await finish(tester);
+  });
+
+  testWidgets('a port another program holds is said where the port is, and '
+      'another one works', (tester) async {
+    final api = FakePbMapperApi();
+    api.desktop.computerUse
+      ..supportAll()
+      ..portsInUse.add(47391);
+    await pumpApp(tester, api, page: AppPage.remote, size: _tall);
+    await _tap(tester, 'agents-access-switch');
+    expect(find.text('Port 47391 is in use'), findsOneWidget);
+    expect(tester.widget<Switch>(_key('agents-access-switch')).value, isFalse);
+    // The port is under More options, which open to show it.
+    await tester.enterText(_key('agents-port'), '47400');
+    await _tap(tester, 'agents-port-apply');
+    expect(api.desktop.argsOf('computer_use_set_gateway').last, {
+      'enabled': false,
+      'port': 47400,
+    });
+    await _tap(tester, 'agents-access-switch');
+    expect(_text(tester, _key('agents-mcp-url')), 'http://127.0.0.1:47400/mcp');
+    await finish(tester);
+  });
+
+  testWidgets('agents wait for this computer to be shared with control, and '
+      'the card offers what lets them in', (tester) async {
+    // Not shared: this app shares the desktop itself, with control.
+    var api = FakePbMapperApi();
+    api.desktop.computerUse
+      ..supportAll()
+      ..hostEnabled = true;
+    final copied = _clipboard(tester);
+    await pumpApp(tester, api, page: AppPage.remote, size: _tall);
+    Finder within(String key, String text) =>
+        find.descendant(of: _key(key), matching: find.textContaining(text));
+    expect(within('agents-host-blocked', "isn't shared"), findsOneWidget);
+    expect(within('agents-host-state', 'Waiting'), findsOneWidget);
+    await _tap(tester, 'agents-share');
+    final start = api.desktop.argsOf('host_start').single;
+    expect(start['background'], isFalse);
+    expect(start['allow_control'], isTrue);
+    expect(_key('agents-host-blocked'), findsNothing);
+    expect(within('agents-host-state', 'On'), findsOneWidget);
+    // Its invitation is never shown whole; Copy takes all of it.
+    expect(_text(tester, _key('agents-host-invite')), startsWith('pbc1·'));
+    expect(find.textContaining('SECRET-AGENT-TOKEN'), findsNothing);
+    await _tap(tester, 'agents-host-copy');
+    expect(copied.last, startsWith('pbc1.'));
+    expect(copied.last, contains('SECRET-AGENT-TOKEN'));
+    await finish(tester);
+
+    // Shared view-only: allowing control lets them in.
+    api = FakePbMapperApi();
+    api.desktop
+      ..hostSnapshot = const DesktopHostSnapshot(
+        host: DesktopHostStatus(service: 'desktop:studio'),
+      )
+      ..computerUse.supportAll()
+      ..computerUse.hostEnabled = true;
+    await pumpApp(tester, api, page: AppPage.remote, size: _tall);
+    expect(within('agents-host-blocked', 'view-only'), findsOneWidget);
+    await _tap(tester, 'agents-allow-control');
+    expect(api.desktop.argsOf('host_permission'), [
+      {'allow_control': true},
+    ]);
+    expect(_key('agents-host-blocked'), findsNothing);
+    expect(within('agents-host-state', 'On'), findsOneWidget);
+    await finish(tester);
+
+    // Shared by the background service: after asking, this app shares it
+    // instead.
+    api = FakePbMapperApi();
+    api.desktop
+      ..hostSnapshot = const DesktopHostSnapshot(
+        background: DesktopBackground(
+          configured: true,
+          enabled: true,
+          service: 'desktop:studio',
+          invitation: 'pbd1.studio.SECRET',
+          allowControl: true,
+          displayId: 1,
+          host: DesktopHostStatus(controlAllowed: true),
+        ),
+      )
+      ..computerUse.supportAll()
+      ..computerUse.hostEnabled = true;
+    await pumpApp(tester, api, page: AppPage.remote, size: _tall);
+    expect(within('agents-host-blocked', 'background service'), findsOneWidget);
+    await _tap(tester, 'agents-share-from-app');
+    await _tap(tester, 'confirm-destructive');
+    expect(api.desktop.ops, contains('host_stop'));
+    expect(api.desktop.argsOf('host_start').single['background'], isFalse);
+    expect(within('agents-host-state', 'On'), findsOneWidget);
+
+    // Commands and files are opt-ins of their own, with what they give.
+    await _tap(tester, 'agents-host-more');
+    expect(_key('agents-power-warning'), findsOneWidget);
+    await _tap(tester, 'agents-shell');
+    expect(api.desktop.argsOf('computer_use_set_host').last, {
+      'enabled': true,
+      'shell': true,
+      'files': false,
+    });
+    expect(tester.widget<Switch>(_key('agents-shell')).value, isTrue);
+    expect(tester.widget<Switch>(_key('agents-files')).value, isFalse);
+    await finish(tester);
+  });
+
+  testWidgets('a computer is added by its invitation, never shown whole, '
+      'tested, previewed and removed', (tester) async {
+    final api = FakePbMapperApi();
+    api.desktop.computerUse
+      ..supportAll()
+      ..gatewayEnabled = true;
+    await pumpApp(tester, api, page: AppPage.remote, size: _tall);
+    await _tap(tester, 'agents-add');
+    // Neither kind of invitation: said so, and Add waits.
+    await tester.enterText(_key('agents-add-invite'), 'hello there');
+    await tester.pump(const Duration(milliseconds: 300));
+    await settle(tester);
+    expect(_key('agents-add-error'), findsOneWidget);
+    expect(
+      tester.widget<FilledButton>(_key('agents-add-submit')).onPressed,
+      isNull,
+    );
+
+    const invitation = 'pbc1.studio.SECRET-TOKEN-0001';
+    await tester.enterText(_key('agents-add-invite'), invitation);
+    await tester.pump(const Duration(milliseconds: 300));
+    await settle(tester);
+    expect(find.textContaining('SECRET-TOKEN'), findsNothing);
+    expect(_text(tester, _key('agents-add-masked')), startsWith('pbc1·'));
+    await tester.enterText(_key('agents-add-name'), 'Studio');
+    await _tap(tester, 'agents-add-submit');
+    expect(_key('agents-add-panel'), findsNothing);
+    expect(api.desktop.argsOf('computer_use_add').single, {
+      'invitation': invitation,
+      'name': 'Studio',
+    });
+    expect(find.text('Studio is ready for agents'), findsOneWidget);
+    final id = api.desktop.computerUse.computers.single.id;
+    expect(_text(tester, _key('agents-computer-$id')), 'Studio');
+
+    // The same computer again, by its desktop invitation: refused, in place.
+    await _tap(tester, 'agents-add');
+    await tester.enterText(_key('agents-add-invite'), 'pbd1.studio.OTHER-0002');
+    await tester.pump(const Duration(milliseconds: 300));
+    await settle(tester);
+    expect(_text(tester, _key('agents-add-kind')), contains('desktop:studio'));
+    await _tap(tester, 'agents-add-submit');
+    expect(
+      _text(tester, _key('agents-add-error')),
+      'This computer is already on the list.',
+    );
+    await _tap(tester, 'agents-add-close');
+
+    // Test says which way works, and why the other does not.
+    api.desktop.computerUse.checks[id] = const ComputerUseCheck(
+      path: ComputerUsePath.desktop,
+      native: ComputerUseProbe(code: 'TIMEOUT', message: 'timed out'),
+      desktop: ComputerUseProbe(ok: true),
+    );
+    await _tap(tester, 'agents-test-$id');
+    Finder inCheck(String text) => find.descendant(
+      of: _key('agents-check-$id'),
+      matching: find.text(text),
+    );
+    expect(
+      inCheck('Agents reach Studio through its remote desktop'),
+      findsOneWidget,
+    );
+    expect(inCheck("Native: It didn't answer in time."), findsOneWidget);
+    expect(inCheck('Remote desktop: answers'), findsOneWidget);
+
+    await _tap(tester, 'agents-preview-$id');
+    expect(_key('agents-preview-image'), findsOneWidget);
+    expect(find.textContaining('1568 × 882'), findsOneWidget);
+    Navigator.of(tester.element(_key('agents-preview-panel'))).pop();
+    await settle(tester);
+
+    // Removing asks first.
+    await _tap(tester, 'agents-more-$id');
+    await _tap(tester, 'agents-remove-$id');
+    await _tap(tester, 'confirm-destructive');
+    expect(api.desktop.argsOf('computer_use_remove'), [
+      {'id': id},
+    ]);
+    expect(_key('agents-computer-$id'), findsNothing);
+    await finish(tester);
+  });
+
+  testWidgets('the computer on view can be let to agents', (tester) async {
+    final api = FakePbMapperApi();
+    api.desktop.computerUse
+      ..supportAll()
+      ..gatewayEnabled = true;
+    final vault = FakeRemoteComputerVault()
+      ..records.add(
+        const RemoteComputer(
+          id: '0123456789abcdef0123456789abcdef',
+          name: 'Office PC',
+          service: 'desktop:office-pc',
+          fingerprint: 'AB12-CD34-EF56-7890',
+          relay: 'lb7666.top:7666',
+          namespace: 0,
+        ),
+      );
+    // The touch viewer's first session would open its gesture sheet.
+    final prefs = ViewerPrefs(persist: false);
+    await prefs.setGestureSheetSeen(true);
+    await pumpApp(
+      tester,
+      api,
+      page: AppPage.remote,
+      size: _tall,
+      vault: vault,
+      viewerPrefs: prefs,
+    );
+    expect(_key('agents-session-offer'), findsNothing);
+    final scope = AppScope.of(tester.element(find.byType(RemotePage)));
+    await scope.remote.open(scope.store.computers.computers.first);
+    await tester.pump(const Duration(milliseconds: 100));
+    api.desktop.viewerStatusValue = liveStatus();
+    await tester.pump(const Duration(milliseconds: 300));
+    api.desktop.emitJpeg(fakePreviewPng, generation: 1, frameId: 1);
+    await tester.pump(const Duration(milliseconds: 300));
+    scope.remote.back();
+    await settle(tester);
+    expect(
+      find.text("You're viewing Office PC. Agents can use it too."),
+      findsOneWidget,
+    );
+    await _tap(tester, 'agents-session-add');
+    expect(api.desktop.argsOf('computer_use_add_session'), [
+      {'name': 'Office PC'},
+    ]);
+    expect(find.text('Office PC is ready for agents'), findsOneWidget);
+    expect(_key('agents-session-offer'), findsNothing);
+    await finish(tester);
+  });
+
+  testWidgets('the section shows what this platform does, and says when added '
+      'computers last only for the session', (tester) async {
+    // Nothing, as on a phone.
+    var api = FakePbMapperApi();
+    await pumpApp(tester, api, page: AppPage.remote, size: _tall);
+    expect(_key('agents-section'), findsNothing);
+    expect(api.desktop.ops, contains('computer_use_restore'));
+    await finish(tester);
+
+    // As on Linux: the endpoint and the computers, not this one, and nothing
+    // kept past the session.
+    api = FakePbMapperApi();
+    api.desktop.computerUse.supported = const ComputerUseSupport(gateway: true);
+    await pumpApp(tester, api, page: AppPage.remote, size: _tall);
+    expect(_key('agents-section'), findsOneWidget);
+    expect(_key('agents-host-switch'), findsNothing);
+    expect(_key('agents-access-switch'), findsOneWidget);
+    expect(_key('agents-session-only'), findsOneWidget);
+    // Agents on this computer reach them only once access is on.
+    expect(_key('agents-access-off'), findsOneWidget);
+    await _tap(tester, 'agents-access-switch');
+    expect(_key('agents-access-off'), findsNothing);
+    await finish(tester);
+  });
+
+  testWidgets('nothing overflows on a 320 px phone in Chinese', (tester) async {
+    for (final shared in [true, false]) {
+      final api = FakePbMapperApi();
+      if (shared) {
+        api.desktop.hostSnapshot = const DesktopHostSnapshot(
+          host: DesktopHostStatus(
+            controlAllowed: true,
+            service: 'desktop:a-rather-long-computer-name-for-a-phone',
+            invitation: 'pbd1.a-rather-long-computer-name.SECRET-0001',
+          ),
+        );
+      }
+      api.desktop.computerUse
+        ..supportAll()
+        ..hostEnabled = true
+        ..gatewayEnabled = true
+        ..addComputer(
+          '一台名字相当长的办公室工作站电脑',
+          source: AgentComputerSource.remembered,
+          native: false,
+          connected: true,
+        )
+        ..addComputer('Build box with a long name');
+      await pumpApp(
+        tester,
+        api,
+        page: AppPage.remote,
+        size: const Size(320, 5200),
+        locale: const Locale('zh'),
+      );
+      expect(tester.takeException(), isNull);
+      await _tap(tester, 'agents-host-more');
+      await _tap(tester, 'agents-access-more');
+      await _tap(tester, 'agents-test-c2');
+      expect(tester.takeException(), isNull, reason: 'shared: $shared');
+      await _tap(tester, 'agents-connect');
+      expect(tester.takeException(), isNull, reason: 'shared: $shared');
+      await finish(tester);
+    }
+  });
+}

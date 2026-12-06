@@ -4,6 +4,8 @@ import 'dart:typed_data';
 import 'package:pb_mapper_ui/src/ffi/desktop_api.dart';
 import 'package:pb_mapper_ui/src/ffi/desktop_video.dart';
 
+import 'fake_computer_use.dart';
+
 /// What a live viewer reports: streaming on a 1920×1080 display, with a
 /// presented, fresh picture.
 DesktopViewerStatus liveStatus({
@@ -43,7 +45,8 @@ DesktopViewerStatus stoppedStatus(String reason) =>
 /// consistent model (local host, background service, remembered trust), and
 /// the viewer side returns whatever a test puts in [viewerStatusValue] and
 /// [viewValue]. UI packages extend it by subclassing, never by editing it.
-class FakeDesktopApi implements DesktopApiClient {
+/// Computer use's ops answer from [FakeComputerUse.computerUse].
+class FakeDesktopApi with FakeComputerUse implements DesktopApiClient {
   final List<(String op, Map<String, Object?> args)> calls = [];
 
   /// What `capabilities` returns.
@@ -132,6 +135,16 @@ class FakeDesktopApi implements DesktopApiClient {
     final code = _failures.remove(op);
     if (code != null) throw DesktopCallException(code, '$op failed: $code');
   }
+
+  @override
+  void logComputerUse(String op, [Map<String, Object?> args = const {}]) =>
+      _log(op, args);
+
+  @override
+  DesktopHostSnapshot get computerUseDesktopHost => hostSnapshot;
+
+  @override
+  bool get computerUseViewerLive => viewerStatusValue != null;
 
   static const localInvitation = 'pbd1.fake-local-invitation';
   static const backgroundInvitation = 'pbd1.fake-background-invitation';

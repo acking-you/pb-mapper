@@ -17,23 +17,27 @@ TextStyle? buttonLabel(
 
 /// An invitation as the page may show it: its format, the first and last
 /// four characters of its payload, and bullets for the secret between. A
-/// v1 JSON invitation shows only its format.
+/// desktop's `pbd1` and an agent's `pbc1` look alike; a v1 JSON
+/// invitation shows only its format.
 String maskInvitation(String invitation) {
   final text = invitation.trim();
   const bullets = '••••••••••••••••••••';
-  if (text.startsWith('pbd1.')) {
+  for (final format in const ['pbd1', 'pbc1']) {
+    if (!text.startsWith('$format.')) continue;
     final payload = text.substring(5);
-    if (payload.length < 12) return 'pbd1·$bullets';
-    return 'pbd1·${payload.substring(0, 4)}$bullets'
+    if (payload.length < 12) return '$format·$bullets';
+    return '$format·${payload.substring(0, 4)}$bullets'
         '${payload.substring(payload.length - 4)}';
   }
   return 'json·$bullets••••';
 }
 
-/// Whether [text] has an invitation in it, token and all: a `pbd1` one
-/// anywhere, or a v1 JSON one.
+/// Whether [text] has an invitation in it, token and all: a `pbd1` or
+/// `pbc1` one anywhere, or a v1 JSON one.
 bool carriesInvitation(String text) =>
-    text.contains('pbd1.') || text.contains('"token"');
+    text.contains('pbd1.') ||
+    text.contains('pbc1.') ||
+    text.contains('"token"');
 
 /// `direct` and `relay` in words, a direct path on one LAN ([lan]) as
 /// such, and one over TCP ([tcp]) with its carrier, since QUIC is the

@@ -695,6 +695,100 @@ void main() {
     await finish(tester);
   });
 
+  group('ai agents', () {
+    /// [previewRemoteApi] with agents set up: this computer shared with
+    /// control and let to agents ([shared]), their endpoint on, and two
+    /// computers besides this one.
+    FakePbMapperApi agentsApi({bool shared = true}) {
+      final api = previewRemoteApi();
+      if (shared) {
+        api.desktop.hostSnapshot = const DesktopHostSnapshot(
+          host: DesktopHostStatus(
+            controlAllowed: true,
+            service: 'desktop:studio-mac',
+            invitation: 'pbd1.studio-mac.k7Hq-SECRET-Zx2Q',
+          ),
+        );
+      }
+      api.desktop.computerUse
+        ..supportAll()
+        ..hostEnabled = true
+        ..gatewayEnabled = true
+        ..token = 'pbcu_7Rk2Hq9wSECRETf3a1'
+        ..addComputer(
+          'Office PC',
+          source: AgentComputerSource.remembered,
+          native: false,
+          connected: true,
+        )
+        ..addComputer('Build box');
+      return api;
+    }
+
+    for (final (name, theme) in [
+      ('light', ThemeMode.light),
+      ('dark', ThemeMode.dark),
+    ]) {
+      _preview('remote agents $name', (tester) async {
+        await pumpApp(
+          tester,
+          agentsApi(),
+          page: AppPage.remote,
+          themeMode: theme,
+          size: const Size(1440, 1900),
+          vault: previewComputers(),
+        );
+        await tester.tap(find.byKey(const Key('agents-test-c2')));
+        await settle(tester);
+        await _capture(tester, 'remote_agents_$name');
+        await finish(tester);
+      });
+    }
+
+    _preview('remote agents connect', (tester) async {
+      await pumpApp(
+        tester,
+        agentsApi(),
+        page: AppPage.remote,
+        size: const Size(1440, 1100),
+        vault: previewComputers(),
+      );
+      await tester.ensureVisible(find.byKey(const Key('agents-connect')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('agents-connect')));
+      await settle(tester);
+      await _capture(tester, 'remote_agents_connect');
+      await finish(tester);
+    });
+
+    _preview('remote agents blocked', (tester) async {
+      await pumpApp(
+        tester,
+        agentsApi(shared: false),
+        page: AppPage.remote,
+        size: const Size(1100, 1900),
+        vault: previewComputers(),
+      );
+      await tester.tap(find.byKey(const Key('agents-host-more')));
+      await settle(tester);
+      await _capture(tester, 'remote_agents_blocked');
+      await finish(tester);
+    });
+
+    _preview('phone agents zh', (tester) async {
+      await pumpApp(
+        tester,
+        agentsApi(),
+        page: AppPage.remote,
+        size: const Size(390, 3000),
+        locale: const Locale('zh'),
+        vault: previewComputers(),
+      );
+      await _capture(tester, 'phone_agents_zh');
+      await finish(tester);
+    });
+  });
+
   group('remote desktop', () {
     tearDown(() {
       InviteScanner.debugSupportedOverride = null;
