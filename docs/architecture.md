@@ -63,6 +63,12 @@ pb-mapper/
 │   ├── pb-mapper-desktop-host/      # The host; platforms behind platform/
 │   │                                # (Windows, macOS)
 │   ├── pb-mapper-desktop-viewer/    # The viewer and its supervisor
+│   ├── pb-mapper-computer-proto/    # Computer use: requests, replies, keys,
+│   │                                # geometry, the pbc1 invitation; no I/O
+│   ├── pb-mapper-computer-host/     # The served machine; platforms behind
+│   │                                # platform/ (macOS, Windows)
+│   ├── pb-mapper-computer-agent/    # The controller: fallback chain, OCR, MCP
+│   ├── pb-mapper-computer-cli/      # The `pb-mapper-computer` binary
 │   ├── pb-mapper/          # The published SDK facade over pb-mapper-client;
 │   │                       # feature `desktop` re-exports pb-mapper-desktop
 │   ├── pb-mapper-node/     # Node-API bindings for the client SDK, built by js/
@@ -128,6 +134,22 @@ Likewise `pb-mapper-ffi` keeps its package name, because it determines the
 loader, the native video decoders of the Windows, Apple and Linux runners
 (which find the library Dart loaded by name), two CMakeLists, three
 xcconfigs, and the release-ui hash checks expect.
+
+Computer use sits beside the remote desktop, above `pb-mapper-client`, and
+ships as its own binary rather than through the FFI or the relay CLI:
+
+```
+pb-mapper-computer-cli ─▶ pb-mapper-computer-{host,agent}, pb-mapper-desktop-host
+pb-mapper-computer-host ─▶ pb-mapper-computer-proto, pb-mapper-desktop-transport, pb-mapper-client
+pb-mapper-computer-agent ─▶ pb-mapper-computer-proto, pb-mapper-desktop-{transport,viewer}, pb-mapper-client
+```
+
+The host and the agent never depend on each other outside tests. The
+computer service shares the desktop host's `HostIdentity` under its own ALPN
+(`pb-mapper/computer/1`, through `security::client_for` and
+`HostIdentity::acceptor_for`), and the agent's fallback is an ordinary
+desktop viewer that asks for JPEG. The design, what it borrows from cua and
+its limits are in [computer-use.zh-CN.md](computer-use.zh-CN.md).
 
 `pb-mapper-galaxy` sits outside that graph: a leaf with no dependencies that
 only `pb-mapper-ffi` uses, for the UI's galaxy view (see `docs/ui-design.md`).
@@ -683,6 +705,41 @@ Nothing in the SDK crates knows it exists.
       display modes, which changes the display it runs on; `probe_support/`
       holds what the probes share (their relay configuration, `--name value`
       options and SDK clients)
+
+- **`pb-mapper-computer-proto/`**: What a computer host and its controller
+  say: `message.rs` (`Header`, the `op`-tagged `Request`, every reply,
+  `Failure` and `FailureKind`, the limits), `geometry.rs` (screen space,
+  `CaptureMeta::to_screen`, `fit_within`), `keys.rs` (`Chord::parse` of
+  `"cmd+s"`, HID usages), `invite.rs` (`pbc1.`)
+- **`pb-mapper-computer-host/`**: The served machine
+  - `service.rs`: `ComputerHost` — the loopback listener it registers, TLS
+    under the shared identity, the token, one call at a time per connection,
+    dispatch, `forward`
+  - `backend.rs`: `ComputerBackend` and the one GUI thread that owns it;
+    `picture.rs`: `plan_capture` (what part of which display, at what size)
+  - `shell.rs` (`exec`, its output read while the child runs, `Capture`
+    keeping both ends), `jobs.rs` (background jobs, a ring addressed by
+    absolute offsets, the tree finished when its first process exits),
+    `files.rs`
+  - `platform/mac/`: ScreenCaptureKit stills through ImageIO, CGEvent input,
+    the window server's list, the AX tree (`ax.rs`, snapshots of retained
+    elements); `platform/win/`: xcap stills, `SendInput`, `EnumWindows`,
+    UI Automation (`uia.rs`, one `BuildUpdatedCache` per tree), job objects
+    (`process.rs`); `platform/unix.rs`: process groups and the host name;
+    `platform/unsupported.rs`: no GUI elsewhere
+- **`pb-mapper-computer-agent/`**: The controller
+  - `remote.rs`: `Remote`, the pinned connection, two lanes (GUI and work),
+    resend only what changes nothing; `desktop.rs`: `DesktopLink`, a JPEG
+    viewer that presents every picture and sends the desktop's input
+  - `driver.rs`: `Driver`, the fallback chain and the captures whose pixels
+    the agent points into; `ocr.rs` with `platform.rs` (Vision)
+  - `mcp/`: the MCP server over stdio, its tools and how results read
+  - `tests/computer.rs`: a scripted computer and a synthetic desktop over a
+    real relay — the native path, the secure-desktop fallback, a forged
+    token, the MCP loop
+- **`pb-mapper-computer-cli/`**: `pb-mapper-computer` (`serve`, `mcp`,
+  `exec`, `proxy`, `screenshot`, `status`); on macOS its main thread
+  serves the main dispatch queue, which Vision needs
 
 - **`pb-mapper/`**: The published SDK facade; `desktop` re-exports the
   remote desktop. `examples/desktop_{loopback,host,viewer,control,

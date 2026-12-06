@@ -1,0 +1,19 @@
+[package]
+name = "pb-mapper-computer-proto"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "What pb-mapper's computer-use host and agent say to each other: requests, replies, key chords, geometry and the pbc1 invitation; no I/O"
+publish = false
+
+[dependencies]
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

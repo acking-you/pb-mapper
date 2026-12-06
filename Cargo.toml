@@ -35,6 +35,10 @@ pb-mapper-desktop-qos = { path = "crates/pb-mapper-desktop-qos", version = "0.16
 pb-mapper-desktop-transport = { path = "crates/pb-mapper-desktop-transport", version = "0.16.0" }
 pb-mapper-desktop-viewer = { path = "crates/pb-mapper-desktop-viewer", version = "0.16.0" }
 pb-mapper-core = { path = "crates/pb-mapper-core", version = "0.16.0" }
+# Computer use: not published yet, so path only.
+pb-mapper-computer-proto = { path = "crates/pb-mapper-computer-proto" }
+pb-mapper-computer-host = { path = "crates/pb-mapper-computer-host" }
+pb-mapper-computer-agent = { path = "crates/pb-mapper-computer-agent" }
 pb-mapper-protocol = { path = "crates/pb-mapper-protocol", version = "0.16.0" }
 pb-mapper-server = { path = "crates/pb-mapper-server", version = "0.16.0" }
 pb-mapper-galaxy = { path = "ui/native/pb_mapper_galaxy" }
@@ -86,6 +90,10 @@ objc2-video-toolbox = { version = "0.3.2", default-features = false, features = 
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-graphics", "NSCursor", "NSEvent", "NSGraphicsContext", "NSImage", "NSImageRep"] }
 objc2-image-io = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-graphics", "CGImageDestination"] }
 objc2-security = { version = "0.3.2", default-features = false, features = ["std", "SecBase", "SecItem"] }
+# The computer-use host's accessibility tree (AXUIElement), and the agent's
+# text recognition on a Mac controller.
+objc2-application-services = { version = "0.3.2", default-features = false, features = ["std", "libc", "HIServices", "AXUIElement", "AXError", "AXValue"] }
+objc2-vision = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "VNRequest", "VNRequestHandler", "VNObservation", "VNRecognizeTextRequest", "VNTypes"] }
 block2 = "0.6.2"
 libc = "0.2.190"
 dispatch2 = { version = "0.3.1", default-features = false, features = ["std", "objc2"] }

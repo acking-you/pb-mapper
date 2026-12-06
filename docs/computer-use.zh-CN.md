@@ -1,0 +1,197 @@
+# Computer use：让 agent 操作另一台电脑
+
+在 macOS 上开发、却要在 Windows 上做图形化调试时，本地的 agent（Claude Code 等）需要“看见”
+并“操作”另一台机器：截图、点击、输入、读控件树，同时还能跑构建命令、读写文件、接 ssh。
+`pb-mapper-computer` 把这些统一成一个 pb-mapper 服务：沿用 pb-mapper 的 LAN → 直连打洞 → relay
+路径，以及远程桌面已有的证书钉扎与令牌；原生能力失败时自动回退到远程桌面会话。
+
+## 借鉴 cua 的什么
+
+[trycua/cua](https://github.com/trycua/cua) 的 Cua Driver 与 cua-spacesd 是这一设计的参照，
+取舍如下：
+
+| cua 的做法 | 这里的对应 |
+| --- | --- |
+| 控件树与截图一起观察，元素用快照绑定的 token（`s<hex>:N`）引用 | `ui_tree` 返回 `s<快照>:<序号>`，主机保留最近 4 个快照里的元素句柄，过期即 `stale` |
+| 一个属性批量取回（`AXUIElementCopyMultipleAttributeValues`、UIA `BuildUpdatedCache`） | 同样：macOS 一次往返取 11 个属性，Windows 一次缓存整棵控制视图子树 |
+| 无名包装节点折叠、节点预算与时限、紧凑的 Markdown 树 | 同样：`AXGroup`/`Pane` 等无名无动作节点不占深度，默认 300 个节点、5–8 秒截止 |
+| 先元素动作，失败再像素点击；结果说明走了哪条路（route） | `ui_action`/元素点击先走无障碍动作，应用不支持时点击元素中心；每个结果带 `via` 与回退原因 |
+| `capture_id` 把像素点击绑定到某张截图 | 每张截图有 capture 编号，坐标永远是那张图的像素，由截图所走的路径换算 |
+| 最长边约 1568 像素的截图（模型不再二次缩放，点击不偏） | 默认 `max_size` 1568 |
+| cua-spacesd：shell、文件与 GUI 同在一个服务、一个令牌之后，进程输出用偏移续读 | 同一个 `computer:<name>` 服务提供 `exec`、后台任务（环形缓冲 + 绝对偏移）、文件与 GUI |
+| 错误是稳定的 kind，而不是文案 | `FailureKind`（`secure_desktop`、`permission_denied`、`stale`……），回退只看 kind |
+
+不同之处：传输不用 WebSocket/gRPC 与云端 relay，而是 pb-mapper 隧道（relay 只转发 TLS 密文）；
+“回退”不是退到前台注入，而是退到 pb-mapper 已有的远程桌面会话。后台投递（SkyLight
+`SLEventPostToPid`、`PostMessage`）、树的增量 diff、`run_steps` 批处理留作后续。
+
+## 结构
+
+```text
+被操作的机器                                         agent 所在的机器
+pb-mapper-computer serve                              pb-mapper-computer mcp  ◀── Claude Code（MCP stdio）
+  computer:<name>  ─┐                                   Driver：回退链 + capture 坐标 + OCR
+    GUI 线程：ComputerBackend（AX/UIA、截图、输入）     │
+    shell：exec、后台任务（进程树一起杀）               │   LAN → 直连 → relay
+    files、forward（ssh 的 ProxyCommand）              │   TLS 1.3，钉扎证书 + bearer 令牌
+  desktop:<name>   ─┘  同一身份的远程桌面（回退）   ◀──┘
+```
+
+| crate | 职责 |
+| --- | --- |
+| `pb-mapper-computer-proto` | 请求、回复、按键组合、坐标几何、`pbc1.` 邀请；无 I/O |
+| `pb-mapper-computer-host` | 被操作端：服务、GUI 线程、shell/任务/文件/转发；系统 API 只在 `platform/mac`、`platform/win` |
+| `pb-mapper-computer-agent` | 控制端：`Remote` 客户端、`DesktopLink`（无解码器的远程桌面观看者，取 JPEG）、`Driver` 回退链、OCR、MCP 服务器 |
+| `pb-mapper-computer-cli` | 二进制 `pb-mapper-computer`：`serve`、`mcp`、`exec`、`proxy`、`screenshot`、`status` |
+
+computer 服务与远程桌面共用一个 `HostIdentity`：同一张证书、同一个令牌，靠不同的 ALPN
+（`pb-mapper/computer/1` 与 `pb-mapper/desktop/2`）区分，互相握手即失败。`pbc1.` 邀请里装着
+服务名、证书指纹、令牌，以及（开启回退时）同一主机的 `pbd1.` 桌面邀请。新增的 crate 暂不发布
+（`publish = false`），`pb-mapper` 中继 CLI 不链接任何采集、输入代码。
+
+## 回退链
+
+| 层 | 走什么 | 何时用 |
+| --- | --- | --- |
+| 1 无障碍 | 主机上的 AX（macOS）/ UI Automation（Windows）元素动作 | 元素 id 的点击、`ui_action`、带 `element` 的 `type_text` |
+| 2 原生 | 主机自己的截图与输入（ScreenCaptureKit / GDI，CGEvent / `SendInput`），主机屏幕坐标 | 默认的截图与像素操作 |
+| 3 远程桌面 | 远程桌面会话的 JPEG 画面与桌面协议输入；控制端用 Vision 做文字识别（`find_text`、按文字点击） | 1、2 失败且失败可能由桌面绕过时 |
+
+规则：
+
+- 截图：先走 2；若 computer 服务不可达、返回 `secure_desktop`（UAC、锁屏）、`permission_denied`、
+  `unsupported` 或 `busy`，改由远程桌面取图，结果写明回退原因。服务不可达后 20 秒内直接走远程桌面，
+  不再空等。
+- 像素操作跟随截图：坐标属于哪张 capture，就走拍那张图的路径换算。原生图上的点击若在原生侧失败，
+  报错并提示“重新截图”——新的截图会走远程桌面，再点即可；不会把一张图的像素硬套到另一条路径上。
+- 无坐标的操作（按键、输入文字、在指针处滚动）直接沿链回退。
+- 元素没有所需动作（`unsupported`）时，用上次控件树里该元素的边界，在中心点击；右键菜单同理。
+  超时或失败的动作可能已经生效，不再补点。双击、中键点击元素直接点中心：辅助功能没有这两种按法。
+- 控件树、shell、文件、窗口只在 computer 服务上有；远程桌面层用截图 + `find_text` 代替控件树。
+
+## 坐标
+
+主机的屏幕空间：macOS 为全局点（主屏左上为原点，y 向下），Windows 为虚拟桌面物理像素（GUI 线程
+设为 per-monitor DPI aware）。每张截图带 `origin`（图左上角在屏幕空间的位置）和 `scale`（每个屏幕
+单位多少图像像素），像素 `(x, y)` 换算为 `origin + (x, y) / scale`，两个系统同一个公式。Retina
+屏按 1568 宽截图时 `scale` 约为 1。远程桌面的图按显示器比例换算（`DesktopView::display_point`），
+图片尺寸取自 JPEG 头（帧元数据是显示器尺寸，不是图片尺寸）。远程桌面的截图绑定拍它时的显示器（编号、
+位置、尺寸）与桌面（普通或安全桌面）：之后换了显示器、分辨率，或进入 UAC、锁屏，用它的像素操作会以
+`stale` 拒绝，重新截图即可。
+
+## 安全
+
+- 邀请即授权：拿到 `pbc1.` 就能操作这台机器（含 shell）。只私下传递，不写进日志与服务名；
+  `serve --reset-identity` 作废旧邀请。
+- 端到端 TLS 1.3，控制端钉扎证书指纹，令牌常量时间比较；relay 与同命名空间的其他客户端只看得到密文，
+  伪造令牌被拒（`tests/computer.rs` 覆盖）。
+- `--no-shell` 关掉命令、后台任务与带参数的 `launch`，`--no-files` 关掉文件读写；`forward` 只能到
+  `--forward` 列出的本机端口。这两个开关只是去掉对应的 API，不是沙箱：能操作屏幕的人仍可以打开
+  终端输入命令，要限制 agent 只能看不能动，应只共享桌面且不允许控制。
+- 身份默认用 macOS 钥匙串 / Windows DPAPI 封存在本机，`--ephemeral` 则每次启动换新；Linux 没有
+  封存手段，总是临时身份。
+- 命令在主机用户的权限下运行，进程组（Unix）/ Job Object（Windows）整体超时击杀；输出只保留首尾，
+  有界。
+
+## 使用
+
+被操作的机器（macOS 或 Windows，需在用户的交互会话中运行）：
+
+```sh
+export PB_MAPPER_SERVER=relay.example.com:7666
+export MSG_HEADER_KEY=pbmt1_…            # 与控制端同一命名空间的凭据
+pb-mapper-computer serve --name win-dev --forward 22 --invitation-file ~/win-dev.pbc1
+```
+
+它打印 `pbc1.` 邀请（同时写进文件，仅本人可读），同时共享桌面作为回退。Windows 上加
+`--privileged` 时通过已安装的桌面助手共享，回退层可以操作 UAC 与锁屏。
+
+agent 所在的机器：
+
+```sh
+claude mcp add win-dev \
+  -e PB_MAPPER_SERVER=relay.example.com:7666 \
+  -e MSG_HEADER_KEY=pbmt1_… \
+  -e PB_MAPPER_COMPUTER_INVITATION=pbc1.… \
+  -- pb-mapper-computer mcp
+```
+
+MCP 工具：`computer_status`、`screenshot`、`click`（像素 / 元素 / 文字）、`move_pointer`、`drag`、
+`scroll`、`type_text`、`press_keys`（`"primary+s"` 在 macOS 为 Cmd、Windows 为 Ctrl）、`ui_tree`、
+`ui_action`、`find_text`、`list_windows`、`focus_window`、`launch`、`run_command`、`start_job`、
+`job`、`read_file`、`write_file`、`list_dir`、`wait`。动作可带 `screenshot: true`，同一次调用里拿到
+动作后的画面，少一轮往返。
+
+命令行同样可用：
+
+```sh
+pb-mapper-computer exec -- cargo build --release        # 退出码透传，超时整树击杀
+pb-mapper-computer screenshot -o shot.png               # --via desktop 强制走远程桌面
+pb-mapper-computer status                               # 两条路径各自的状态
+ssh -o ProxyCommand='pb-mapper-computer proxy --port 22' user@win-dev
+```
+
+`exec` 在主机的交互会话里运行，所以启动的 GUI 程序会出现在桌面上——这是它比 Windows 上经 OpenSSH
+（session 0）启动更适合图形调试的地方；长期运行的被测程序用 `start_job`，再用 `job` 按偏移读输出。
+
+## 权限与限制
+
+- macOS：Accessibility（输入、控件树）与 Screen Recording（截图、窗口标题）要授予运行 `serve` 的
+  应用（命令行即终端）。`serve` 启动时会请求，缺失时相应调用返回 `permission_denied`。截图需
+  macOS 14+。
+- Windows：必须在用户的交互会话里运行（从桌面启动，或用“仅在用户登录时运行”的计划任务）；经
+  OpenSSH 启动的进程在 session 0，看不到桌面，调用返回 `secure_desktop`。非提权进程不能操作提权窗口
+  （UIPI），UAC 与锁屏属于另一个桌面——这些交给 `--privileged` 的远程桌面回退层。
+- 窗口截图是该窗口区域的屏幕截图，被遮挡的部分会照实截进来。
+- 文字识别目前只在 macOS 控制端（Vision）；其他系统上 `find_text` 返回 `unsupported`，由模型直接读图。
+  Vision 会把部分工作交给主调度队列，嵌入方需要让主线程服务它（`pb-mapper-computer` 在 macOS 上
+  这样做），否则识别 30 秒后超时。按文字点击只认整词（ASCII 字母数字不与相邻字母数字相连；中文
+  无此限制）或整行；只有词内部分匹配、或多处同样好的匹配时拒绝点击，并给出候选坐标。
+- `list_windows` 同时给出本地化的应用名与可执行文件名（`计算器 [Calculator]`），`app` 参数两者都认。
+- Windows 后端在 macOS 上做过 `x86_64-pc-windows-gnu` 的编译与 clippy，CI 的 Windows 作业也编译、
+  lint 并跑它的测试，但尚未在 Windows 设备上实测。macOS 后端已在实机上验收（见下文）。
+
+## 实测
+
+macOS 27.0，Apple M6，debug 构建，本机 relay（`--relay-only`），同一台 Mac 既是被操作端也是控制端，
+经 `pb-mapper-computer mcp` 的 stdio 逐个调用计时（2026-12-06）：
+
+| 调用 | 用时 |
+| --- | --- |
+| `screenshot`（原生，1568×882 PNG） | 80 ms |
+| `find_text`（Vision，全屏 96 行，未放大前） | 420–590 ms |
+| `screenshot`（远程桌面首张，含建立会话，1600×900 JPEG） | 198 ms |
+| `run_command`（`echo ok`） | 24 ms |
+| `list_windows` | 1 ms |
+| `ui_tree`（计算器窗口，29 个元素） | 58 ms |
+| 无障碍按下一个按钮 | 2–20 ms |
+
+同一环境下用“计算器”做的实机验收（终端已授予辅助功能，系统语言为简体中文）：
+
+| 路径 | 操作 | 结果 |
+| --- | --- | --- |
+| 无障碍 | 按元素 id 按下 全部清除、6、乘、7、等于 | 显示 42 |
+| 原生像素 | 窗口截图（460×816，Retina）里按像素点 全部清除、3、加、4、等于 | 显示 7 |
+| 键盘 | Esc，再输入 `12*3=` | 显示 36 |
+| 文字识别 | 同一张窗口截图里按文字点 8、9 | 显示 89 |
+| 远程桌面回退 | 远程桌面 JPEG（1600×900）里按像素点 全部清除、5、加、5、等于 | 显示 10 |
+
+验收中修掉的问题：一个事件里带多个字符的 Unicode 键盘事件，计算器只收第一个字符，现在每个字符
+一个事件（落在空格键上、不带修饰键与 Fn，与远程桌面主机的做法一致）；中文系统里窗口服务器给的
+应用名是本地化的（“计算器”），现在同时记录可执行文件名（`Calculator`），两者都能匹配；Vision 对
+孤立的单个字符（计算器按键）识别不稳，小于 2000 像素的图放大一倍再识别后，同一窗口从 5–7 行
+提高到 11–12 行；按文字点击曾把查询 “ac” 命中到别处文字 “Mac” 的中间并点了下去，现在只接受整词
+或整行，并且多个同样好的结果时拒绝点击、列出候选坐标。
+
+跨公网与 Windows 设备上的数字尚未测量。
+
+## 后续
+
+1. 在 Windows 设备上验收：UIA 树与动作、`SendInput` 坐标、`--privileged` 回退到 UAC。
+2. App 集成：作为 `pb_mapper_desktop_call_json` 的新 `op` 在桌面 App 内启动 computer 服务，
+   省去命令行与终端授权。
+3. 后台投递（不抢焦点、不动真实指针）：macOS SkyLight、Windows `PostMessage`/UIA，按 cua 的
+   `would_be_silently_dropped` 矩阵选择。
+4. 控件树增量（`since`）与 `run_steps` 批处理，减少模型往返。
+5. Windows 控制端的文字识别（`Windows.Media.Ocr`）。
+6. 发布：把 `pb-mapper-computer` 加入发布流水线与安装脚本。

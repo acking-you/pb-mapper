@@ -1,0 +1,654 @@
+//! The fallback: the same machine's remote desktop, viewed headless. The
+//! viewer asks for JPEG pictures, which need no decoder; a thread keeps the
+//! newest one and reports each presented, which is what keeps input
+//! authorised. Input goes in the desktop's own vocabulary, in display
+//! pixels mapped from picture fractions.
+
+use bytes::Bytes;
+use pb_mapper_client::sdk::{Client, ConnectOptions};
+use pb_mapper_computer_proto::{Chord, Failure, FailureKind, KeyName, MouseButton};
+use pb_mapper_desktop_proto::{
+    Button, DesktopKind, Display, HostOs, Input, Invitation, Key, KeyframeReason, VideoCodec,
+};
+use pb_mapper_desktop_viewer::{
+    ConnectError, DesktopView, InputError, Pull, Viewer, ViewerConfig, ViewerState, ViewerStatus,
+};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+/// Inputs the viewer takes in one call.
+const BATCH: usize = 16;
+/// How old a picture may be and still stand for the screen when nothing
+/// newer came: the host sends one at least this often while it streams.
+const RECENT: Duration = Duration::from_secs(10);
+
+#[derive(Clone)]
+pub(crate) struct Frame {
+    pub bytes: Bytes,
+    pub width: u32,
+    pub height: u32,
+    pub at: Instant,
+    /// The session generation the picture belongs to.
+    pub generation: u64,
+}
+
+/// The picture a gesture's pixels are in: its size, and the display and
+/// desktop it showed. Pixels of another display, resolution or desktop (a
+/// UAC prompt, a lock screen) would land somewhere else, so they are
+/// refused.
+#[derive(Debug, Clone)]
+pub(crate) struct Shown {
+    pub width: u32,
+    pub height: u32,
+    display: Option<Display>,
+    desktop: DesktopKind,
+}
+
+fn changed() -> Failure {
+    Failure::new(
+        FailureKind::Stale,
+        "the remote desktop shows another display or desktop than that screenshot did: take a new one",
+    )
+}
+
+/// A live desktop session used as the agent's fallback.
+pub struct DesktopLink {
+    viewer: Viewer,
+    latest: Arc<Mutex<Option<Frame>>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn connect_failure(error: ConnectError) -> Failure {
+    let kind = match error {
+        ConnectError::IdentityChanged | ConnectError::Denied => FailureKind::PermissionDenied,
+        ConnectError::Busy => FailureKind::Busy,
+        ConnectError::VersionMismatch => FailureKind::Unsupported,
+        ConnectError::Transport(_) | ConnectError::Cancelled => FailureKind::Unreachable,
+        ConnectError::InvalidRequest | ConnectError::Protocol(_) => FailureKind::Failed,
+    };
+    Failure::new(kind, format!("the remote desktop: {error}"))
+}
+
+fn input_failure(error: InputError) -> Failure {
+    let kind = match error {
+        InputError::NotFresh | InputError::Congestion => FailureKind::Busy,
+        InputError::NotControlling => FailureKind::PermissionDenied,
+        InputError::Closed => FailureKind::Unreachable,
+        InputError::Invalid(_) => FailureKind::InvalidRequest,
+        InputError::NotOffered => FailureKind::Unsupported,
+    };
+    Failure::new(
+        kind,
+        format!("the remote desktop refused the input: {error}"),
+    )
+}
+
+impl DesktopLink {
+    pub async fn connect(
+        client: &Client,
+        invitation: &Invitation,
+        options: ConnectOptions,
+    ) -> Result<Self, Failure> {
+        let viewer = Viewer::connect(
+            client,
+            invitation,
+            options,
+            ViewerConfig::new(vec![VideoCodec::Jpeg]),
+        )
+        .await
+        .map_err(connect_failure)?;
+        let consumer = viewer
+            .video_sink()
+            .attach()
+            .map_err(|e| Failure::failed(format!("cannot watch the remote desktop: {e}")))?;
+        let latest = Arc::new(Mutex::new(None));
+        let shared = Arc::clone(&latest);
+        std::thread::Builder::new()
+            .name("pb-mapper-computer-frames".into())
+            .spawn(move || {
+                let mut capacity = 4 << 20;
+                loop {
+                    match consumer.next(Duration::from_millis(200), capacity) {
+                        Pull::Unit(unit) => {
+                            // The unit's size is the display's; the picture
+                            // is fitted smaller, and its own header says how.
+                            if unit.codec == VideoCodec::Jpeg
+                                && let Some((width, height)) = jpeg_size(&unit.bytes)
+                            {
+                                *lock(&shared) = Some(Frame {
+                                    bytes: unit.bytes.clone(),
+                                    width,
+                                    height,
+                                    at: Instant::now(),
+                                    generation: unit.generation,
+                                });
+                            }
+                            consumer.presented(unit.generation, unit.frame_id);
+                        }
+                        Pull::NeedCapacity(needed) => capacity = needed,
+                        Pull::Timeout | Pull::Paused => {}
+                        Pull::Closed => return,
+                    }
+                }
+            })
+            .map_err(|e| Failure::failed(format!("cannot start the picture thread: {e}")))?;
+        let link = Self { viewer, latest };
+        // Ready once the first picture is in, or the session says why not.
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(5)
+            && lock(&link.latest).is_none()
+            && matches!(
+                link.viewer.status().state,
+                ViewerState::Connecting | ViewerState::Streaming
+            )
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        Ok(link)
+    }
+
+    pub fn alive(&self) -> bool {
+        self.viewer.status().state != ViewerState::Stopped
+    }
+
+    /// What the session says of itself, for status.
+    pub fn describe(&self) -> serde_json::Value {
+        let status = self.viewer.status();
+        serde_json::json!({
+            "state": format!("{:?}", status.state).to_lowercase(),
+            "message": status.message,
+            "control_allowed": status.control_allowed,
+            "controlling": status.controlling,
+            "display": status.display.map(|d| format!("{} {}x{}", d.name, d.width, d.height)),
+            "host_os": status.host_os.map(|os| format!("{os:?}").to_lowercase()),
+        })
+    }
+
+    /// A picture taken after this call began, or the newest one when the
+    /// A picture taken after this call began, or the newest one when the
+    /// screen sent nothing new within a moment, of the current generation
+    /// either way; and what it shows.
+    pub(crate) async fn picture(&self) -> Result<(Frame, Shown), Failure> {
+        let asked = Instant::now();
+        self.viewer.request_keyframe(KeyframeReason::User);
+        let shown = |frame: Frame, status: &ViewerStatus| {
+            let shown = Shown {
+                width: frame.width,
+                height: frame.height,
+                display: status.display.clone(),
+                desktop: status.desktop,
+            };
+            (frame, shown)
+        };
+        loop {
+            let status = self.viewer.status();
+            let waited = asked.elapsed();
+            // A picture of the current generation shows the display and
+            // desktop the status names: another of either starts a new one.
+            let current = lock(&self.latest)
+                .clone()
+                .filter(|frame| frame.generation == status.generation);
+            if let Some(frame) = &current
+                && frame.at >= asked
+            {
+                return Ok(shown(frame.clone(), &status));
+            }
+            if waited > Duration::from_millis(700) {
+                // An older picture stands for the screen only while the
+                // session streams and it is recent: a capture that stopped
+                // (a lock screen, the secure desktop) must not be hidden
+                // behind the last picture before it.
+                if let Some(frame) = current
+                    && status.state == ViewerState::Streaming
+                    && frame.at.elapsed() < RECENT
+                {
+                    return Ok(shown(frame, &status));
+                }
+                if waited > Duration::from_secs(6)
+                    || status.state == ViewerState::CaptureUnavailable
+                {
+                    return Err(Failure::new(
+                        if status.state == ViewerState::CaptureUnavailable {
+                            FailureKind::SecureDesktop
+                        } else {
+                            FailureKind::Timeout
+                        },
+                        format!(
+                            "the remote desktop sent no current picture: {}",
+                            status.message
+                        ),
+                    ));
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    /// Whether the screen still shows what `shown` did.
+    fn showing(&self, shown: &Shown) -> Result<(), Failure> {
+        let status = self.viewer.status();
+        if status.display == shown.display && status.desktop == shown.desktop {
+            Ok(())
+        } else {
+            Err(changed())
+        }
+    }
+
+    async fn control(&self) -> Result<(), Failure> {
+        let status = self.viewer.status();
+        if status.controlling {
+            return Ok(());
+        }
+        if !status.control_allowed {
+            return Err(Failure::new(
+                FailureKind::Disabled,
+                "the remote desktop is shared view-only: share it with control allowed",
+            ));
+        }
+        self.viewer
+            .request_control(true)
+            .map_err(|e| Failure::failed(format!("cannot ask for control: {e}")))?;
+        let asked = Instant::now();
+        while asked.elapsed() < Duration::from_secs(5) {
+            if self.viewer.status().controlling {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        Err(Failure::new(
+            FailureKind::PermissionDenied,
+            "the remote desktop did not grant control",
+        ))
+    }
+
+    /// Send what `make` builds from the current view, in batches, waiting
+    /// out a moment without a fresh picture.
+    async fn send(
+        &self,
+        make: impl Fn(&DesktopView) -> Result<Vec<Input>, Failure>,
+    ) -> Result<(), Failure> {
+        self.control().await?;
+        let deadline = Instant::now() + Duration::from_secs(6);
+        let mut sent = 0;
+        let mut regained = false;
+        loop {
+            let view = self.viewer.view();
+            let inputs = make(&view)?;
+            let Some(batch) = inputs.get(sent..(sent + BATCH).min(inputs.len())) else {
+                return Ok(());
+            };
+            if batch.is_empty() {
+                return Ok(());
+            }
+            match self.viewer.input(view.generation, batch) {
+                Ok(()) => sent += batch.len(),
+                Err(InputError::NotFresh) if Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                }
+                Err(InputError::NotControlling | InputError::Congestion) if !regained => {
+                    regained = true;
+                    self.control().await?;
+                }
+                Err(error) => return Err(input_failure(error)),
+            }
+        }
+    }
+
+    fn point(view: &DesktopView, shown: &Shown, x: f64, y: f64) -> Result<Input, Failure> {
+        if shown.display.as_ref().is_some_and(|display| {
+            (display.width, display.height) != (view.display_width, view.display_height)
+        }) {
+            return Err(changed());
+        }
+        let (width, height) = (
+            f64::from(shown.width.max(1)),
+            f64::from(shown.height.max(1)),
+        );
+        if !(0.0..width).contains(&x) || !(0.0..height).contains(&y) {
+            return Err(Failure::invalid("the point is outside the picture"));
+        }
+        view.display_point((x / width) as f32, (y / height) as f32)
+            .ok_or_else(|| Failure::failed("the remote desktop has not described its display"))
+    }
+
+    fn button(button: MouseButton) -> Button {
+        match button {
+            MouseButton::Left => Button::Left,
+            MouseButton::Right => Button::Right,
+            MouseButton::Middle => Button::Middle,
+        }
+    }
+
+    pub(crate) async fn click(
+        &self,
+        shown: &Shown,
+        x: f64,
+        y: f64,
+        button: MouseButton,
+        count: u8,
+    ) -> Result<(), Failure> {
+        self.showing(shown)?;
+        self.send(|view| {
+            let mut inputs = vec![Self::point(view, shown, x, y)?];
+            for _ in 0..count {
+                for down in [true, false] {
+                    inputs.push(Input::Button {
+                        button: Self::button(button),
+                        down,
+                        drag_start: false,
+                    });
+                }
+            }
+            Ok(inputs)
+        })
+        .await
+    }
+
+    pub(crate) async fn moved(&self, shown: &Shown, x: f64, y: f64) -> Result<(), Failure> {
+        self.showing(shown)?;
+        self.send(|view| Ok(vec![Self::point(view, shown, x, y)?]))
+            .await
+    }
+
+    pub(crate) async fn drag(
+        &self,
+        shown: &Shown,
+        from: (f64, f64),
+        to: (f64, f64),
+        button: MouseButton,
+    ) -> Result<(), Failure> {
+        self.showing(shown)?;
+        self.send(|view| {
+            let mut inputs = vec![
+                Self::point(view, shown, from.0, from.1)?,
+                Input::Button {
+                    button: Self::button(button),
+                    down: true,
+                    drag_start: true,
+                },
+            ];
+            for step in 1..=8 {
+                let t = f64::from(step) / 8.0;
+                inputs.push(Self::point(
+                    view,
+                    shown,
+                    from.0 + (to.0 - from.0) * t,
+                    from.1 + (to.1 - from.1) * t,
+                )?);
+            }
+            inputs.push(Input::Button {
+                button: Self::button(button),
+                down: false,
+                drag_start: false,
+            });
+            Ok(inputs)
+        })
+        .await
+    }
+
+    /// A scroll at a point of a picture, or where the pointer is.
+    pub(crate) async fn scroll(
+        &self,
+        at: Option<(&Shown, (f64, f64))>,
+        dx: i32,
+        dy: i32,
+    ) -> Result<(), Failure> {
+        if let Some((shown, _)) = at {
+            self.showing(shown)?;
+        }
+        self.send(|view| {
+            let mut inputs = Vec::new();
+            if let Some((shown, (x, y))) = at {
+                inputs.push(Self::point(view, shown, x, y)?);
+            }
+            inputs.push(Input::Wheel {
+                horizontal: dx,
+                vertical: dy,
+            });
+            Ok(inputs)
+        })
+        .await
+    }
+
+    pub(crate) async fn text(&self, text: &str) -> Result<(), Failure> {
+        let chunks: Vec<Input> = Input::text_chunks(text).collect();
+        self.send(|_| Ok(chunks.clone())).await
+    }
+
+    pub(crate) async fn chord(&self, chord: &str) -> Result<(), Failure> {
+        let status = self.viewer.status();
+        let mac = status.host_os == Some(HostOs::Macos);
+        let chord = Chord::parse(chord, mac).map_err(|e| Failure::invalid(e.to_string()))?;
+        let physical = status.capabilities.iter().any(|c| c == "physical_keys");
+        let inputs = if physical {
+            press_all(&physical_keys(chord), |usage, down| Input::PhysicalKey {
+                usage,
+                down,
+            })
+        } else {
+            let keys = named_keys(chord).ok_or_else(|| {
+                Failure::unsupported(
+                    "the remote desktop takes this key only from a host offering physical keys",
+                )
+            })?;
+            press_all(&keys, |key, down| Input::Key { key, down })
+        };
+        self.send(|_| Ok(inputs.clone())).await
+    }
+
+    pub async fn close(&self) {
+        let _ = self.viewer.release_input();
+        let _ = self.viewer.stop().await;
+    }
+}
+
+/// A JPEG's size in pixels, from its first start-of-frame segment.
+fn jpeg_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    let mut at = 2;
+    if bytes.get(..2)? != [0xff, 0xd8] {
+        return None;
+    }
+    loop {
+        let marker = *bytes.get(at + 1)?;
+        if *bytes.get(at)? != 0xff {
+            return None;
+        }
+        // Fill bytes and markers without a length.
+        if marker == 0xff || (0xd0..=0xd8).contains(&marker) || marker == 0x01 {
+            at += if marker == 0xff { 1 } else { 2 };
+            continue;
+        }
+        let length = usize::from(u16::from_be_bytes([
+            *bytes.get(at + 2)?,
+            *bytes.get(at + 3)?,
+        ]));
+        // SOF0..SOF15, except DHT (C4), JPG (C8) and DAC (CC).
+        if (0xc0..=0xcf).contains(&marker) && ![0xc4, 0xc8, 0xcc].contains(&marker) {
+            let height = u16::from_be_bytes([*bytes.get(at + 5)?, *bytes.get(at + 6)?]);
+            let width = u16::from_be_bytes([*bytes.get(at + 7)?, *bytes.get(at + 8)?]);
+            return (width > 0 && height > 0).then_some((u32::from(width), u32::from(height)));
+        }
+        at += 2 + length;
+    }
+}
+
+fn press_all<K: Copy>(keys: &[K], make: impl Fn(K, bool) -> Input) -> Vec<Input> {
+    let mut inputs: Vec<Input> = keys.iter().map(|&key| make(key, true)).collect();
+    inputs.extend(keys.iter().rev().map(|&key| make(key, false)));
+    inputs
+}
+
+/// The chord's modifiers then its key, as HID usages.
+fn physical_keys(chord: Chord) -> Vec<u16> {
+    let mut usages = Vec::new();
+    if chord.modifiers.ctrl {
+        usages.push(0xe0);
+    }
+    if chord.modifiers.shift {
+        usages.push(0xe1);
+    }
+    if chord.modifiers.alt {
+        usages.push(0xe2);
+    }
+    if chord.modifiers.meta {
+        usages.push(0xe3);
+    }
+    usages.extend(chord.key.map(KeyName::hid_usage));
+    usages
+}
+
+/// The chord in the desktop's named keys, where it has them all.
+fn named_keys(chord: Chord) -> Option<Vec<Key>> {
+    let mut keys = Vec::new();
+    if chord.modifiers.ctrl {
+        keys.push(Key::Control);
+    }
+    if chord.modifiers.shift {
+        keys.push(Key::Shift);
+    }
+    if chord.modifiers.alt {
+        keys.push(Key::Alt);
+    }
+    if chord.modifiers.meta {
+        keys.push(Key::Meta);
+    }
+    if let Some(name) = chord.key {
+        keys.push(named_key(name)?);
+    }
+    Some(keys)
+}
+
+fn named_key(name: KeyName) -> Option<Key> {
+    const LETTERS: [Key; 26] = [
+        Key::A,
+        Key::B,
+        Key::C,
+        Key::D,
+        Key::E,
+        Key::F,
+        Key::G,
+        Key::H,
+        Key::I,
+        Key::J,
+        Key::K,
+        Key::L,
+        Key::M,
+        Key::N,
+        Key::O,
+        Key::P,
+        Key::Q,
+        Key::R,
+        Key::S,
+        Key::T,
+        Key::U,
+        Key::V,
+        Key::W,
+        Key::X,
+        Key::Y,
+        Key::Z,
+    ];
+    const DIGITS: [Key; 10] = [
+        Key::Digit0,
+        Key::Digit1,
+        Key::Digit2,
+        Key::Digit3,
+        Key::Digit4,
+        Key::Digit5,
+        Key::Digit6,
+        Key::Digit7,
+        Key::Digit8,
+        Key::Digit9,
+    ];
+    const FUNCTIONS: [Key; 12] = [
+        Key::F1,
+        Key::F2,
+        Key::F3,
+        Key::F4,
+        Key::F5,
+        Key::F6,
+        Key::F7,
+        Key::F8,
+        Key::F9,
+        Key::F10,
+        Key::F11,
+        Key::F12,
+    ];
+    Some(match name {
+        KeyName::Char(c @ 'a'..='z') => *LETTERS.get((c as u8 - b'a') as usize)?,
+        KeyName::Char(c @ '0'..='9') => *DIGITS.get((c as u8 - b'0') as usize)?,
+        KeyName::Char(_) | KeyName::CapsLock | KeyName::PrintScreen => return None,
+        KeyName::F(n) => *FUNCTIONS.get(usize::from(n).checked_sub(1)?)?,
+        KeyName::Enter => Key::Enter,
+        KeyName::Tab => Key::Tab,
+        KeyName::Space => Key::Space,
+        KeyName::Escape => Key::Escape,
+        KeyName::Backspace => Key::Backspace,
+        KeyName::Delete => Key::Delete,
+        KeyName::Insert => Key::Insert,
+        KeyName::Home => Key::Home,
+        KeyName::End => Key::End,
+        KeyName::PageUp => Key::PageUp,
+        KeyName::PageDown => Key::PageDown,
+        KeyName::Up => Key::Up,
+        KeyName::Down => Key::Down,
+        KeyName::Left => Key::Left,
+        KeyName::Right => Key::Right,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_size_comes_from_the_jpeg_header() {
+        // SOI, an APP0 of 16 bytes, then SOF0 of a 1600x900 picture.
+        let mut jpeg = vec![0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10];
+        jpeg.extend_from_slice(&[0; 14]);
+        jpeg.extend_from_slice(&[0xff, 0xc0, 0x00, 0x11, 0x08, 0x03, 0x84, 0x06, 0x40, 0x03]);
+        assert_eq!(jpeg_size(&jpeg), Some((1600, 900)));
+        assert_eq!(jpeg_size(&[0xff, 0xd8, 0xff, 0xd9]), None);
+        assert_eq!(jpeg_size(b"not a jpeg"), None);
+        assert_eq!(jpeg_size(&jpeg[..20]), None);
+    }
+
+    #[test]
+    fn chords_in_both_vocabularies() {
+        let save = Chord::parse("ctrl+shift+s", false).unwrap();
+        assert_eq!(physical_keys(save), vec![0xe0, 0xe1, 0x16]);
+        assert_eq!(
+            named_keys(save),
+            Some(vec![Key::Control, Key::Shift, Key::S])
+        );
+        let inputs = press_all(&[Key::Control, Key::S], |key, down| Input::Key {
+            key,
+            down,
+        });
+        let expected = [
+            Input::Key {
+                key: Key::Control,
+                down: true,
+            },
+            Input::Key {
+                key: Key::S,
+                down: true,
+            },
+            Input::Key {
+                key: Key::S,
+                down: false,
+            },
+            Input::Key {
+                key: Key::Control,
+                down: false,
+            },
+        ];
+        assert_eq!(format!("{inputs:?}"), format!("{expected:?}"));
+        // Punctuation has no named key.
+        assert_eq!(named_keys(Chord::parse("ctrl+/", false).unwrap()), None);
+        assert_eq!(named_key(KeyName::F(12)), Some(Key::F12));
+        assert_eq!(named_key(KeyName::F(13)), None);
+    }
+}

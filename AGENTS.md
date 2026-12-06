@@ -19,9 +19,9 @@ Rules for changing this repository. `CLAUDE.md` is a symlink to this file.
   client never depend on each other outside tests. `pb-mapper-testkit` is test
   support only.
 - `p2p` is a feature that `pb-mapper-server` and `pb-mapper-client` leave off,
-  so alone they are relay-only; the CLI, the facade, the Node addon, the FFI
-  and the desktop's host and viewer turn it on. Never make it a default of
-  those two crates.
+  so alone they are relay-only; the CLI, the facade, the Node addon, the FFI,
+  the desktop's host and viewer and the computer crates turn it on. Never make
+  it a default of those two crates.
 - The remote desktop sits above `pb-mapper-client`, as crates of their own:
   `pb-mapper-desktop-host` and `pb-mapper-desktop-viewer` →
   `pb-mapper-desktop-codec` (the host's), `pb-mapper-desktop-qos` and
@@ -36,6 +36,16 @@ Rules for changing this repository. `CLAUDE.md` is a symlink to this file.
   modes all go there. The host's desktop thread (thread C) calls its
   `Backend` statically (`Engine<B: Backend>`); add no dynamic dispatch per
   frame or per input.
+- Computer use sits beside the desktop: `pb-mapper-computer-host` (the
+  served machine) and `pb-mapper-computer-agent` (the controller, its
+  fallback chain and the MCP server) → `pb-mapper-computer-proto`, no I/O.
+  The host and the agent never depend on each other outside tests; the
+  service shares the desktop's identity under its own ALPN
+  (`pb-mapper/computer/1`), and the agent's fallback is an ordinary desktop
+  viewer. The host names an OS API only under
+  `crates/pb-mapper-computer-host/src/platform/` (`mac/`, `win/`, and
+  `unix.rs` for processes), and every GUI call runs on its one GUI thread. It ships as the `pb-mapper-computer` binary
+  (`pb-mapper-computer-cli`), never through the relay CLI.
 - The app calls Rust through `ui/native/pb_mapper_ffi`, the Flutter C ABI. A
   call changes on every side at once: the Rust export, the Dart lookup, the
   client interface, its implementation and the test fake. A new relay or

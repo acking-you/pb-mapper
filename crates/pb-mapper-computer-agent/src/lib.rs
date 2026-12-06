@@ -1,0 +1,31 @@
+//! The controller side of computer use: what an agent on one machine uses to
+//! work another.
+//!
+//! [`Driver`] reaches a computer host (`pb-mapper-computer-host`) through
+//! the relay, peer to peer where it can, and keeps the remote desktop of the
+//! same machine as its fallback:
+//!
+//! ```text
+//! 1. accessibility   element actions on the host (AX on macOS, UI Automation on Windows)
+//! 2. native          the host's own screenshots and input, in its screen space
+//! 3. remote desktop  the desktop session's pictures (JPEG) and input, and text
+//!                    recognition on this machine to find what to click
+//! ```
+//!
+//! A step falls to the next when the host is unreachable, a permission is
+//! missing, or another desktop (UAC, the lock screen) owns the screen. Every
+//! result says which step served it. [`mcp`] serves the driver to an agent
+//! as MCP tools over stdio.
+
+mod desktop;
+mod driver;
+pub mod mcp;
+pub mod ocr;
+#[cfg(target_os = "macos")]
+mod platform;
+mod remote;
+
+pub use desktop::DesktopLink;
+pub use driver::{ActionReport, Driver, Shot, Target, Tier, Via};
+pub use ocr::{Match, TextBox};
+pub use remote::{CallError, Remote};

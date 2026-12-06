@@ -1,0 +1,383 @@
+//! A client of one computer host: the pinned TLS connection through the
+//! relay (peer to peer where possible), the bearer token, and calls. GUI
+//! calls go on one connection, one at a time as the host runs them; work
+//! (commands, files) on up to `WORK_CONNECTIONS`, so a long build holds up
+//! neither a screenshot nor the next command. A connection that broke is
+//! reopened; only a request that changes nothing is sent again after it
+//! may have arrived.
+
+use bytes::Bytes;
+use pb_mapper_client::sdk::{Client, ConnectOptions, Connection};
+use pb_mapper_computer_proto::{
+    ALPN, ComputerInvitation, DenyReason, Failure, FailureKind, ForwardRequest, Header, Outcome,
+    PROTOCOL_VERSION, Request,
+};
+use pb_mapper_desktop_transport::{security, wire};
+use quinn::rustls::pki_types::ServerName;
+use serde::de::DeserializeOwned;
+use std::io;
+use std::time::{Duration, Instant};
+use tokio::net::TcpStream;
+use tokio::sync::{Mutex, Semaphore};
+use tokio_rustls::client::TlsStream;
+
+const HANDSHAKE: Duration = Duration::from_secs(20);
+/// An action is not sent on a connection idle this long: it is reopened
+/// first, as a silently dead path would leave the action's fate unknown.
+const STALE: Duration = Duration::from_secs(90);
+/// Work connections open at once: a long command holds one, and the next
+/// work call takes another instead of waiting it out.
+const WORK_CONNECTIONS: usize = 4;
+
+pub type Stream = TlsStream<TcpStream>;
+
+#[derive(Debug)]
+pub enum CallError {
+    /// The host is not reachable, or the connection broke. `sent`: after the
+    /// request was written, so the host may have carried it out.
+    Transport { error: io::Error, sent: bool },
+    /// The host's certificate is not the invitation's.
+    IdentityChanged,
+    /// The host refused this controller.
+    Denied(DenyReason),
+    /// The host answered with a failure.
+    Remote(Failure),
+    /// The host broke the protocol.
+    Protocol(&'static str),
+}
+
+impl CallError {
+    fn unreachable(error: io::Error) -> Self {
+        Self::Transport { error, sent: false }
+    }
+
+    /// What an agent is told.
+    pub fn into_failure(self) -> Failure {
+        match self {
+            Self::Transport { error, sent: false } => Failure::new(
+                FailureKind::Unreachable,
+                format!("the computer service does not answer: {error}"),
+            ),
+            Self::Transport { error, sent: true } => Failure::new(
+                FailureKind::Unreachable,
+                format!(
+                    "the connection broke after the request was sent, so whether it was carried out is unknown: look before repeating it ({error})"
+                ),
+            ),
+            Self::IdentityChanged => Failure::new(
+                FailureKind::PermissionDenied,
+                "the computer's identity is not the invitation's: ask its owner for a new invitation",
+            ),
+            Self::Denied(DenyReason::Token) => Failure::new(
+                FailureKind::PermissionDenied,
+                "the computer refused the invitation: it was revoked or replaced",
+            ),
+            Self::Denied(DenyReason::Version) => Failure::unsupported(
+                "the computer runs another protocol version: update pb-mapper on both machines",
+            ),
+            Self::Denied(DenyReason::Busy) => Failure::new(
+                FailureKind::Busy,
+                "the computer serves too many controllers",
+            ),
+            Self::Denied(DenyReason::Other) => {
+                Failure::new(FailureKind::PermissionDenied, "the computer refused")
+            }
+            Self::Remote(failure) => failure,
+            Self::Protocol(what) => {
+                Failure::failed(format!("the computer broke the protocol: {what}"))
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for CallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Transport { .. } => f.write_str("the computer service does not answer"),
+            Self::IdentityChanged => f.write_str("the computer's identity changed"),
+            Self::Denied(reason) => write!(f, "the computer refused: {reason:?}"),
+            Self::Remote(failure) => failure.fmt(f),
+            Self::Protocol(what) => write!(f, "protocol error: {what}"),
+        }
+    }
+}
+
+impl std::error::Error for CallError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Transport { error, .. } => Some(error),
+            Self::Remote(failure) => Some(failure),
+            _ => None,
+        }
+    }
+}
+
+struct Conn {
+    stream: Stream,
+    _tunnel: Connection,
+    next: u64,
+    used: Instant,
+}
+
+/// A connection given over to a forwarded port: keep both for as long as
+/// the bytes flow.
+pub struct Forwarded {
+    pub stream: Stream,
+    pub tunnel: Connection,
+}
+
+pub struct Remote {
+    client: Client,
+    invitation: ComputerInvitation,
+    options: ConnectOptions,
+    gui: Mutex<Option<Conn>>,
+    /// Idle work connections; `working` has a permit for each one open.
+    work: std::sync::Mutex<Vec<Conn>>,
+    working: Semaphore,
+}
+
+struct Broken {
+    /// The call may have reached the host.
+    sent: bool,
+    error: io::Error,
+}
+
+fn broken(sent: bool) -> impl Fn(wire::WireError) -> Broken {
+    move |error| Broken {
+        sent,
+        error: error.into(),
+    }
+}
+
+impl Remote {
+    pub fn new(client: Client, invitation: ComputerInvitation, options: ConnectOptions) -> Self {
+        Self {
+            client,
+            invitation,
+            options,
+            gui: Mutex::new(None),
+            work: std::sync::Mutex::new(Vec::new()),
+            working: Semaphore::new(WORK_CONNECTIONS),
+        }
+    }
+
+    fn idle(&self) -> std::sync::MutexGuard<'_, Vec<Conn>> {
+        self.work
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub fn invitation(&self) -> &ComputerInvitation {
+        &self.invitation
+    }
+
+    async fn open(&self) -> Result<Conn, CallError> {
+        let (tcp, tunnel) = self
+            .client
+            .connect_tcp(self.invitation.service.clone(), self.options)
+            .await
+            .map_err(|e| CallError::unreachable(io::Error::other(e)))?;
+        let _ = tcp.set_nodelay(true);
+        let connector = security::client_for(self.invitation.fingerprint, ALPN)
+            .map_err(CallError::unreachable)?;
+        let name = ServerName::try_from(security::NAME)
+            .map_err(|_| CallError::Protocol("the TLS name is invalid"))?;
+        let mut stream = tokio::time::timeout(HANDSHAKE, connector.connect(name, tcp))
+            .await
+            .map_err(|_| CallError::unreachable(io::ErrorKind::TimedOut.into()))?
+            .map_err(|error| match security::handshake_failure(&error) {
+                Some(security::HandshakeFailure::IdentityChanged) => CallError::IdentityChanged,
+                Some(security::HandshakeFailure::VersionMismatch) => {
+                    CallError::Denied(DenyReason::Version)
+                }
+                None => CallError::unreachable(error),
+            })?;
+        let hello = Header::Hello {
+            version: PROTOCOL_VERSION,
+            token: self.invitation.token.clone(),
+        };
+        wire::write_message(&mut stream, &hello, None)
+            .await
+            .map_err(|e| CallError::unreachable(e.into()))?;
+        match wire::read_header::<_, Header>(&mut stream, HANDSHAKE)
+            .await
+            .map_err(|e| CallError::unreachable(e.into()))?
+        {
+            Some(Header::Welcome { .. }) => Ok(Conn {
+                stream,
+                _tunnel: tunnel,
+                next: 0,
+                used: Instant::now(),
+            }),
+            Some(Header::Denied { reason }) => Err(CallError::Denied(reason)),
+            None => Err(CallError::unreachable(io::ErrorKind::UnexpectedEof.into())),
+            Some(_) => Err(CallError::Protocol("no welcome")),
+        }
+    }
+
+    /// Send `request` with `data` and wait up to `wait` for its reply.
+    pub async fn call<T: DeserializeOwned>(
+        &self,
+        request: &Request,
+        data: &[u8],
+        wait: Duration,
+    ) -> Result<(T, Bytes), CallError> {
+        let work = matches!(
+            request,
+            Request::Exec(_)
+                | Request::Spawn(_)
+                | Request::Jobs
+                | Request::JobOutput(_)
+                | Request::JobKill(_)
+                | Request::ReadFile(_)
+                | Request::WriteFile(_)
+                | Request::ListDir(_)
+        );
+        let read_only = matches!(
+            request,
+            Request::Info
+                | Request::Screenshot(_)
+                | Request::Windows(_)
+                | Request::UiTree(_)
+                | Request::Jobs
+                | Request::JobOutput(_)
+                | Request::ReadFile(_)
+                | Request::ListDir(_)
+        );
+        let json = serde_json::to_vec(request)
+            .map_err(|_| CallError::Protocol("the request does not encode"))?;
+        if json.len() + data.len() > wire::MAX_PAYLOAD {
+            return Err(CallError::Remote(Failure::invalid(
+                "the request is larger than 4 MiB",
+            )));
+        }
+        if !work {
+            let mut slot = self.gui.lock().await;
+            return self.on(&mut slot, &json, data, wait, read_only).await;
+        }
+        // An idle work connection, else another while fewer than
+        // `WORK_CONNECTIONS` are open.
+        let _permit = self.working.acquire().await.ok();
+        let mut slot = self.idle().pop();
+        let result = self.on(&mut slot, &json, data, wait, read_only).await;
+        if let Some(conn) = slot {
+            self.idle().push(conn);
+        }
+        result
+    }
+
+    /// One call on the connection in `slot`, opened when there is none. It
+    /// is out of the slot while the call runs: a call given up half-way
+    /// leaves no reply behind for the next one to read.
+    async fn on<T: DeserializeOwned>(
+        &self,
+        slot: &mut Option<Conn>,
+        json: &[u8],
+        data: &[u8],
+        wait: Duration,
+        read_only: bool,
+    ) -> Result<(T, Bytes), CallError> {
+        for attempt in 1..=2 {
+            let mut conn = match slot.take() {
+                Some(conn) if read_only || conn.used.elapsed() <= STALE => conn,
+                _ => self.open().await?,
+            };
+            match exchange(&mut conn, json, data, wait).await {
+                Ok((json, binary)) => {
+                    conn.used = Instant::now();
+                    *slot = Some(conn);
+                    return match serde_json::from_slice::<Outcome<T>>(&json) {
+                        Ok(Outcome::Ok(value)) => Ok((value, binary)),
+                        Ok(Outcome::Error(failure)) => Err(CallError::Remote(failure)),
+                        Err(_) => Err(CallError::Protocol("an unreadable reply")),
+                    };
+                }
+                Err(Broken { sent, error }) => {
+                    if attempt == 1 && (!sent || read_only) {
+                        tracing::debug!(%error, "the computer connection broke; reconnecting");
+                        continue;
+                    }
+                    return Err(CallError::Transport { error, sent });
+                }
+            }
+        }
+        Err(CallError::Transport {
+            error: io::ErrorKind::ConnectionAborted.into(),
+            sent: true,
+        })
+    }
+
+    /// A connection of its own, spliced to local port `port` on the host.
+    pub async fn forward(&self, port: u16) -> Result<Forwarded, CallError> {
+        let mut conn = self.open().await?;
+        let json = serde_json::to_vec(&Request::Forward(ForwardRequest { port }))
+            .map_err(|_| CallError::Protocol("the request does not encode"))?;
+        let (json, _) = exchange(&mut conn, &json, &[], HANDSHAKE)
+            .await
+            .map_err(|broken| CallError::Transport {
+                error: broken.error,
+                sent: broken.sent,
+            })?;
+        match serde_json::from_slice::<Outcome<serde_json::Value>>(&json) {
+            Ok(Outcome::Ok(_)) => Ok(Forwarded {
+                stream: conn.stream,
+                tunnel: conn._tunnel,
+            }),
+            Ok(Outcome::Error(failure)) => Err(CallError::Remote(failure)),
+            Err(_) => Err(CallError::Protocol("an unreadable reply")),
+        }
+    }
+}
+
+async fn exchange(
+    conn: &mut Conn,
+    json: &[u8],
+    data: &[u8],
+    wait: Duration,
+) -> Result<(Bytes, Bytes), Broken> {
+    conn.next += 1;
+    let id = conn.next;
+    let header = Header::Call {
+        id,
+        json: json.len() as u32,
+        binary: data.len() as u32,
+    };
+    let mut payload = Vec::with_capacity(json.len() + data.len());
+    payload.extend_from_slice(json);
+    payload.extend_from_slice(data);
+    // A write that failed or timed out left bytes of the record on this
+    // side: `write_message` ends only once its flush handed every TLS byte
+    // to the socket. So the host never had the record whole, and never ran
+    // it; only an error after this point leaves the outcome unknown.
+    wire::write_message(&mut conn.stream, &header, Some(&payload))
+        .await
+        .map_err(broken(false))?;
+    let reply = wire::read_header::<_, Header>(&mut conn.stream, wait)
+        .await
+        .map_err(broken(true))?;
+    let Some(Header::Reply {
+        id: answered,
+        json,
+        binary,
+    }) = reply
+    else {
+        return Err(Broken {
+            sent: true,
+            error: io::Error::new(io::ErrorKind::InvalidData, "the computer sent no reply"),
+        });
+    };
+    let total = json as usize + binary as usize;
+    if answered != id || json == 0 || total > wire::MAX_PAYLOAD {
+        return Err(Broken {
+            sent: true,
+            error: io::Error::new(io::ErrorKind::InvalidData, "the reply breaks the framing"),
+        });
+    }
+    let payload = wire::read_payload_of(&mut conn.stream, total)
+        .await
+        .map_err(broken(true))?;
+    Ok((
+        payload.slice(..json as usize),
+        payload.slice(json as usize..),
+    ))
+}

@@ -28,6 +28,7 @@ are in [AGENTS.md](../AGENTS.md). Pages marked 中文 are written in Chinese.
 | [Remote desktop](remote-desktop.md) | the app, gestures, keys and input methods, sharing a Mac, remote resolution, the Windows helper, the SDK, platforms, the video pipeline and each viewer's decoder, measurements |
 | [Validation records](validation/) | device and acceptance runs, by build |
 | [Overhaul notes](remote-desktop-overhaul/README.md) | 中文; the redesign's working notes: designs, performance priorities, work plan |
+| [Computer use](computer-use.zh-CN.md) | 中文; `pb-mapper-computer`: an agent drives another computer (accessibility, screenshots, input, shell, files, ssh) with the remote desktop as its fallback; what was borrowed from cua, usage, limits, measurements |
 
 ## Paths, relay and recovery
 

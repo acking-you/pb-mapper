@@ -1,0 +1,320 @@
+//! `pb-mapper-computer`: computer use over pb-mapper.
+//!
+//! ```text
+//! the machine to drive                    the agent's machine
+//! pb-mapper-computer serve  ──relay / peer to peer──▶  pb-mapper-computer mcp   (Claude Code, …)
+//!   computer:<name>  accessibility, input,           pb-mapper-computer exec / screenshot / status
+//!                    screenshots, shell, files       ssh -o ProxyCommand='pb-mapper-computer proxy' …
+//!   desktop:<name>   the remote desktop, the fallback
+//! ```
+//!
+//! Both ends take the relay from `--server` or `PB_MAPPER_SERVER` and the
+//! credential from `MSG_HEADER_KEY`; the controller takes the computer's
+//! `pbc1.` invitation from `--invitation` or `PB_MAPPER_COMPUTER_INVITATION`.
+
+mod serve;
+
+use clap::{Args, Parser, Subcommand};
+use pb_mapper_client::sdk::{Client, ClientConfig, ConnectOptions, PathPolicy};
+use pb_mapper_computer_agent::{Driver, Via, mcp};
+use pb_mapper_computer_proto::{
+    ComputerInvitation, ExecRequest, ImageFormat, ScreenshotRequest, Shell,
+};
+use pb_mapper_desktop_proto::Invitation;
+use std::error::Error;
+use std::process::ExitCode;
+use std::sync::Arc;
+
+type Outcome<T = ()> = Result<T, Box<dyn Error>>;
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "pb-mapper-computer",
+    version,
+    about = "Share a computer with an agent over pb-mapper, or drive one",
+    subcommand_required = true,
+    arg_required_else_help = true
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Share this computer: the computer service, and the desktop as its fallback.
+    Serve(serve::ServeArgs),
+    /// Serve a remote computer to an agent as MCP tools over stdio.
+    Mcp(Target),
+    /// Run a command on the remote computer, as ssh HOST COMMAND would.
+    Exec(ExecArgs),
+    /// Join stdin and stdout to a forwarded port of the remote computer: ssh's ProxyCommand.
+    Proxy(ProxyArgs),
+    /// Save a screenshot of the remote computer.
+    Screenshot(ShotArgs),
+    /// Show both paths to the remote computer.
+    Status(Target),
+}
+
+/// The relay.
+#[derive(Debug, Args)]
+pub(crate) struct Relay {
+    /// Relay address, host:port.
+    #[arg(long, env = "PB_MAPPER_SERVER")]
+    server: String,
+    /// Keep every session on the relay: no direct path.
+    #[arg(long)]
+    relay_only: bool,
+}
+
+impl Relay {
+    pub(crate) fn client(&self) -> Outcome<Client> {
+        let credential = std::env::var("MSG_HEADER_KEY").map_err(
+            |_| "set MSG_HEADER_KEY to the relay credential (never pass it on the command line)",
+        )?;
+        Ok(Client::new(ClientConfig {
+            server: self.server.clone(),
+            credential,
+            keep_alive: true,
+            namespace: None,
+        })?)
+    }
+
+    fn connect(&self) -> ConnectOptions {
+        ConnectOptions {
+            path: if self.relay_only {
+                PathPolicy::RelayOnly
+            } else {
+                PathPolicy::Auto
+            },
+            ..Default::default()
+        }
+    }
+}
+
+/// The computer to drive.
+#[derive(Debug, Args)]
+struct Target {
+    #[command(flatten)]
+    relay: Relay,
+    /// The computer's pbc1. invitation.
+    #[arg(long, env = "PB_MAPPER_COMPUTER_INVITATION", hide_env_values = true)]
+    invitation: Option<String>,
+    /// A pbd1. desktop invitation, alone or to replace the one the computer's carries.
+    #[arg(long, env = "PB_MAPPER_DESKTOP_INVITATION", hide_env_values = true)]
+    desktop_invitation: Option<String>,
+}
+
+impl Target {
+    fn driver(&self) -> Outcome<Driver> {
+        let computer = self
+            .invitation
+            .as_deref()
+            .map(ComputerInvitation::decode)
+            .transpose()?;
+        let desktop = self
+            .desktop_invitation
+            .as_deref()
+            .map(Invitation::decode)
+            .transpose()
+            .map_err(|e| format!("the desktop invitation: {e}"))?;
+        Ok(Driver::new(
+            self.relay.client()?,
+            self.relay.connect(),
+            computer,
+            desktop,
+        )?)
+    }
+}
+
+#[derive(Debug, Args)]
+struct ExecArgs {
+    #[command(flatten)]
+    target: Target,
+    /// Working directory; the home directory by default.
+    #[arg(long)]
+    cwd: Option<String>,
+    /// Seconds before the command and everything it started are killed.
+    #[arg(long, default_value_t = 600)]
+    timeout: u64,
+    /// default (login shell; PowerShell on Windows), sh, bash, cmd, powershell, pwsh.
+    #[arg(long, default_value = "default")]
+    shell: String,
+    /// The command line.
+    #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+    command: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+struct ProxyArgs {
+    #[command(flatten)]
+    target: Target,
+    /// The port on the remote computer, which its host forwards.
+    #[arg(long, default_value_t = 22)]
+    port: u16,
+}
+
+#[derive(Debug, Args)]
+struct ShotArgs {
+    #[command(flatten)]
+    target: Target,
+    /// Where to save it.
+    #[arg(short, long, default_value = "screenshot.png")]
+    out: std::path::PathBuf,
+    /// auto, native or desktop.
+    #[arg(long, default_value = "auto")]
+    via: String,
+    /// The longest side in pixels; 0 for full resolution.
+    #[arg(long)]
+    max_size: Option<u32>,
+}
+
+fn init_logging() {
+    let filter = tracing_subscriber::EnvFilter::builder()
+        .with_default_directive(tracing::level_filters::LevelFilter::WARN.into())
+        .from_env_lossy();
+    // Stdout belongs to MCP and to what is proxied: logs go to stderr.
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .try_init();
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    init_logging();
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("pb-mapper-computer: no async runtime: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    // Vision's text reader and AppKit finish some of their work on the main
+    // dispatch queue: the main thread serves it, and everything else runs
+    // beside it, ending the process when done.
+    #[cfg(target_os = "macos")]
+    {
+        let spawned = std::thread::Builder::new()
+            .name("pb-mapper-computer".into())
+            .spawn(move || std::process::exit(i32::from(runtime.block_on(finish(cli)))));
+        if spawned.is_err() {
+            eprintln!("pb-mapper-computer: cannot start its main thread");
+            return ExitCode::FAILURE;
+        }
+        dispatch2::dispatch_main()
+    }
+    #[cfg(not(target_os = "macos"))]
+    ExitCode::from(runtime.block_on(finish(cli)))
+}
+
+/// The process's exit status once `cli` ran.
+async fn finish(cli: Cli) -> u8 {
+    match run(cli).await {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("pb-mapper-computer: {error}");
+            1
+        }
+    }
+}
+
+async fn run(cli: Cli) -> Outcome<u8> {
+    match cli.command {
+        Command::Serve(args) => serve::run(args).await.map(|()| 0),
+        Command::Mcp(target) => {
+            let driver = Arc::new(target.driver()?);
+            mcp::serve(Arc::clone(&driver)).await?;
+            driver.close().await;
+            Ok(0)
+        }
+        Command::Status(target) => {
+            let driver = target.driver()?;
+            println!("{}", serde_json::to_string_pretty(&driver.status().await)?);
+            driver.close().await;
+            Ok(0)
+        }
+        Command::Exec(args) => exec(args).await,
+        Command::Proxy(args) => proxy(args).await.map(|()| 0),
+        Command::Screenshot(args) => {
+            let driver = args.target.driver()?;
+            let format = match args.out.extension().and_then(|e| e.to_str()) {
+                Some("jpg" | "jpeg") => ImageFormat::Jpeg,
+                _ => ImageFormat::Png,
+            };
+            let request = ScreenshotRequest {
+                max_size: args.max_size,
+                format,
+                ..Default::default()
+            };
+            let shot = driver
+                .screenshot(request, Via::parse(Some(&args.via))?)
+                .await?;
+            std::fs::write(&args.out, &shot.bytes)?;
+            eprintln!(
+                "{} · {}x{} via {:?}{}",
+                args.out.display(),
+                shot.width,
+                shot.height,
+                shot.tier,
+                shot.fallback
+                    .map(|why| format!(" (fell back: {why})"))
+                    .unwrap_or_default()
+            );
+            driver.close().await;
+            Ok(0)
+        }
+    }
+}
+
+async fn exec(args: ExecArgs) -> Outcome<u8> {
+    let driver = args.target.driver()?;
+    let shell = match args.shell.as_str() {
+        "default" => Shell::Default,
+        "sh" => Shell::Sh,
+        "bash" => Shell::Bash,
+        "cmd" => Shell::Cmd,
+        "powershell" => Shell::Powershell,
+        "pwsh" => Shell::Pwsh,
+        other => return Err(format!("unknown shell {other:?}").into()),
+    };
+    let reply = driver
+        .exec(ExecRequest {
+            command: args.command.join(" "),
+            shell,
+            cwd: args.cwd,
+            timeout_ms: Some(args.timeout.saturating_mul(1000)),
+            ..Default::default()
+        })
+        .await?;
+    print!("{}", reply.stdout);
+    eprint!("{}", reply.stderr);
+    if reply.timed_out {
+        eprintln!(
+            "pb-mapper-computer: timed out after {} s; killed",
+            args.timeout
+        );
+        return Ok(124);
+    }
+    Ok(match reply.exit_code {
+        Some(code) => u8::try_from(code.rem_euclid(256)).unwrap_or(1),
+        None => 128,
+    })
+}
+
+async fn proxy(args: ProxyArgs) -> Outcome {
+    let driver = args.target.driver()?;
+    let remote = driver
+        .remote()
+        .ok_or("proxy needs the computer service: pass a pbc1. invitation")?;
+    let mut forwarded = remote
+        .forward(args.port)
+        .await
+        .map_err(|e| e.into_failure())?;
+    let mut local = tokio::io::join(tokio::io::stdin(), tokio::io::stdout());
+    tokio::io::copy_bidirectional(&mut local, &mut forwarded.stream).await?;
+    Ok(())
+}
