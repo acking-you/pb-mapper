@@ -229,7 +229,12 @@ fn wide(text: &str) -> Vec<u16> {
 }
 
 pub(super) fn launch(request: &LaunchRequest) -> Result<LaunchReply, Failure> {
-    let file = wide(request.target.trim());
+    let trimmed = request.target.trim();
+    let file = if trimmed.starts_with('~') {
+        wide(&crate::files::resolve(trimmed)?.display().to_string())
+    } else {
+        wide(trimmed)
+    };
     let parameters = request
         .args
         .iter()

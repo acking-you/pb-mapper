@@ -382,7 +382,7 @@ async fn dispatch(state: &State, request: Request, data: &[u8]) -> Result<Reply,
             let info = HostInfo {
                 os: std::env::consts::OS.into(),
                 os_version: String::new(),
-                hostname: hostname(),
+                hostname: crate::platform::hostname(),
                 user: std::env::var("USER")
                     .or_else(|_| std::env::var("USERNAME"))
                     .unwrap_or_default(),
@@ -440,23 +440,5 @@ async fn dispatch(state: &State, request: Request, data: &[u8]) -> Result<Reply,
         Request::Unknown => Err(Failure::unsupported(
             "this host does not know that request; update pb-mapper on it",
         )),
-    }
-}
-
-fn hostname() -> String {
-    #[cfg(unix)]
-    {
-        let mut buffer = [0u8; 256];
-        // SAFETY: a writable buffer and its length; the name is NUL-terminated
-        // when it fits.
-        if unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len()) } == 0 {
-            let end = buffer.iter().position(|&b| b == 0).unwrap_or(buffer.len());
-            return String::from_utf8_lossy(&buffer[..end]).into_owned();
-        }
-        String::new()
-    }
-    #[cfg(not(unix))]
-    {
-        std::env::var("COMPUTERNAME").unwrap_or_default()
     }
 }

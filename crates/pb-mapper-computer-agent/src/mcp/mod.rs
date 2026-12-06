@@ -17,6 +17,8 @@ use tokio::sync::mpsc;
 /// largest thing an agent sends.
 const MAX_LINE: usize = 16 * 1024 * 1024;
 const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
+/// Calls served at once.
+const CONCURRENT: usize = 16;
 
 const INSTRUCTIONS: &str = "\
 Drives a remote computer (macOS or Windows) through pb-mapper: GUI, shell and files.
@@ -52,6 +54,7 @@ where
             }
         }
     });
+    let calls = Arc::new(tokio::sync::Semaphore::new(CONCURRENT));
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -84,12 +87,18 @@ where
                 continue;
             }
         };
+        // At most `CONCURRENT` calls at once: a client that sends more waits,
+        // as its next line is read only when one ends.
+        let Ok(permit) = Arc::clone(&calls).acquire_owned().await else {
+            break;
+        };
         let driver = Arc::clone(&driver);
         let replies = replies.clone();
         tokio::spawn(async move {
             if let Some(reply) = handle(&driver, message).await {
                 let _ = replies.send(reply).await;
             }
+            drop(permit);
         });
     }
     drop(replies);

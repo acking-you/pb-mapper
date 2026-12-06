@@ -91,8 +91,10 @@ struct Job {
 /// Calls queued for the GUI thread before `call` answers `busy`.
 const LANE_DEPTH: usize = 16;
 /// The longest a GUI call is waited for. A walk of a hung app's tree is
-/// bounded by its own deadline well within this.
-const GUI_WAIT: Duration = Duration::from_secs(60);
+/// bounded by its own deadline well within this, and the longest input the
+/// protocol allows (30 s of waits, 8 KiB typed a character at a time, 64
+/// drags) too.
+const GUI_WAIT: Duration = Duration::from_secs(120);
 
 #[derive(Clone)]
 pub(crate) struct GuiLane {
@@ -182,12 +184,7 @@ fn run<B: ComputerBackend>(backend: &mut B, call: GuiCall) -> Result<Reply, Fail
             )
         }
         GuiCall::Input(request) => {
-            if request.actions.len() > pb_mapper_computer_proto::MAX_ACTIONS {
-                return Err(Failure::invalid("at most 64 actions per request"));
-            }
-            for action in &request.actions {
-                action.validate()?;
-            }
+            request.validate()?;
             let performed = backend.input(&request)?;
             Reply::ok(&InputReply { performed })
         }

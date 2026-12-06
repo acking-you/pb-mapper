@@ -1,13 +1,22 @@
-//! The native backend, chosen at compile time: `mac/` and `win/` name their
-//! OS's APIs, and nothing outside them does. Elsewhere the GUI is
-//! unsupported while the shell and files still work.
+//! What names an OS's APIs, chosen at compile time: the GUI backends
+//! `mac/` and `win/` (elsewhere the GUI is unsupported while the shell and
+//! files still work), and processes in `unix.rs` and `win/process.rs`.
+//! Nothing outside this module calls an OS API.
 
 #[cfg(target_os = "macos")]
 mod mac;
+#[cfg(unix)]
+mod unix;
 #[cfg(not(any(target_os = "macos", windows)))]
 mod unsupported;
 #[cfg(windows)]
 mod win;
+
+/// Processes and the host's name, per OS family.
+#[cfg(unix)]
+pub(crate) use unix::{Tree, contain, hostname};
+#[cfg(windows)]
+pub(crate) use win::process::{Tree, cmd, contain, hostname};
 
 #[cfg(target_os = "macos")]
 pub use mac::MacComputer as NativeComputer;

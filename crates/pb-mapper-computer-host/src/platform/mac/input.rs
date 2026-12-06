@@ -135,14 +135,22 @@ impl MacInput {
         self.button(button, true, from, 1)?;
         pause(60);
         const STEPS: u32 = 16;
+        let mut at = from;
+        let mut moved = Ok(());
         for step in 1..=STEPS {
             let t = f64::from(step) / f64::from(STEPS);
-            let at = Point::new(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t);
-            self.post(self.mouse(dragged, at, number))?;
+            let next = Point::new(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t);
+            moved = self.post(self.mouse(dragged, next, number));
+            if moved.is_err() {
+                break;
+            }
+            at = next;
             pause(12);
         }
         pause(60);
-        self.button(button, false, to, 1)
+        // The button goes up whatever happened: none is left held.
+        let released = self.button(button, false, at, 1);
+        moved.and(released)
     }
 
     fn scroll(&self, dx: i32, dy: i32) -> Result<(), Failure> {
@@ -171,25 +179,43 @@ impl MacInput {
         self.post(event)
     }
 
+    /// Modifiers down, the key down and up, modifiers up. The key is known
+    /// before anything goes down, and every modifier that went down comes
+    /// up whatever fails, so none is left held.
     fn chord(&self, chord: Chord) -> Result<(), Failure> {
+        let code = match chord.key {
+            Some(key) => Some(
+                key_code(key)
+                    .ok_or_else(|| Failure::unsupported(format!("a Mac has no {key:?} key")))?,
+            ),
+            None => None,
+        };
         let held = held(chord.modifiers);
         let mut flags = 0;
-        for &(code, flag) in &held {
+        let mut down = 0;
+        let mut pressed = Ok(());
+        for &(modifier, flag) in &held {
+            pressed = self.key(modifier, true, flags | flag);
+            if pressed.is_err() {
+                break;
+            }
             flags |= flag;
-            self.key(code, true, flags)?;
+            down += 1;
         }
-        if let Some(key) = chord.key {
-            let code = key_code(key)
-                .ok_or_else(|| Failure::unsupported(format!("a Mac has no {key:?} key")))?;
-            self.key(code, true, flags)?;
+        if pressed.is_ok()
+            && let Some(code) = code
+        {
+            pressed = self.key(code, true, flags);
             pause(8);
-            self.key(code, false, flags)?;
+            // Up even when the down failed: a half-posted key must not stick.
+            pressed = pressed.and(self.key(code, false, flags));
         }
-        for &(code, flag) in held.iter().rev() {
+        let mut released = Ok(());
+        for &(modifier, flag) in held.iter().take(down).rev() {
             flags &= !flag;
-            self.key(code, false, flags)?;
+            released = released.and(self.key(modifier, false, flags));
         }
-        Ok(())
+        pressed.and(released)
     }
 
     /// Text one character an event, on the Space key and without modifiers

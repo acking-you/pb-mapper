@@ -3195,6 +3195,7 @@ dependencies = [
  "pb-mapper-computer-agent",
  "pb-mapper-computer-host",
  "pb-mapper-computer-proto",
+ "pb-mapper-core",
  "pb-mapper-desktop-host",
  "pb-mapper-desktop-proto",
  "serde_json",

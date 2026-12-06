@@ -9,6 +9,31 @@ use pb_mapper_computer_proto::{
 use serde_json::{Value, json};
 use std::fmt::Write;
 
+/// `bytes` as text when they are UTF-8 but for a character cut at the end,
+/// or, when `cut_front`, at the start: how many leading bytes belong to a
+/// character begun before them, and the text of the whole characters.
+pub(super) fn utf8_window(bytes: &[u8], cut_front: bool) -> Option<(usize, &str)> {
+    let skipped = if cut_front {
+        bytes
+            .iter()
+            .take(3)
+            .take_while(|&&byte| byte & 0xc0 == 0x80)
+            .count()
+    } else {
+        0
+    };
+    let rest = bytes.get(skipped..)?;
+    match std::str::from_utf8(rest) {
+        Ok(text) => Some((skipped, text)),
+        // Cut at the end: keep what is whole.
+        Err(error) if error.error_len().is_none() => Some((
+            skipped,
+            std::str::from_utf8(rest.get(..error.valid_up_to())?).ok()?,
+        )),
+        Err(_) => None,
+    }
+}
+
 pub(super) fn text(text: String) -> Value {
     json!({ "type": "text", "text": text })
 }
@@ -235,4 +260,22 @@ pub(super) fn listing(reply: &ListDirReply) -> String {
         out.push_str("… (more entries)\n");
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::utf8_window;
+
+    #[test]
+    fn a_chunk_keeps_whole_characters() {
+        let text = "中文 log";
+        let bytes = text.as_bytes();
+        assert_eq!(utf8_window(bytes, false), Some((0, text)));
+        // Cut inside 文 at the end, then inside 中 at the start.
+        assert_eq!(utf8_window(&bytes[..4], false), Some((0, "中")));
+        assert_eq!(utf8_window(&bytes[1..], true), Some((2, "文 log")));
+        // Invalid in the middle: binary.
+        assert_eq!(utf8_window(&[b'a', 0xff, b'b'], false), None);
+        assert_eq!(utf8_window(b"", true), Some((0, "")));
+    }
 }

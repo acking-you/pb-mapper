@@ -145,8 +145,12 @@ impl Jobs {
         tokio::spawn(pumps);
         {
             let shared = Arc::clone(&shared);
+            let tree = Arc::clone(&tree);
             tokio::spawn(async move {
                 let status = child.wait().await;
+                // A job ends with its first process: what it left running
+                // goes with it, and its group is never signalled again.
+                tree.finish();
                 let mut shared = lock(&shared);
                 shared.running = false;
                 shared.exit_code = status.ok().and_then(|status| status.code());

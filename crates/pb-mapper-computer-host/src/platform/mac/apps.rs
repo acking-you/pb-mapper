@@ -126,10 +126,17 @@ pub(super) fn focus(request: &FocusRequest) -> Result<(), Failure> {
 }
 
 pub(super) fn launch(request: &LaunchRequest) -> Result<LaunchReply, Failure> {
-    let target = request.target.trim();
+    let trimmed = request.target.trim();
+    // No shell expands `~` for `open`.
+    let expanded = if trimmed.starts_with('~') {
+        crate::files::resolve(trimmed)?.display().to_string()
+    } else {
+        trimmed.to_string()
+    };
+    let target = expanded.as_str();
     let mut open = Command::new("/usr/bin/open");
     let path = std::path::Path::new(target);
-    if target.contains("://") || path.is_absolute() || target.starts_with('~') {
+    if target.contains("://") || path.is_absolute() {
         open.arg(target);
     } else if !target.contains(' ') && target.matches('.').count() >= 2 && !target.contains('/') {
         // A bundle id, such as com.apple.calculator.

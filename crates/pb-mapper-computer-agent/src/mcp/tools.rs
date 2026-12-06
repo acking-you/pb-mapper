@@ -658,28 +658,39 @@ async fn run(driver: &Driver, name: &str, arguments: Value) -> Result<Vec<Value>
                     max_bytes: Some(args.max_bytes.unwrap_or(256 * 1024)),
                 })
                 .await?;
-            let body = match std::str::from_utf8(&bytes) {
-                Ok(text) => text.to_string(),
-                Err(_) => {
-                    let excerpt = &bytes[..bytes.len().min(4096)];
-                    format!(
-                        "(binary; first {} bytes as base64)\n{}",
-                        excerpt.len(),
-                        base64::engine::general_purpose::STANDARD.encode(excerpt)
+            // A chunk may cut a character at either end: the text keeps the
+            // whole characters, and says where to read on.
+            let (header, body) = match format::utf8_window(&bytes, reply.offset > 0) {
+                Some((skipped, text)) => {
+                    let start = reply.offset + skipped as u64;
+                    let end = start + text.len() as u64;
+                    let more = if end >= reply.size {
+                        " (to the end)".to_string()
+                    } else {
+                        format!("; more follows: read from offset {end}")
+                    };
+                    (
+                        format!("bytes {start}..{end} of {}{more}", reply.size),
+                        text.to_string(),
+                    )
+                }
+                None => {
+                    let excerpt = bytes.get(..bytes.len().min(4096)).unwrap_or_default();
+                    (
+                        format!(
+                            "{} bytes from offset {} of {}",
+                            bytes.len(),
+                            reply.offset,
+                            reply.size
+                        ),
+                        format!(
+                            "(binary; first {} bytes as base64)\n{}",
+                            excerpt.len(),
+                            base64::engine::general_purpose::STANDARD.encode(excerpt)
+                        ),
                     )
                 }
             };
-            let header = format!(
-                "{} bytes from offset {} of {}{}",
-                bytes.len(),
-                reply.offset,
-                reply.size,
-                if reply.eof {
-                    " (to the end)"
-                } else {
-                    "; more follows"
-                }
-            );
             Ok(vec![format::text(format!("{header}\n{body}"))])
         }
         "write_file" => {

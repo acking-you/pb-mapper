@@ -25,6 +25,8 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 #[derive(Default)]
 struct Seen {
     actions: Mutex<Vec<Action>>,
+    /// The elements accessibility was asked to act on.
+    acted: Mutex<Vec<String>>,
     secure: AtomicBool,
 }
 
@@ -109,11 +111,14 @@ impl ComputerBackend for Scripted {
         })
     }
     fn ui_act(&mut self, request: &UiActRequest) -> Result<UiActReply, Failure> {
+        self.0.acted.lock().unwrap().push(request.element.clone());
         match request.element.as_str() {
             "s1:0" => Ok(UiActReply {
                 route: "AXPress".into(),
                 value: None,
             }),
+            // A tree the host no longer keeps.
+            "s0:0" => Err(Failure::new(FailureKind::Stale, "read the tree again")),
             _ => Err(Failure::unsupported("this control draws itself")),
         }
     }
@@ -305,6 +310,32 @@ async fn the_native_path_serves_gui_shell_files_and_forwarding() {
             },
         ]
     );
+
+    // A double click on an element is two clicks at its centre, without a
+    // press first.
+    machine.seen.actions.lock().unwrap().clear();
+    let acted = machine.seen.acted.lock().unwrap().len();
+    driver
+        .click(Target::Element("s1:0".into()), MouseButton::Left, 2, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        *machine.seen.actions.lock().unwrap(),
+        vec![Action::Click {
+            at: Some(Point::new(5.0, 5.0)),
+            button: MouseButton::Left,
+            count: 2
+        }]
+    );
+    assert_eq!(machine.seen.acted.lock().unwrap().len(), acted);
+    // Text for an element of a tree the host dropped is refused, not typed
+    // wherever that element used to be.
+    let stale = driver
+        .type_text("secret".into(), Some("s0:0".into()))
+        .await
+        .unwrap_err();
+    assert_eq!(stale.kind, FailureKind::Stale, "{stale}");
+    assert_eq!(machine.seen.actions.lock().unwrap().len(), 1);
 
     // The shell and files of the host's user.
     let echoed = driver

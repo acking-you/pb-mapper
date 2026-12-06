@@ -28,8 +28,9 @@ pub type Stream = TlsStream<TcpStream>;
 
 #[derive(Debug)]
 pub enum CallError {
-    /// The host is not reachable, or the connection broke.
-    Transport(io::Error),
+    /// The host is not reachable, or the connection broke. `sent`: after the
+    /// request was written, so the host may have carried it out.
+    Transport { error: io::Error, sent: bool },
     /// The host's certificate is not the invitation's.
     IdentityChanged,
     /// The host refused this controller.
@@ -41,12 +42,22 @@ pub enum CallError {
 }
 
 impl CallError {
+    fn unreachable(error: io::Error) -> Self {
+        Self::Transport { error, sent: false }
+    }
+
     /// What an agent is told.
     pub fn into_failure(self) -> Failure {
         match self {
-            Self::Transport(error) => Failure::new(
+            Self::Transport { error, sent: false } => Failure::new(
                 FailureKind::Unreachable,
                 format!("the computer service does not answer: {error}"),
+            ),
+            Self::Transport { error, sent: true } => Failure::new(
+                FailureKind::Unreachable,
+                format!(
+                    "the connection broke after the request was sent, so whether it was carried out is unknown: look before repeating it ({error})"
+                ),
             ),
             Self::IdentityChanged => Failure::new(
                 FailureKind::PermissionDenied,
@@ -77,7 +88,7 @@ impl CallError {
 impl std::fmt::Display for CallError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Transport(_) => f.write_str("the computer service does not answer"),
+            Self::Transport { .. } => f.write_str("the computer service does not answer"),
             Self::IdentityChanged => f.write_str("the computer's identity changed"),
             Self::Denied(reason) => write!(f, "the computer refused: {reason:?}"),
             Self::Remote(failure) => failure.fmt(f),
@@ -89,7 +100,7 @@ impl std::fmt::Display for CallError {
 impl std::error::Error for CallError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Transport(error) => Some(error),
+            Self::Transport { error, .. } => Some(error),
             Self::Remote(failure) => Some(failure),
             _ => None,
         }
@@ -151,21 +162,21 @@ impl Remote {
             .client
             .connect_tcp(self.invitation.service.clone(), self.options)
             .await
-            .map_err(|e| CallError::Transport(io::Error::other(e)))?;
+            .map_err(|e| CallError::unreachable(io::Error::other(e)))?;
         let _ = tcp.set_nodelay(true);
         let connector = security::client_for(self.invitation.fingerprint, ALPN)
-            .map_err(CallError::Transport)?;
+            .map_err(CallError::unreachable)?;
         let name = ServerName::try_from(security::NAME)
             .map_err(|_| CallError::Protocol("the TLS name is invalid"))?;
         let mut stream = tokio::time::timeout(HANDSHAKE, connector.connect(name, tcp))
             .await
-            .map_err(|_| CallError::Transport(io::ErrorKind::TimedOut.into()))?
+            .map_err(|_| CallError::unreachable(io::ErrorKind::TimedOut.into()))?
             .map_err(|error| match security::handshake_failure(&error) {
                 Some(security::HandshakeFailure::IdentityChanged) => CallError::IdentityChanged,
                 Some(security::HandshakeFailure::VersionMismatch) => {
                     CallError::Denied(DenyReason::Version)
                 }
-                None => CallError::Transport(error),
+                None => CallError::unreachable(error),
             })?;
         let hello = Header::Hello {
             version: PROTOCOL_VERSION,
@@ -173,10 +184,10 @@ impl Remote {
         };
         wire::write_message(&mut stream, &hello, None)
             .await
-            .map_err(|e| CallError::Transport(e.into()))?;
+            .map_err(|e| CallError::unreachable(e.into()))?;
         match wire::read_header::<_, Header>(&mut stream, HANDSHAKE)
             .await
-            .map_err(|e| CallError::Transport(e.into()))?
+            .map_err(|e| CallError::unreachable(e.into()))?
         {
             Some(Header::Welcome { .. }) => Ok(Conn {
                 stream,
@@ -185,7 +196,7 @@ impl Remote {
                 used: Instant::now(),
             }),
             Some(Header::Denied { reason }) => Err(CallError::Denied(reason)),
-            None => Err(CallError::Transport(io::ErrorKind::UnexpectedEof.into())),
+            None => Err(CallError::unreachable(io::ErrorKind::UnexpectedEof.into())),
             Some(_) => Err(CallError::Protocol("no welcome")),
         }
     }
@@ -258,13 +269,14 @@ impl Remote {
                         tracing::debug!(%error, "the computer connection broke; reconnecting");
                         continue;
                     }
-                    return Err(CallError::Transport(error));
+                    return Err(CallError::Transport { error, sent });
                 }
             }
         }
-        Err(CallError::Transport(
-            io::ErrorKind::ConnectionAborted.into(),
-        ))
+        Err(CallError::Transport {
+            error: io::ErrorKind::ConnectionAborted.into(),
+            sent: true,
+        })
     }
 
     /// A connection of its own, spliced to local port `port` on the host.
@@ -274,7 +286,10 @@ impl Remote {
             .map_err(|_| CallError::Protocol("the request does not encode"))?;
         let (json, _) = exchange(&mut conn, &json, &[], HANDSHAKE)
             .await
-            .map_err(|broken| CallError::Transport(broken.error))?;
+            .map_err(|broken| CallError::Transport {
+                error: broken.error,
+                sent: broken.sent,
+            })?;
         match serde_json::from_slice::<Outcome<serde_json::Value>>(&json) {
             Ok(Outcome::Ok(_)) => Ok(Forwarded {
                 stream: conn.stream,

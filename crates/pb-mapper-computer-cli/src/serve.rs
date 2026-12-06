@@ -237,15 +237,24 @@ pub(crate) async fn run(args: ServeArgs) -> Outcome {
     Ok(())
 }
 
+/// `text` in a file only its owner reads, written whole: a new file of
+/// mode 0600 renamed over `path`, so an existing file's wider mode never
+/// holds the secret.
 fn write_private(path: &std::path::Path, text: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut options = std::fs::OpenOptions::new();
-    options.create(true).write(true).truncate(true);
-    #[cfg(unix)]
+    use pb_mapper_core::durable_file::{NewFileMode, replace_contents};
+    // A bare file name is in the current directory, which the last step syncs.
+    let path = if path
+        .parent()
+        .is_some_and(|parent| parent.as_os_str().is_empty())
     {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
-    writeln!(file, "{text}")
+        std::path::Path::new(".").join(path)
+    } else {
+        path.to_path_buf()
+    };
+    replace_contents(
+        &path,
+        format!("{text}\n").as_bytes(),
+        NewFileMode::Exactly(0o600),
+    )?;
+    Ok(())
 }

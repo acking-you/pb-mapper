@@ -31,14 +31,16 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-const GUI_WAIT: Duration = Duration::from_secs(75);
+/// A little past the host's own wait for its GUI lane (120 s).
+const GUI_WAIT: Duration = Duration::from_secs(135);
 const WORK_WAIT: Duration = Duration::from_secs(60);
 /// After the computer service stops answering, the remote desktop serves
 /// alone this long before the service is tried again.
 const NATIVE_PAUSE: Duration = Duration::from_secs(20);
 const CAPTURES: usize = 6;
 const OCR_WAIT: Duration = Duration::from_secs(30);
-const ELEMENTS: usize = 20_000;
+/// The trees a host keeps elements of; an older id is stale there and here.
+const SNAPSHOTS: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -154,9 +156,9 @@ struct Capture {
 struct State {
     next: u32,
     captures: VecDeque<(u32, Capture)>,
-    /// Element bounds from recent trees, for a click when accessibility
-    /// cannot act.
-    elements: HashMap<String, Rect>,
+    /// Element bounds of the trees the host still keeps (its last
+    /// `SNAPSHOTS`), for a click when accessibility cannot act.
+    elements: VecDeque<HashMap<String, Rect>>,
     native_paused: Option<Instant>,
 }
 
@@ -242,7 +244,7 @@ impl Driver {
         let result = remote.call(&request, data, wait).await;
         let mut state = self.state();
         match &result {
-            Err(CallError::Transport(_)) => {
+            Err(CallError::Transport { .. }) => {
                 state.native_paused = Some(Instant::now() + NATIVE_PAUSE)
             }
             Ok(_) => state.native_paused = None,
@@ -251,10 +253,14 @@ impl Driver {
         result
     }
 
-    /// Whether the desktop may do what the native path failed with.
-    fn falls_back(error: &CallError) -> bool {
+    /// Whether the desktop may do what the native path failed with. A
+    /// request that may have reached the host before its connection broke
+    /// is done again only when doing it twice changes nothing (`repeatable`):
+    /// keys or text sent twice would be typed twice.
+    fn falls_back(error: &CallError, repeatable: bool) -> bool {
         match error {
-            CallError::Transport(_) | CallError::Denied(DenyReason::Busy) => true,
+            CallError::Transport { sent, .. } => !sent || repeatable,
+            CallError::Denied(DenyReason::Busy) => true,
             CallError::Remote(failure) => matches!(
                 failure.kind,
                 FailureKind::SecureDesktop
@@ -271,6 +277,7 @@ impl Driver {
         &self,
         via: Via,
         request: Request,
+        repeatable: bool,
         wait: Duration,
     ) -> Result<Result<(T, Bytes), String>, Failure> {
         let desktop = self.has_desktop();
@@ -294,7 +301,7 @@ impl Driver {
         }
         match self.native(request, &[], wait).await {
             Ok(answer) => Ok(Ok(answer)),
-            Err(error) if via == Via::Auto && desktop && Self::falls_back(&error) => {
+            Err(error) if via == Via::Auto && desktop && Self::falls_back(&error, repeatable) => {
                 Ok(Err(error.into_failure().to_string()))
             }
             Err(error) => Err(error.into_failure()),
@@ -373,7 +380,7 @@ impl Driver {
 
     pub async fn screenshot(&self, request: ScreenshotRequest, via: Via) -> Result<Shot, Failure> {
         let reason = match self
-            .try_native::<ScreenshotReply>(via, Request::Screenshot(request), GUI_WAIT)
+            .try_native::<ScreenshotReply>(via, Request::Screenshot(request), true, GUI_WAIT)
             .await?
         {
             Ok((reply, bytes)) => {
@@ -485,7 +492,7 @@ impl Driver {
                 });
                 match self.native::<InputReply>(request, &[], GUI_WAIT).await {
                     Ok(_) => Ok(ActionReport::new(Tier::Native, "input", None)),
-                    Err(error) if self.has_desktop() && Self::falls_back(&error) => {
+                    Err(error) if self.has_desktop() && Self::falls_back(&error, false) => {
                         let failure = error.into_failure();
                         Err(Failure::new(
                             failure.kind,
@@ -533,7 +540,7 @@ impl Driver {
             actions: vec![action],
         });
         match self
-            .try_native::<InputReply>(Via::Auto, request, GUI_WAIT)
+            .try_native::<InputReply>(Via::Auto, request, false, GUI_WAIT)
             .await?
         {
             Ok(_) => Ok(ActionReport::new(Tier::Native, "input", None)),
@@ -575,24 +582,25 @@ impl Driver {
                 .await
             }
             Target::Element(element) => {
+                if count > 1 {
+                    // Accessibility has no double press: click the centre,
+                    // and only that.
+                    let bounds = self.element_bounds(&element)?;
+                    let mut report = self.click_screen(bounds.center(), button, count).await?;
+                    report.detail = Some("accessibility has no double press".into());
+                    return Ok(report);
+                }
                 let action = if button == MouseButton::Right {
                     UiAction::ShowMenu
                 } else {
                     UiAction::Press
                 };
-                let mut report = self
-                    .ui_act(UiActRequest {
-                        element: element.clone(),
-                        action,
-                        value: None,
-                    })
-                    .await?;
-                if count > 1 {
-                    // Accessibility has no double press: click the centre.
-                    let bounds = self.element_bounds(&element)?;
-                    report = self.click_screen(bounds.center(), button, count).await?;
-                }
-                Ok(report)
+                self.ui_act(UiActRequest {
+                    element,
+                    action,
+                    value: None,
+                })
+                .await
             }
             Target::Text(text) => {
                 let (id, boxes) = self.find_text(Some(text.clone()), capture).await?;
@@ -621,7 +629,12 @@ impl Driver {
     }
 
     fn element_bounds(&self, element: &str) -> Result<Rect, Failure> {
-        self.state().elements.get(element).copied().ok_or_else(|| {
+        let state = self.state();
+        let known = state
+            .elements
+            .iter()
+            .find_map(|tree| tree.get(element).copied());
+        known.ok_or_else(|| {
             Failure::new(
                 FailureKind::Stale,
                 format!("{element} has no known bounds; read the tree again"),
@@ -684,8 +697,16 @@ impl Driver {
                         .map(|value| format!("the field now reads {value:?}"));
                     return Ok(report);
                 }
-                Err(error) => {
-                    let reason = error.into_failure().to_string();
+                // The element is there but takes no value: click it and type.
+                // Anything else (a stale id, a lost connection) is the
+                // agent's to see, not to type somewhere else.
+                Err(CallError::Remote(failure))
+                    if matches!(
+                        failure.kind,
+                        FailureKind::Unsupported | FailureKind::Failed | FailureKind::Timeout
+                    ) =>
+                {
+                    let reason = failure.to_string();
                     let bounds = self.element_bounds(&element)?;
                     self.click_screen(bounds.center(), MouseButton::Left, 1)
                         .await?;
@@ -694,6 +715,7 @@ impl Driver {
                         Some(format!("{reason}; clicked the field and typed instead"));
                     return Ok(report);
                 }
+                Err(error) => return Err(error.into_failure()),
             }
         }
         self.type_plain(text).await
@@ -723,14 +745,15 @@ impl Driver {
                     ),
                 )
             })?;
+        let bounds = tree
+            .nodes
+            .iter()
+            .filter_map(|node| Some((node.id.clone(), node.bounds?)))
+            .collect();
         let mut state = self.state();
-        if state.elements.len() > ELEMENTS {
-            state.elements.clear();
-        }
-        for node in &tree.nodes {
-            if let Some(bounds) = node.bounds {
-                state.elements.insert(node.id.clone(), bounds);
-            }
+        state.elements.push_back(bounds);
+        while state.elements.len() > SNAPSHOTS {
+            state.elements.pop_front();
         }
         Ok(tree)
     }
@@ -934,5 +957,31 @@ impl Driver {
         if let Some(link) = self.desktop.lock().await.take() {
             link.close().await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_what_never_left_or_changes_nothing_is_done_again() {
+        let broken = |sent| CallError::Transport {
+            error: std::io::ErrorKind::BrokenPipe.into(),
+            sent,
+        };
+        // Never sent: the desktop may do it.
+        assert!(Driver::falls_back(&broken(false), false));
+        // Sent, then the connection broke: keys might already be typed.
+        assert!(!Driver::falls_back(&broken(true), false));
+        // A screenshot taken twice changes nothing.
+        assert!(Driver::falls_back(&broken(true), true));
+        let host = |kind| CallError::Remote(Failure::new(kind, "x"));
+        assert!(Driver::falls_back(&host(FailureKind::SecureDesktop), false));
+        assert!(!Driver::falls_back(
+            &host(FailureKind::InvalidRequest),
+            true
+        ));
+        assert!(!Driver::falls_back(&CallError::IdentityChanged, true));
     }
 }

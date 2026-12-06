@@ -8,6 +8,7 @@
 mod apps;
 mod desktop;
 mod input;
+pub(super) mod process;
 mod screen;
 mod uia;
 

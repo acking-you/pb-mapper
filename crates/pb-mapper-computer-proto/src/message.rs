@@ -14,6 +14,9 @@ pub const MAX_ACTIONS: usize = 64;
 pub const MAX_TEXT: usize = 8 * 1024;
 /// The longest one `wait` action pauses.
 pub const MAX_WAIT_MS: u32 = 10_000;
+/// The longest all the `wait` actions of one request pause together, so
+/// that a request ends well within the time a host gives it.
+pub const MAX_INPUT_WAIT_MS: u32 = 30_000;
 /// The default longest side of a screenshot: what vision models read
 /// without shrinking it again, which would make every click land short.
 pub const DEFAULT_MAX_SIZE: u32 = 1568;
@@ -396,7 +399,8 @@ impl Action {
             Self::Button { .. } => Ok(()),
             Self::Drag { from, to, .. } => point(from).and_then(|()| point(to)),
             Self::Scroll { at, dx, dy } => {
-                if dx.abs() > 100 || dy.abs() > 100 {
+                // `unsigned_abs`: `i32::MIN.abs()` overflows.
+                if dx.unsigned_abs() > 100 || dy.unsigned_abs() > 100 {
                     return Err(Failure::invalid("scroll at most 100 notches at once"));
                 }
                 at.as_ref().map_or(Ok(()), point)
@@ -426,6 +430,33 @@ impl Action {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct InputRequest {
     pub actions: Vec<Action>,
+}
+
+impl InputRequest {
+    /// Whether the request is within the protocol's bounds: at most
+    /// `MAX_ACTIONS` valid actions, `MAX_TEXT` bytes typed and
+    /// `MAX_INPUT_WAIT_MS` waited in all.
+    pub fn validate(&self) -> Result<(), Failure> {
+        if self.actions.len() > MAX_ACTIONS {
+            return Err(Failure::invalid("at most 64 actions per request"));
+        }
+        let (mut typed, mut waited) = (0usize, 0u64);
+        for action in &self.actions {
+            action.validate()?;
+            match action {
+                Action::Type { text } => typed += text.len(),
+                Action::Wait { ms } => waited += u64::from(*ms),
+                _ => {}
+            }
+        }
+        if typed > MAX_TEXT {
+            return Err(Failure::invalid("type at most 8 KiB of text per request"));
+        }
+        if waited > u64::from(MAX_INPUT_WAIT_MS) {
+            return Err(Failure::invalid("wait at most 30 s in all per request"));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -913,5 +944,24 @@ mod tests {
             .validate()
             .is_ok()
         );
+        // Overflowing `abs` once let these through.
+        let scroll = |dx, dy| Action::Scroll { at: None, dx, dy };
+        assert!(scroll(0, i32::MIN).validate().is_err());
+        assert!(scroll(i32::MIN, 0).validate().is_err());
+        let waits = |n: usize| InputRequest {
+            actions: vec![Action::Wait { ms: MAX_WAIT_MS }; n],
+        };
+        assert!(waits(3).validate().is_ok());
+        assert!(waits(4).validate().is_err());
+        let typing = |n: usize| InputRequest {
+            actions: vec![
+                Action::Type {
+                    text: "x".repeat(MAX_TEXT / 2)
+                };
+                n
+            ],
+        };
+        assert!(typing(2).validate().is_ok());
+        assert!(typing(3).validate().is_err());
     }
 }

@@ -16,7 +16,9 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::process::{Child, Command};
+use tokio::process::Command;
+
+pub(crate) use crate::platform::Tree;
 
 /// How long readers may run on after the child exits: a grandchild that
 /// kept the pipes open is killed with the tree after it.
@@ -57,14 +59,7 @@ pub(crate) fn command(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    #[cfg(unix)]
-    command.process_group(0);
-    #[cfg(windows)]
-    {
-        // No console window for console programs; GUI programs still show.
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
+    crate::platform::contain(&mut command);
     Ok(command)
 }
 
@@ -106,8 +101,8 @@ fn through_shell(line: &str, shell: Shell) -> Result<Command, Failure> {
         Shell::Bash => unix("bash.exe", false),
         Shell::Powershell if cfg!(windows) => powershell("powershell.exe"),
         Shell::Pwsh => powershell(if cfg!(windows) { "pwsh.exe" } else { "pwsh" }),
-        Shell::Cmd if cfg!(windows) => cmd(line),
-        Shell::Sh | Shell::Powershell | Shell::Cmd => {
+        Shell::Cmd => cmd(line)?,
+        Shell::Sh | Shell::Powershell => {
             return Err(Failure::unsupported(format!(
                 "the {shell:?} shell is not available on this host"
             )));
@@ -115,100 +110,17 @@ fn through_shell(line: &str, shell: Shell) -> Result<Command, Failure> {
     })
 }
 
+/// `cmd /C`, a Windows shell.
 #[cfg(windows)]
-fn cmd(line: &str) -> Command {
-    let mut command = Command::new("cmd.exe");
-    // cmd parses its own command line: hand it over verbatim.
-    command.raw_arg(format!("/D /S /C \"chcp 65001>nul & {line}\""));
-    command
+fn cmd(line: &str) -> Result<Command, Failure> {
+    Ok(crate::platform::cmd(line))
 }
 
 #[cfg(not(windows))]
-fn cmd(_: &str) -> Command {
-    Command::new("cmd.exe")
-}
-
-/// The process tree a child leads, killed whole.
-pub(crate) struct Tree {
-    #[cfg(unix)]
-    group: Option<i32>,
-    #[cfg(windows)]
-    job: Option<windows::Win32::Foundation::HANDLE>,
-}
-
-// SAFETY: a job object handle may be used and closed from any thread.
-#[cfg(windows)]
-unsafe impl Send for Tree {}
-// SAFETY: as above; the handle is only read.
-#[cfg(windows)]
-unsafe impl Sync for Tree {}
-
-impl Tree {
-    #[cfg(unix)]
-    pub fn adopt(child: &Child) -> Self {
-        Self {
-            group: child.id().and_then(|pid| i32::try_from(pid).ok()),
-        }
-    }
-
-    #[cfg(windows)]
-    pub fn adopt(child: &Child) -> Self {
-        use windows::Win32::Foundation::{CloseHandle, HANDLE};
-        use windows::Win32::System::JobObjects::{
-            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-            SetInformationJobObject,
-        };
-        let Some(process) = child.raw_handle() else {
-            return Self { job: None };
-        };
-        // SAFETY: a fresh job object, configured and then given a live
-        // process handle tokio owns; on any failure the job is closed.
-        let job = unsafe {
-            let Ok(job) = CreateJobObjectW(None, None) else {
-                return Self { job: None };
-            };
-            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            let configured = SetInformationJobObject(
-                job,
-                JobObjectExtendedLimitInformation,
-                std::ptr::from_ref(&limits).cast(),
-                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-            );
-            if configured.is_err() || AssignProcessToJobObject(job, HANDLE(process)).is_err() {
-                let _ = CloseHandle(job);
-                return Self { job: None };
-            }
-            job
-        };
-        Self { job: Some(job) }
-    }
-
-    /// Kill every process of the tree. Best effort; never blocks.
-    pub fn kill(&self) {
-        #[cfg(unix)]
-        if let Some(group) = self.group {
-            // SAFETY: a signal to a process group this host made.
-            unsafe { libc::killpg(group, libc::SIGKILL) };
-        }
-        #[cfg(windows)]
-        if let Some(job) = self.job {
-            // SAFETY: the job handle stays open until drop.
-            let _ = unsafe { windows::Win32::System::JobObjects::TerminateJobObject(job, 1) };
-        }
-    }
-}
-
-impl Drop for Tree {
-    fn drop(&mut self) {
-        self.kill();
-        #[cfg(windows)]
-        if let Some(job) = self.job.take() {
-            // SAFETY: closed once, here.
-            let _ = unsafe { windows::Win32::Foundation::CloseHandle(job) };
-        }
-    }
+fn cmd(_: &str) -> Result<Command, Failure> {
+    Err(Failure::unsupported(
+        "the Cmd shell is not available on this host",
+    ))
 }
 
 /// The start and the end of a stream, at most `limit` bytes in all.
@@ -331,7 +243,10 @@ pub(crate) async fn exec(request: ExecRequest) -> Result<ExecReply, Failure> {
             tokio::join!(out, err);
         }
     };
-    tokio::pin!(readers);
+    // The readers run beside the child: a child that fills a pipe waits for
+    // it to be read before it can exit. Dropping the set aborts them.
+    let mut reading = tokio::task::JoinSet::new();
+    reading.spawn(readers);
     let (status, timed_out) = tokio::select! {
         biased;
         status = child.wait() => (status.ok(), false),
@@ -341,13 +256,16 @@ pub(crate) async fn exec(request: ExecRequest) -> Result<ExecReply, Failure> {
         tree.kill();
         let _ = child.wait().await;
     }
-    if tokio::time::timeout(DRAIN_AFTER_EXIT, &mut readers)
+    if tokio::time::timeout(DRAIN_AFTER_EXIT, reading.join_next())
         .await
         .is_err()
     {
+        // A grandchild still holds the pipes: it dies with the tree, which
+        // closes them.
         tree.kill();
+        let _ = tokio::time::timeout(DRAIN_AFTER_EXIT, reading.join_next()).await;
     }
-    drop(tree);
+    tree.finish();
     let take = |capture: Arc<Mutex<Capture>>| {
         let capture = std::mem::replace(&mut *lock(&capture), Capture::new(0));
         capture.finish()
@@ -432,6 +350,29 @@ mod tests {
         assert_eq!(reply.exit_code, None);
         assert_eq!(reply.stdout.trim(), "started");
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn output_larger_than_a_pipe_does_not_stall_the_command() {
+        let started = Instant::now();
+        let reply = exec(ExecRequest {
+            command: "yes 0123456789 | head -c 3000000; echo done >&2".into(),
+            shell: Shell::Sh,
+            timeout_ms: Some(30_000),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        assert!(!reply.timed_out, "{reply:?}");
+        assert_eq!(reply.exit_code, Some(0));
+        assert!(reply.stdout_dropped > 2_000_000, "{}", reply.stdout_dropped);
+        assert_eq!(reply.stderr.trim(), "done");
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[tokio::test]

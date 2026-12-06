@@ -137,16 +137,22 @@ pub(super) fn perform(actions: &[Action]) -> Result<u32, Failure> {
                 button(*which, true)?;
                 pause(60);
                 const STEPS: u32 = 16;
+                let mut moved = Ok(());
                 for step in 1..=STEPS {
                     let t = f64::from(step) / f64::from(STEPS);
-                    move_to(Point::new(
+                    moved = move_to(Point::new(
                         from.x + (to.x - from.x) * t,
                         from.y + (to.y - from.y) * t,
-                    ))?;
+                    ));
+                    if moved.is_err() {
+                        break;
+                    }
                     pause(12);
                 }
                 pause(60);
-                button(*which, false)?;
+                // The button goes up whatever happened: none is left held.
+                let released = button(*which, false);
+                moved.and(released)?;
             }
             Action::Scroll { at, dx, dy } => {
                 if let Some(at) = at {
@@ -217,7 +223,14 @@ pub(super) fn chord(chord: Chord) -> Result<(), Failure> {
         inputs.push(press(vk, false));
     }
     inputs.extend(held.iter().rev().map(|&vk| press(vk, false)));
-    send(&inputs)
+    let sent = send(&inputs);
+    if sent.is_err() {
+        // SendInput may have taken only the first events: let every
+        // modifier go, so none is left held.
+        let ups: Vec<INPUT> = held.iter().rev().map(|&vk| press(vk, false)).collect();
+        let _ = send(&ups);
+    }
+    sent
 }
 
 fn text(text: &str) -> Result<(), Failure> {
