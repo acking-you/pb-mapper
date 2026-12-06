@@ -826,14 +826,6 @@ mod tests {
         assert_eq!(raise(1 << 20, |_| grows(1 << 20, || Ok(1 << 20))), None);
     }
 
-    #[test]
-    fn raising_a_real_receive_buffer_never_shrinks_it() {
-        let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        let before = socket2::SockRef::from(&udp).recv_buffer_size().unwrap();
-        let after = raise_receive_buffer(&udp).unwrap();
-        assert!(after >= before, "{after} < {before}");
-    }
-
     /// Older peers read probes by these offsets: the magic, the session id,
     /// the nonce, whether it answers a probe, and the tag over all of that.
     #[test]

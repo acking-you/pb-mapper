@@ -40,8 +40,13 @@ pb-mapper-computer serve                              pb-mapper-computer mcp  �
 | crate | 职责 |
 | --- | --- |
 | `pb-mapper-computer-proto` | 请求、回复、按键组合、坐标几何、`pbc1.` 邀请；无 I/O |
-| `pb-mapper-computer-host` | 被操作端：服务、GUI 线程、shell/任务/文件/转发；系统 API 只在 `platform/mac`、`platform/win` |
-| `pb-mapper-computer-agent` | 控制端：`Remote` 客户端、`DesktopLink`（无解码器的远程桌面观看者，取 JPEG）、`Driver` 回退链、OCR、MCP 服务器 |
+| `pb-mapper-computer-backend` | 各系统要实现的接缝：`ComputerBackend`、截图尺寸规划 |
+| `pb-mapper-computer-mac` / `-win` | macOS（AX、CGEvent、ScreenCaptureKit）与 Windows（UIA、`SendInput`）后端 |
+| `pb-mapper-computer-shell` | 命令、后台任务、文件；每条命令一棵进程树，整体杀掉 |
+| `pb-mapper-computer-host` | 被操作端：服务、GUI 线程、转发；本身不调用系统 API |
+| `pb-mapper-computer-ocr` | 文字识别（macOS 控制端用 Vision）与点击匹配规则 |
+| `pb-mapper-computer-agent` | 控制端：`Remote` 客户端、`DesktopLink`（无解码器的远程桌面观看者，取 JPEG）、`Driver` 回退链 |
+| `pb-mapper-computer-mcp` | MCP 服务器（stdio） |
 | `pb-mapper-computer-cli` | 二进制 `pb-mapper-computer`：`serve`、`mcp`、`exec`、`proxy`、`screenshot`、`status` |
 
 computer 服务与远程桌面共用一个 `HostIdentity`：同一张证书、同一个令牌，靠不同的 ALPN

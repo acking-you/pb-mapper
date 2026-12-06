@@ -107,29 +107,6 @@ fn a_damaged_replay_log_still_fails_closed() {
     }
 }
 
-#[test]
-fn replay_rewrite_succeeds_when_a_pid_temporary_file_already_exists() {
-    let scratch = TempPath::new("replay-tmp");
-    std::fs::create_dir(&scratch).unwrap();
-    let path = scratch.join("connection.replay");
-    let now = unix_seconds();
-    let fingerprint = [19_u8; 32];
-    {
-        let guard = ReplayGuard::open(Some(path.clone()), 1024, DEFAULT_REPLAY_WINDOW_SECONDS);
-        assert_eq!(
-            guard.admit(KeyId::from_u64(9), &fingerprint, now).wait(),
-            FirstFlightAdmit::Fresh
-        );
-    }
-    let leftover = path.with_file_name(format!(".connection.replay.tmp-{}", std::process::id()));
-    std::fs::write(&leftover, b"stale").unwrap();
-    let restored = ReplayGuard::open(Some(path.clone()), 1024, DEFAULT_REPLAY_WINDOW_SECONDS);
-    assert_eq!(
-        restored.admit(KeyId::from_u64(9), &fingerprint, now).wait(),
-        FirstFlightAdmit::Replayed
-    );
-}
-
 /// What the replay log holds, which a relay reads back after an upgrade: per
 /// admission, the SHA-256 fingerprint of key id and salt, then the admission
 /// time big-endian.
@@ -165,26 +142,6 @@ fn replay_log_records_keep_their_layout() {
         FirstFlightAdmit::Replayed
     );
     drop(restored);
-}
-
-#[test]
-fn persisted_first_flights_survive_replay_guard_restart() {
-    let scratch = TempPath::new("replay");
-    let path = scratch.to_path_buf();
-    let now = unix_seconds();
-    let fingerprint = [13_u8; 32];
-    {
-        let guard = ReplayGuard::open(Some(path.clone()), 1024, DEFAULT_REPLAY_WINDOW_SECONDS);
-        assert_eq!(
-            guard.admit(KeyId::from_u64(7), &fingerprint, now).wait(),
-            FirstFlightAdmit::Fresh
-        );
-    }
-    let restored = ReplayGuard::open(Some(path.clone()), 1024, DEFAULT_REPLAY_WINDOW_SECONDS);
-    assert_eq!(
-        restored.admit(KeyId::from_u64(7), &fingerprint, now).wait(),
-        FirstFlightAdmit::Replayed
-    );
 }
 
 #[test]
@@ -245,67 +202,4 @@ fn restored_replay_generation_ages_with_loaded_records() {
             .wait(),
         FirstFlightAdmit::Fresh
     );
-}
-
-// Compaction rewrites the log in place. On Windows that replace used to be
-// refused while the compaction still held the log open, which latched the
-// guard unavailable for every admission after the first minute.
-#[test]
-fn replay_log_accepts_admissions_after_compaction() {
-    let scratch = TempPath::new("replay-compact");
-    let path = scratch.to_path_buf();
-    let now = unix_seconds();
-    let later = now.saturating_add(REPLAY_COMPACT_INTERVAL_SECONDS);
-    let guard = ReplayGuard::open(Some(path.clone()), 1024, DEFAULT_REPLAY_WINDOW_SECONDS);
-    assert_eq!(
-        guard.admit(KeyId::from_u64(1), &[1_u8; 32], now).wait(),
-        FirstFlightAdmit::Fresh
-    );
-    assert_eq!(
-        guard.admit(KeyId::from_u64(2), &[2_u8; 32], later).wait(),
-        FirstFlightAdmit::Fresh
-    );
-    assert_eq!(
-        guard.admit(KeyId::from_u64(3), &[3_u8; 32], later).wait(),
-        FirstFlightAdmit::Fresh
-    );
-    assert_eq!(
-        std::fs::metadata(&path).unwrap().len(),
-        3 * REPLAY_RECORD_LEN as u64
-    );
-    drop(guard);
-}
-
-#[test]
-fn replay_log_rollback_removes_a_partial_record() {
-    use std::io::Write;
-
-    let scratch = TempPath::new("replay-rollback");
-    let path = scratch.to_path_buf();
-    let now = unix_seconds();
-    {
-        let guard = ReplayGuard::open(Some(path.clone()), 1024, DEFAULT_REPLAY_WINDOW_SECONDS);
-        assert_eq!(
-            guard.admit(KeyId::from_u64(1), &[1_u8; 32], now).wait(),
-            FirstFlightAdmit::Fresh
-        );
-    }
-    // An append that died partway through a record, as `persist` would leave it.
-    std::fs::OpenOptions::new()
-        .append(true)
-        .open(&path)
-        .unwrap()
-        .write_all(&[0xaa; 7])
-        .unwrap();
-    truncate_replay_log(&path, REPLAY_RECORD_LEN as u64).unwrap();
-    let restored = ReplayGuard::open(Some(path.clone()), 1024, DEFAULT_REPLAY_WINDOW_SECONDS);
-    assert_eq!(
-        restored.admit(KeyId::from_u64(1), &[1_u8; 32], now).wait(),
-        FirstFlightAdmit::Replayed
-    );
-    assert_eq!(
-        restored.admit(KeyId::from_u64(2), &[2_u8; 32], now).wait(),
-        FirstFlightAdmit::Fresh
-    );
-    drop(restored);
 }

@@ -1,0 +1,50 @@
+//! The seam between pb-mapper's computer-use host and an operating system:
+//! what a native backend does ([`ComputerBackend`]) and reports
+//! ([`BackendInfo`]), and how a screenshot is sized to fit one reply
+//! ([`plan_capture`]). The backends are `pb-mapper-computer-mac` and
+//! `pb-mapper-computer-win`; elsewhere [`Unsupported`] says the GUI is not
+//! there while the shell and files still work.
+
+mod picture;
+mod unsupported;
+
+pub use picture::{CapturePlan, MAX_IMAGE, plan_capture};
+pub use unsupported::Unsupported;
+
+use pb_mapper_computer_proto::{
+    CaptureMeta, DisplayInfo, Failure, FocusRequest, ImageFormat, InputRequest, LaunchReply,
+    LaunchRequest, Permissions, ScreenshotRequest, UiActReply, UiActRequest, UiTree, UiTreeRequest,
+    WindowInfo, WindowsRequest,
+};
+
+/// An encoded screenshot and where it sits on screen.
+#[derive(Debug, Clone)]
+pub struct Picture {
+    pub meta: CaptureMeta,
+    pub format: ImageFormat,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct BackendInfo {
+    pub os_version: String,
+    pub displays: Vec<DisplayInfo>,
+    pub permissions: Permissions,
+    /// Whether the accessibility tree can be read at all.
+    pub accessibility: bool,
+}
+
+/// What one OS does for the agent. Every method runs on the GUI thread;
+/// none needs to be `Send`. Coordinates are in the host's screen space
+/// (`pb_mapper_computer_proto::geometry`).
+pub trait ComputerBackend: 'static {
+    fn info(&mut self) -> BackendInfo;
+    fn screenshot(&mut self, request: &ScreenshotRequest) -> Result<Picture, Failure>;
+    /// Perform the actions in order; how many were performed.
+    fn input(&mut self, request: &InputRequest) -> Result<u32, Failure>;
+    fn windows(&mut self, request: &WindowsRequest) -> Result<Vec<WindowInfo>, Failure>;
+    fn focus(&mut self, request: &FocusRequest) -> Result<(), Failure>;
+    fn launch(&mut self, request: &LaunchRequest) -> Result<LaunchReply, Failure>;
+    fn ui_tree(&mut self, request: &UiTreeRequest) -> Result<UiTree, Failure>;
+    fn ui_act(&mut self, request: &UiActRequest) -> Result<UiActReply, Failure>;
+}

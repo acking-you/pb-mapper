@@ -364,23 +364,3 @@ impl Drop for Network {
         self.acceptors.clear();
     }
 }
-
-#[cfg(all(test, feature = "port-mapping"))]
-mod tests {
-    use super::*;
-    use crate::{diagnostics::Diagnostics, sdk::PortMapping};
-
-    /// Where punching works, a tunnel that maps when needed never asks the
-    /// router: the endpoint opens with its mapping on standby.
-    #[tokio::test]
-    async fn an_endpoint_that_maps_when_needed_waits_for_a_punching_failure() {
-        let network = Network::new(Role::Dial, PortMapping::Auto, &Diagnostics::default()).unwrap();
-        let mapper = network.mapper.as_ref().unwrap();
-        assert!(mapper.started.get().is_none());
-        assert_eq!(network.mapped_addr(), None);
-        let off = Network::new(Role::Dial, PortMapping::Off, &Diagnostics::default()).unwrap();
-        assert!(off.mapper.is_none());
-        // Without a failure there is nothing to start; with one, the router is
-        // asked, which this test leaves to the end-to-end NAT checks.
-    }
-}

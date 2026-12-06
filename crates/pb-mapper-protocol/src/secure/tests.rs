@@ -18,7 +18,6 @@ use ring::aead::AES_256_GCM;
 
 use super::replay::{
     FirstFlightAdmit, REPLAY_COMPACT_INTERVAL_SECONDS, REPLAY_RECORD_LEN, RotatingBloom,
-    truncate_replay_log,
 };
 use super::*;
 use crate::frame_read::cancel_partial_read;

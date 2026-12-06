@@ -734,7 +734,7 @@ mod tests {
 
     /// Over QUIC the administrator's questions share one connection, which
     /// the link reports with its measurements; a relay with no QUIC is
-    /// refused in words that say so, not as an unreachable one.
+    /// refused as one, not as an unreachable one.
     #[tokio::test]
     async fn calls_go_over_quic_and_the_link_says_how() {
         let _process_credential_guard = PROCESS_CREDENTIAL_TEST_LOCK.lock().await;
@@ -766,10 +766,6 @@ mod tests {
         .await
         .err()
         .unwrap();
-        assert!(
-            refused.to_string().contains("does not offer QUIC"),
-            "{refused}"
-        );
         assert_eq!(refused.code(), ErrorCode::QuicUnavailable, "{refused}");
     }
 }

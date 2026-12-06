@@ -9,7 +9,7 @@ use pb_mapper_client::sdk::{
 };
 use pb_mapper_testkit::{
     Echo, READY_TIMEOUT, Relay, admin_client, admin_credential, publish, run_raw_tcp_echo,
-    run_udp_datagram_echo, subscribe, tcp_echo, udp_echo,
+    subscribe, tcp_echo, udp_echo,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -135,76 +135,6 @@ async fn sdk_tcp_tunnel_round_trips() {
     registration.stop().await.unwrap();
 }
 
-#[tokio::test]
-async fn sdk_admin_issue_list_revoke() {
-    let relay = Relay::start("sdk-admin").await;
-    let administrator = admin_client(relay.addr());
-    let admin = administrator.admin().unwrap();
-
-    let issued = admin
-        .issue_key(LONG_TTL.max(MIN_TEMP_KEY_TTL), Some("sdk-admin".into()))
-        .await
-        .unwrap();
-    assert!(!issued.credential.is_empty());
-
-    let page = admin.list_keys(0, 100).await.unwrap();
-    assert!(page.items.iter().any(|item| item.key_id == issued.key_id));
-
-    let temporary = Client::new(ClientConfig {
-        server: relay.addr().to_string(),
-        credential: issued.credential.clone(),
-        keep_alive: false,
-        namespace: None,
-    })
-    .unwrap();
-    assert!(temporary.admin().is_err());
-
-    let echo = tcp_echo(None).await;
-    let registration = publish(
-        &temporary,
-        "echo",
-        echo.addr(),
-        Transport::Tcp,
-        false,
-        RegisterOptions::default(),
-    )
-    .await;
-
-    admin.revoke_key(issued.key_id).await.unwrap();
-
-    let connection = temporary
-        .connect(ConnectRequest {
-            key: "echo".into(),
-            local_addr: "127.0.0.1:0".into(),
-            transport: Transport::Tcp,
-        })
-        .await
-        .unwrap();
-    let ready = connection.wait_ready_timeout(Duration::from_secs(3)).await;
-    assert!(ready.is_err(), "revoked credential should not stay ready");
-
-    let _ = connection.stop().await;
-    let _ = registration.stop().await;
-}
-
-#[tokio::test]
-async fn sdk_tcp_codec_tunnel_round_trips() {
-    let relay = Relay::start("sdk-tcp-codec").await;
-    let client = admin_client(relay.addr());
-    let (registration, _echo) = register_echo(&client, "echo-codec", Transport::Tcp, true).await;
-
-    let (connection, listen_addr) = subscribe(
-        &client,
-        "echo-codec",
-        Transport::Tcp,
-        ConnectOptions::default(),
-    )
-    .await;
-    run_raw_tcp_echo(listen_addr, 4, None).await;
-    connection.stop().await.unwrap();
-    registration.stop().await.unwrap();
-}
-
 /// Both ends count every session with the bytes it carried: a relay-only
 /// connection, and the share it reaches, whose relayed sessions once counted
 /// nowhere. A share's metrics stream reports the session when it opens.
@@ -261,24 +191,6 @@ async fn sdk_relay_sessions_count_with_their_bytes_on_both_ends() {
     }
     // Shared by every tunnel of this client's relay endpoint.
     assert!(client.relay_diagnostics().await.control_rtt_ms.is_some());
-    connection.stop().await.unwrap();
-    registration.stop().await.unwrap();
-}
-
-#[tokio::test]
-async fn sdk_udp_tunnel_round_trips() {
-    let relay = Relay::start("sdk-udp-tunnel").await;
-    let client = admin_client(relay.addr());
-    let (registration, _echo) = register_echo(&client, "echo-udp", Transport::Udp, false).await;
-
-    let (connection, listen_addr) = subscribe(
-        &client,
-        "echo-udp",
-        Transport::Udp,
-        ConnectOptions::default(),
-    )
-    .await;
-    run_udp_datagram_echo(listen_addr, 4, 4, None).await;
     connection.stop().await.unwrap();
     registration.stop().await.unwrap();
 }

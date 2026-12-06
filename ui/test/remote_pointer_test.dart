@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -491,34 +490,6 @@ void main() {
   );
 
   testWidgets(
-    "a Mac viewer shows a host's busy pointer as the host's bitmap, which "
-    'a Windows viewer has as its own',
-    (tester) async {
-      final runner = FakeDesktopPointer();
-      final scene = await _Scene.open(tester, native: runner);
-      scene.h.api.cursorShapes[1] = _shape(
-        DesktopCursorKind.wait,
-        side: 32,
-        hot: 16,
-      );
-      await scene.report(shape: 1);
-      if (defaultTargetPlatform == TargetPlatform.macOS) {
-        expect(runner.take(), ['create #1 64x64 @32,32 dpr 2.0', 'set #1']);
-        expect(scene.log.take(), isEmpty);
-      } else {
-        expect(runner.take(), isEmpty);
-        expect(scene.log.take(), ['kind wait']);
-      }
-      expect(scene.pointer.value.paint, RemotePointerPaint.none);
-      await scene.close();
-    },
-    variant: TargetPlatformVariant({
-      TargetPlatform.macOS,
-      TargetPlatform.windows,
-    }),
-  );
-
-  testWidgets(
     'a bitmap is kept per device pixel ratio: the same pixels at another '
     'ratio are another size on a Mac',
     (tester) async {
@@ -635,29 +606,6 @@ void main() {
       await tester.pump();
       expect(pointer.value.paint, RemotePointerPaint.shape);
       await sweep(frames: true);
-      expect(scene.layer, paints..path());
-      await scene.close();
-    },
-    variant: TargetPlatformVariant.only(TargetPlatform.windows),
-  );
-
-  testWidgets(
-    'a runner that cannot show the bitmap leaves it painted under a hidden '
-    'pointer',
-    (tester) async {
-      final runner = FakeDesktopPointer()..fail = true;
-      final scene = await _Scene.open(tester, native: runner);
-      scene.h.api.cursorShapes[1] = _shape(DesktopCursorKind.custom);
-      await scene.report(shape: 1);
-      await tester.pump();
-      expect(
-        scene.pointer.value,
-        const RemotePointerLook(
-          SystemMouseCursors.none,
-          RemotePointerPaint.shape,
-        ),
-      );
-      expect(scene.log.kind, 'none');
       expect(scene.layer, paints..path());
       await scene.close();
     },

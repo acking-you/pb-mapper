@@ -1,50 +1,17 @@
-//! The seam between the service and an OS: `ComputerBackend`, and the one
-//! thread that owns it. Accessibility handles and COM objects stay on the
-//! thread that made them, and input from several connections must not
-//! interleave, so every GUI call goes through this lane, one at a time.
+//! The one thread that owns the native backend. Accessibility handles and
+//! COM objects stay on the thread that made them, and input from several
+//! connections must not interleave, so every GUI call goes through this
+//! lane, one at a time.
 
-use crate::picture::MAX_IMAGE;
+use pb_mapper_computer_backend::{BackendInfo, ComputerBackend, MAX_IMAGE, Picture};
 use pb_mapper_computer_proto::{
-    CaptureMeta, DisplayInfo, Failure, FailureKind, FocusRequest, HostInfo, ImageFormat,
-    InputReply, InputRequest, LaunchReply, LaunchRequest, Permissions, ScreenshotRequest,
-    UiActReply, UiActRequest, UiTree, UiTreeRequest, WindowInfo, WindowsReply, WindowsRequest,
+    Failure, FailureKind, FocusRequest, HostInfo, InputReply, InputRequest, LaunchRequest,
+    ScreenshotRequest, UiActRequest, UiTreeRequest, WindowsReply, WindowsRequest,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
-
-/// An encoded screenshot and where it sits on screen.
-#[derive(Debug, Clone)]
-pub struct Picture {
-    pub meta: CaptureMeta,
-    pub format: ImageFormat,
-    pub bytes: Vec<u8>,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct BackendInfo {
-    pub os_version: String,
-    pub displays: Vec<DisplayInfo>,
-    pub permissions: Permissions,
-    /// Whether the accessibility tree can be read at all.
-    pub accessibility: bool,
-}
-
-/// What one OS does for the agent. Every method runs on the GUI thread;
-/// none needs to be `Send`. Coordinates are in the host's screen space
-/// (`pb_mapper_computer_proto::geometry`).
-pub trait ComputerBackend: 'static {
-    fn info(&mut self) -> BackendInfo;
-    fn screenshot(&mut self, request: &ScreenshotRequest) -> Result<Picture, Failure>;
-    /// Perform the actions in order; how many were performed.
-    fn input(&mut self, request: &InputRequest) -> Result<u32, Failure>;
-    fn windows(&mut self, request: &WindowsRequest) -> Result<Vec<WindowInfo>, Failure>;
-    fn focus(&mut self, request: &FocusRequest) -> Result<(), Failure>;
-    fn launch(&mut self, request: &LaunchRequest) -> Result<LaunchReply, Failure>;
-    fn ui_tree(&mut self, request: &UiTreeRequest) -> Result<UiTree, Failure>;
-    fn ui_act(&mut self, request: &UiActRequest) -> Result<UiActReply, Failure>;
-}
 
 /// The JSON and binary data of one reply.
 #[derive(Debug, Default)]
@@ -234,7 +201,7 @@ fn run<B: ComputerBackend>(backend: &mut B, call: GuiCall) -> Result<Reply, Fail
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pb_mapper_computer_proto::{Action, Point};
+    use pb_mapper_computer_proto::{Action, LaunchReply, Point, UiActReply, UiTree, WindowInfo};
     use std::sync::Mutex;
 
     /// Records its input; the first call takes a while.

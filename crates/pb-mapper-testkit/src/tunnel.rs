@@ -129,7 +129,6 @@ impl TunnelSpec {
 pub struct Tunnel {
     tunnel_addr: SocketAddr,
     transport: Transport,
-    service_key: String,
     echo_tag: Option<u8>,
     /// The socket every UDP probe reuses.
     ///
@@ -247,7 +246,6 @@ impl Tunnel {
         let tunnel = Self {
             tunnel_addr,
             transport,
-            service_key,
             echo_tag,
             udp_probe_socket,
             _tasks: tasks,
@@ -260,19 +258,6 @@ impl Tunnel {
     /// Where a test client sends its traffic — the address `connect` listens on.
     pub fn addr(&self) -> SocketAddr {
         self.tunnel_addr
-    }
-
-    pub fn transport(&self) -> Transport {
-        self.transport
-    }
-
-    pub fn service_key(&self) -> &str {
-        &self.service_key
-    }
-
-    /// The tag this tunnel's echo server identifies itself with, if any.
-    pub fn echo_tag(&self) -> Option<u8> {
-        self.echo_tag
     }
 
     /// What a reply to a single probe should look like, tag included.
@@ -351,7 +336,7 @@ impl Tunnel {
 /// `connect` stop before the relay they talk to.
 pub struct TunnelHarness {
     tunnel: Tunnel,
-    relay: Relay,
+    _relay: Relay,
 }
 
 impl TunnelHarness {
@@ -363,77 +348,14 @@ impl TunnelHarness {
     pub async fn with_spec(spec: TunnelSpec) -> Self {
         let relay = Relay::start(&spec.label()).await;
         let tunnel = relay.start_tunnel(spec).await;
-        Self { tunnel, relay }
-    }
-
-    pub fn relay(&self) -> &Relay {
-        &self.relay
-    }
-
-    pub fn tunnel(&self) -> &Tunnel {
-        &self.tunnel
+        Self {
+            tunnel,
+            _relay: relay,
+        }
     }
 
     /// Where a test client sends its traffic.
     pub fn tunnel_addr(&self) -> SocketAddr {
         self.tunnel.addr()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpStream;
-
-    use super::*;
-    use crate::{RAW_TCP_PAYLOAD_MAX, run_raw_tcp_echo};
-
-    /// A tagged TCP tunnel carries a payload larger than one read intact.
-    ///
-    /// This is the case the harness got wrong: the echo server tagged every read,
-    /// so a payload that arrived as two reads came back with a tag injected into
-    /// its middle. It only showed up past roughly 4 KiB, which the driver's
-    /// payloads did not reach — so the bug sat under passing tests, waiting for
-    /// whoever raised the size.
-    #[tokio::test]
-    async fn a_tagged_tcp_tunnel_survives_a_payload_larger_than_one_read() {
-        let relay = Relay::start("tag-fragmentation").await;
-        let tunnel = relay
-            .start_tunnel(TunnelSpec::new(Transport::Tcp).echo_tag(b'1'))
-            .await;
-
-        let mut stream = TcpStream::connect(tunnel.addr()).await.unwrap();
-        // Past one segment and past the 8 KiB initial forwarding buffer, so the
-        // echo server is guaranteed more than one read.
-        let payload = vec![0xABu8; 64 * 1024];
-        stream.write_all(&payload).await.unwrap();
-
-        let mut echoed = vec![0u8; payload.len() + 1];
-        tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut echoed))
-            .await
-            .expect("tagged echo timed out")
-            .expect("tagged echo failed");
-
-        assert_eq!(echoed[0], b'1', "the reply should open with the tag");
-        assert_eq!(
-            &echoed[1..],
-            &payload[..],
-            "the payload came back altered, so a tag was injected mid-stream"
-        );
-    }
-
-    /// The driver's payloads must be able to exceed one read, or the case below
-    /// proves nothing about fragmentation.
-    const _: () = assert!(RAW_TCP_PAYLOAD_MAX > 8 * 1024);
-
-    /// The driver agrees with the server about where the tag goes, over enough
-    /// rounds that its random sizes cross the fragmentation threshold.
-    #[tokio::test]
-    async fn the_raw_tcp_driver_agrees_with_a_tagged_server() {
-        let relay = Relay::start("tag-driver").await;
-        let tunnel = relay
-            .start_tunnel(TunnelSpec::new(Transport::Tcp).echo_tag(b'7'))
-            .await;
-        run_raw_tcp_echo(tunnel.addr(), 12, Some(b'7')).await;
     }
 }

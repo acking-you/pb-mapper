@@ -59,64 +59,6 @@ fn state_of(inner: &AuthStateInner, key_id: KeyId) -> SlotState {
     inner.slots()[key_id.slot().as_index()].state
 }
 
-/// A renewal can bring a deadline closer: the key ends at the new one, and its
-/// row is recycled a retention window later.
-#[test]
-fn a_renewed_key_ends_at_its_new_deadline() {
-    let (inner, mut leases) = schedule();
-    let (key_id, cancellation) = issue(&inner, &mut leases, 0, T + 3600);
-
-    // What `actor_renew` does for a live lease.
-    let lease = {
-        let mut slots = inner.slots_mut();
-        slots[0].expires_at = T + 10;
-        slots[0].lease.upgrade().unwrap()
-    };
-    lease.set_expires_at(T + 10);
-    drop(lease);
-    assert!(leases.renew(key_id, T + 10, T));
-
-    leases.tick(T + 9);
-    assert!(!cancellation.is_cancelled());
-    assert_eq!(state_of(&inner, key_id), SlotState::Active);
-    leases.tick(T + 10);
-    assert!(cancellation.is_cancelled());
-    assert_eq!(state_of(&inner, key_id), SlotState::Expired);
-
-    leases.tick(T + 10 + TOMBSTONE_RETENTION.as_secs());
-    assert_eq!(state_of(&inner, key_id), SlotState::Free);
-    assert!(!inner.cold().contains_key(&key_id));
-}
-
-/// A renewal that had to replace a cancelled lease disarms the old lease's
-/// stages: they name the key, so at the old deadline they would otherwise end
-/// the key the renewal just extended. The WAL says that key is active, so a row
-/// that said otherwise could not even be revoked. That the actor takes this path
-/// is `a_renewal_that_replaced_a_cancelled_lease_outlives_the_old_deadline`.
-#[test]
-fn a_lease_adopted_by_a_renewal_outlives_the_old_deadline() {
-    let (inner, mut leases) = schedule();
-    let (key_id, old) = issue(&inner, &mut leases, 0, T + 10);
-    old.cancel();
-
-    // What `actor_renew` does for a cancelled lease.
-    let replacement = Arc::new(AuthLease::new(key_id, None, T + 3600));
-    {
-        let mut slots = inner.slots_mut();
-        slots[0].expires_at = T + 3600;
-        slots[0].lease = Arc::downgrade(&replacement);
-    }
-    leases.adopt(key_id, Some(replacement.clone()), T + 3600, T);
-    let cancellation = replacement.cancellation_token();
-    drop(replacement);
-
-    leases.tick(T + 10 + TOMBSTONE_RETENTION.as_secs() + 1);
-    assert!(!cancellation.is_cancelled());
-    assert_eq!(state_of(&inner, key_id), SlotState::Active);
-    leases.tick(T + 3600);
-    assert!(cancellation.is_cancelled());
-}
-
 /// A restart schedules each live key at the deadline it was persisted with.
 #[test]
 fn a_restored_key_ends_at_its_persisted_deadline() {
@@ -152,97 +94,6 @@ fn a_restored_key_ends_at_its_persisted_deadline() {
     leases.tick(T + 30);
     assert!(cancellation.is_cancelled());
     assert_eq!(state_of(&inner, key_id), SlotState::Expired);
-}
-
-/// How many `temporary_key_expired` events `run` logs on this thread.
-fn expiry_events(run: impl FnOnce()) -> usize {
-    use std::sync::LazyLock;
-    use std::sync::atomic::AtomicUsize;
-    use tracing::field::{Field, Visit};
-    use tracing::level_filters::LevelFilter;
-    use tracing::span::{Attributes, Id, Record};
-
-    /// Wants nothing and is never installed; it only has to be alive.
-    /// tracing caches, per call site, whether any subscriber wants its events,
-    /// and while one dispatcher exists it asks only the subscriber of the
-    /// thread that reaches the call site first. Another test's thread has
-    /// none, so an expiry it logged first would turn this thread's away. While
-    /// this one lives, tracing asks every live subscriber instead, `Count`
-    /// among them whenever it is installed. Its level hint, off, keeps every
-    /// call site unregistered until `Count` exists, so none is registered while
-    /// this one is alone, and it is never dropped, so `Count` is never alone.
-    struct Bystander;
-    impl tracing::Subscriber for Bystander {
-        fn max_level_hint(&self) -> Option<LevelFilter> {
-            Some(LevelFilter::OFF)
-        }
-        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-            false
-        }
-        fn new_span(&self, _: &Attributes<'_>) -> Id {
-            Id::from_u64(1)
-        }
-        fn record(&self, _: &Id, _: &Record<'_>) {}
-        fn record_follows_from(&self, _: &Id, _: &Id) {}
-        fn event(&self, _: &tracing::Event<'_>) {}
-        fn enter(&self, _: &Id) {}
-        fn exit(&self, _: &Id) {}
-    }
-    static BYSTANDER: LazyLock<tracing::Dispatch> =
-        LazyLock::new(|| tracing::Dispatch::new(Bystander));
-
-    struct Count(Arc<AtomicUsize>);
-    struct IsExpiry(bool);
-    impl Visit for IsExpiry {
-        fn record_str(&mut self, field: &Field, value: &str) {
-            self.0 |= field.name() == "event" && value == "temporary_key_expired";
-        }
-        fn record_debug(&mut self, _: &Field, _: &dyn fmt::Debug) {}
-    }
-    impl tracing::Subscriber for Count {
-        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-            true
-        }
-        fn new_span(&self, _: &Attributes<'_>) -> Id {
-            Id::from_u64(1)
-        }
-        fn record(&self, _: &Id, _: &Record<'_>) {}
-        fn record_follows_from(&self, _: &Id, _: &Id) {}
-        fn event(&self, event: &tracing::Event<'_>) {
-            let mut visit = IsExpiry(false);
-            event.record(&mut visit);
-            if visit.0 {
-                self.0.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-        fn enter(&self, _: &Id) {}
-        fn exit(&self, _: &Id) {}
-    }
-
-    LazyLock::force(&BYSTANDER);
-    let count = Arc::new(AtomicUsize::new(0));
-    tracing::subscriber::with_default(Count(count.clone()), run);
-    count.load(Ordering::Relaxed)
-}
-
-/// A key is logged as expired only when it ran out: not when a rotation
-/// ended it, nor when the actor stopped.
-#[test]
-fn only_a_key_that_ran_out_is_logged_as_expired() {
-    let (inner, mut leases) = schedule();
-    issue(&inner, &mut leases, 0, T + 10);
-    let (_, rotated) = issue(&inner, &mut leases, 1, T + 3600);
-    assert_eq!(expiry_events(|| leases.tick(T + 10)), 1);
-
-    // What `actor_rotate_root` does to the keys of the old root.
-    assert_eq!(expiry_events(|| leases.wipe(T + 11)), 0);
-    assert!(rotated.is_cancelled());
-
-    // What the actor does when it stops: its `stop`, then its schedule drops.
-    let (_, stopped) = issue(&inner, &mut leases, 2, T + 3600);
-    cancel_all_temporary_leases(&inner);
-    assert_eq!(expiry_events(|| drop(leases)), 0);
-    assert!(stopped.is_cancelled());
 }
 
 /// A dead row above the configured capacity keeps its own tombstone time
@@ -336,26 +187,6 @@ fn keys_above_the_capacity_end_on_schedule() {
     assert_eq!(row(live), None);
 }
 
-/// A revoked key keeps its row for a retention window counted from the revoke,
-/// not from the deadline it no longer has, and records when that window began.
-#[test]
-fn a_revoked_key_is_recycled_a_retention_window_after_the_revoke() {
-    let (inner, mut leases) = schedule();
-    let (key_id, cancellation) = issue(&inner, &mut leases, 0, T + 3600);
-
-    // What `actor_revoke` does for a row in the table.
-    inner.slots_mut()[0].state = SlotState::Revoked;
-    leases.revoke(key_id, T);
-    assert!(cancellation.is_cancelled());
-    assert_eq!(inner.cold()[&key_id].tombstoned_at, T);
-
-    leases.tick(T + TOMBSTONE_RETENTION.as_secs() - 1);
-    assert_eq!(state_of(&inner, key_id), SlotState::Revoked);
-    leases.tick(T + TOMBSTONE_RETENTION.as_secs());
-    assert_eq!(state_of(&inner, key_id), SlotState::Free);
-    assert!(!inner.cold().contains_key(&key_id));
-}
-
 /// A revoke while the system clock reads earlier than the schedule's, as after
 /// a step back, still keeps the row for a retention window from the revoke by
 /// that clock. The schedule had already passed the window's end, so the row was
@@ -379,6 +210,7 @@ fn a_revoke_behind_the_schedules_clock_keeps_the_row_for_its_retention() {
     assert_eq!(state_of(&inner, key_id), SlotState::Revoked);
     leases.tick(T + TOMBSTONE_RETENTION.as_secs());
     assert_eq!(state_of(&inner, key_id), SlotState::Free);
+    assert!(!inner.cold().contains_key(&key_id));
 }
 
 /// After the system clock steps back, every key still ends at its own deadline

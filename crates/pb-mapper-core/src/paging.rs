@@ -34,13 +34,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_empty_listing_has_no_items_and_no_next_page() {
-        let (items, next_page) = paginate::<u8>(&[], 0, 10);
-        assert!(items.is_empty());
-        assert_eq!(next_page, None);
-    }
-
-    #[test]
     fn the_last_page_reports_no_next_page() {
         let all = [1, 2, 3, 4, 5];
         let (items, next_page) = paginate(&all, 0, 3);

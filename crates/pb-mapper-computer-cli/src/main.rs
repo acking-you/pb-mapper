@@ -16,7 +16,8 @@ mod serve;
 
 use clap::{Args, Parser, Subcommand};
 use pb_mapper_client::sdk::{Client, ClientConfig, ConnectOptions, PathPolicy};
-use pb_mapper_computer_agent::{Driver, Via, mcp};
+use pb_mapper_computer_agent::{Driver, Via};
+use pb_mapper_computer_mcp as mcp;
 use pb_mapper_computer_proto::{
     ComputerInvitation, ExecRequest, ImageFormat, ScreenshotRequest, Shell,
 };

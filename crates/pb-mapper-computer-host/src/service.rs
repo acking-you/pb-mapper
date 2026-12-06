@@ -4,13 +4,14 @@
 //! run at once (a long `exec` beside screenshots); GUI calls still go one
 //! at a time through the GUI lane.
 
-use crate::backend::{ComputerBackend, GuiCall, GuiLane, Reply};
-use crate::{files, jobs::Jobs, shell};
+use crate::backend::{GuiCall, GuiLane, Reply};
 use pb_mapper_client::sdk::{Client, RegisterOptions, RegisterRequest, Registration, Transport};
+use pb_mapper_computer_backend::ComputerBackend;
 use pb_mapper_computer_proto::{
     ALPN, ComputerInvitation, DenyReason, Empty, Failure, FailureKind, Features, Header, HostInfo,
     JobsReply, PROTOCOL_VERSION, Request, valid_service,
 };
+use pb_mapper_computer_shell::{Jobs, exec, files};
 use pb_mapper_desktop_transport::{HostIdentity, wire};
 use std::sync::Arc;
 use std::time::Duration;
@@ -130,7 +131,7 @@ impl ComputerHost {
         identity: &HostIdentity,
         options: ComputerOptions,
     ) -> Result<Self, StartError> {
-        Self::start_with(client, identity, options, crate::platform::native).await
+        Self::start_with(client, identity, options, crate::native).await
     }
 
     /// Serve with the backend `factory` makes on the GUI thread.
@@ -424,7 +425,7 @@ async fn dispatch(state: &State, request: Request, data: &[u8]) -> Result<Reply,
             let info = HostInfo {
                 os: std::env::consts::OS.into(),
                 os_version: String::new(),
-                hostname: crate::platform::hostname(),
+                hostname: pb_mapper_computer_shell::hostname(),
                 user: std::env::var("USER")
                     .or_else(|_| std::env::var("USERNAME"))
                     .unwrap_or_default(),
@@ -457,7 +458,7 @@ async fn dispatch(state: &State, request: Request, data: &[u8]) -> Result<Reply,
         Request::UiAct(request) => state.gui.call(GuiCall::UiAct(request)).await,
         Request::Exec(request) => {
             allowed(options.shell, "the shell")?;
-            Reply::ok(&shell::exec(request).await?)
+            Reply::ok(&exec(request).await?)
         }
         Request::Spawn(request) => {
             allowed(options.shell, "the shell")?;

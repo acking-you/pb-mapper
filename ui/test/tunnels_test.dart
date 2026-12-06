@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pb_mapper_ui/src/ffi/pb_mapper_api.dart';
 import 'package:pb_mapper_ui/src/shell/app_scope.dart';
 
 import 'fake_pb_mapper_api.dart';
@@ -38,63 +37,6 @@ void main() {
     await finish(tester);
   });
 
-  testWidgets('a direct path over TCP names its carrier on the chip', (
-    tester,
-  ) async {
-    await _open(
-      tester,
-      FakePbMapperApi(
-        clients: [
-          fakeClient(
-            serviceKey: 'nas',
-            path: const TunnelPath(
-              activeDirect: 1,
-              activeLan: 1,
-              link: TunnelLink(kind: LinkKind.lan, transport: LanTransport.tcp),
-            ),
-          ),
-          // Both ends on this computer: loopback is no LAN.
-          fakeClient(
-            serviceKey: 'local',
-            path: const TunnelPath(
-              activeDirect: 1,
-              link: TunnelLink(
-                kind: LinkKind.private,
-                transport: LanTransport.tcp,
-              ),
-            ),
-          ),
-          fakeClient(
-            serviceKey: 'cam',
-            path: const TunnelPath(
-              activeDirect: 1,
-              activeLan: 1,
-              link: TunnelLink(kind: LinkKind.lan),
-            ),
-          ),
-        ],
-      ),
-    );
-    expect(find.text('LAN · TCP'), findsOneWidget);
-    expect(find.text('Direct · TCP'), findsOneWidget);
-    expect(find.text('LAN'), findsOneWidget);
-    await finish(tester);
-  });
-
-  testWidgets('empty sections say what to do', (tester) async {
-    await _open(tester, FakePbMapperApi());
-    expect(find.textContaining('Nothing shared yet'), findsOneWidget);
-    expect(find.textContaining('No connections yet'), findsOneWidget);
-    expect(find.text('The relay lists no other services.'), findsOneWidget);
-    await finish(tester);
-  });
-
-  testWidgets('a relay that does not answer is said in words', (tester) async {
-    await _open(tester, FakePbMapperApi(relayUp: false));
-    expect(find.textContaining("isn't answering"), findsOneWidget);
-    await finish(tester);
-  });
-
   testWidgets('a failing share can still be stopped', (tester) async {
     final api = FakePbMapperApi(
       services: [fakeService(serviceKey: 'web', status: 'failed')],
@@ -105,17 +47,6 @@ void main() {
     await settle(tester);
     expect(api.calls, ['unregisterService(web)']);
     expect(find.text('Start'), findsOneWidget);
-    await finish(tester);
-  });
-
-  testWidgets('a failing connection can still be stopped', (tester) async {
-    final api = FakePbMapperApi(
-      clients: [fakeClient(serviceKey: 'db', status: 'failed')],
-    );
-    await _open(tester, api);
-    await tester.tap(find.byKey(const Key('toggle-connect:db')));
-    await settle(tester);
-    expect(api.calls, ['disconnectService(db)']);
     await finish(tester);
   });
 

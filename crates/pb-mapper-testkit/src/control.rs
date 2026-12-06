@@ -11,6 +11,9 @@ use pb_mapper_protocol::command::{MessageSerializer, PbConnRequest, PbConnRespon
 use pb_mapper_protocol::{MessageReader, MessageWriter};
 use tokio::time::timeout;
 
+/// How long [`register_v2_control`] waits for the relay's `RegisterV2` response.
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// What a case wants its hand-rolled v2 registration to look like.
 ///
 /// Everything has a default that suits a case with no opinion; override only the
@@ -19,7 +22,6 @@ pub struct V2ControlSpec {
     instance_id: String,
     heartbeat_interval_ms: u64,
     heartbeat_tolerance_ms: u64,
-    response_timeout: Duration,
 }
 
 impl Default for V2ControlSpec {
@@ -28,7 +30,6 @@ impl Default for V2ControlSpec {
             instance_id: "pb-mapper-testkit".to_string(),
             heartbeat_interval_ms: 50,
             heartbeat_tolerance_ms: 150,
-            response_timeout: Duration::from_secs(2),
         }
     }
 }
@@ -49,12 +50,6 @@ impl V2ControlSpec {
     pub fn heartbeat(mut self, interval_ms: u64, tolerance_ms: u64) -> Self {
         self.heartbeat_interval_ms = interval_ms;
         self.heartbeat_tolerance_ms = tolerance_ms;
-        self
-    }
-
-    /// How long to wait for the relay's `RegisterV2` response.
-    pub fn response_timeout(mut self, response_timeout: Duration) -> Self {
-        self.response_timeout = response_timeout;
         self
     }
 }
@@ -91,7 +86,7 @@ pub async fn register_v2_control(
     .unwrap();
     writer.write_msg(&request).await.unwrap();
 
-    let response = timeout(spec.response_timeout, reader.read_msg())
+    let response = timeout(RESPONSE_TIMEOUT, reader.read_msg())
         .await
         .expect("register v2 response timed out")
         .unwrap();

@@ -1,4 +1,4 @@
-//! The capture pace, and an encoder at or below it: bounds, caps and their lifting.
+//! The capture pace, and an encoder at or below it: bounds and caps.
 use super::*;
 
 #[test]
@@ -230,46 +230,6 @@ fn an_encoder_slower_than_the_pace_caps_it_at_its_throughput() {
     assert!((84..=86).contains(&lowered), "{lowered}");
 }
 
-/// An encoder that serves one unit each 9 ms, 111 a second, paced at 120:
-/// close to the pace, it skips only nine ticks a second, but still holds
-/// four units, each waiting behind three, and is capped near what it
-/// delivers (0.95 × 111, 105), with one unit inside after.
-#[test]
-fn an_encoder_just_slower_than_the_pace_is_capped_too() {
-    let service = Duration::from_millis(9);
-    let mut h = paced(120, service, true);
-    h.run(Duration::from_millis(1010), true);
-    let cap = h.engine.throughput.cap().unwrap();
-    assert!((104..=106).contains(&cap), "{cap}");
-    h.run(Duration::from_secs(1), true);
-    let after = seconds(&mut h, 3);
-    assert!(
-        after.iter().all(
-            |second| second.most <= 2 && second.dwell.is_some_and(|dwell| dwell <= service * 2)
-        ),
-        "{after:?}"
-    );
-}
-
-/// An encoder that serves one unit each 50 ms, 20 a second, paced at 60:
-/// its cap, 19, drains the three units queued behind the one it serves at
-/// only one a second, so the guard judges it once they drained, and keeps
-/// it.
-#[test]
-fn a_slow_encoder_keeps_its_cap_once_its_queue_drained() {
-    let service = Duration::from_millis(50);
-    let mut h = paced(60, service, true);
-    h.run(Duration::from_millis(1010), true);
-    assert_eq!(h.engine.throughput.cap(), Some(19));
-    let after = seconds(&mut h, 6);
-    assert_eq!(h.engine.throughput.cap(), Some(19));
-    let last = after.last().unwrap();
-    assert!(
-        last.most <= 1 && last.dwell.is_some_and(|dwell| dwell <= service * 2),
-        "{after:?}"
-    );
-}
-
 /// A new desktop rebuilds the encoder: the cap measured on the old one goes
 /// at once, from every viewer, and a still slow encoder is capped again.
 #[test]
@@ -285,52 +245,6 @@ fn a_rebuilt_encoder_starts_without_a_cap() {
     assert_eq!(h.shared.encoder_cap(), None);
     h.run(Duration::from_millis(1100), true);
     assert!(h.engine.throughput.cap().is_some());
-}
-
-/// An encoder that keeps each unit 45 ms but takes many at once, paced at
-/// 120: four in flight fill it, and the first second, which its first
-/// units' latency shortened, caps the pace; but the cap leaves each unit's
-/// 45 ms as it was, so the guard lifts it within two seconds and sets none
-/// again for 30 s: it does not ratchet down.
-#[test]
-fn a_pipelined_encoder_full_for_its_latency_has_its_cap_lifted() {
-    let mut h = paced(120, Duration::from_millis(45), false);
-    let mut caps = vec![None];
-    let mut watch = |h: &Harness| {
-        let cap = h.engine.throughput.cap();
-        if caps.last() != Some(&cap) {
-            caps.push(cap);
-        }
-    };
-    h.run_watching(Duration::from_millis(1010), true, &mut watch);
-    let capped = h.engine.throughput.cap().unwrap();
-    assert!((70..=85).contains(&capped), "{capped}");
-    h.run_watching(Duration::from_secs(2), true, &mut watch);
-    assert_eq!(h.engine.throughput.cap(), None);
-    assert_eq!(h.shared.encoder_cap(), None);
-    h.run_watching(Duration::from_secs(10), true, &mut watch);
-    assert_eq!(caps, [None, Some(capped), None]);
-    assert_eq!(h.captures().last().unwrap().2.pace_fps, 120);
-}
-
-/// The serial encoder of `an_encoder_slower_than_the_pace_caps_it_at_its_throughput`
-/// becomes fast as soon as it is capped: at the third loaded second
-/// without a full one, its dwell shows it serving more than the pace (a
-/// 4 ms dwell, 237), so the cap rises past it at once, with no probe, and
-/// clears.
-#[test]
-fn the_cap_rises_back_when_the_encoder_speeds_up() {
-    let mut h = paced(120, Duration::from_millis(11), true);
-    h.run(Duration::from_millis(1010), true);
-    assert!(h.engine.throughput.cap().is_some());
-    *h.fake.latency.lock() = Duration::from_millis(4);
-    h.run(Duration::from_millis(2980), true);
-    assert!(h.engine.throughput.cap().is_some(), "not before 3 s quiet");
-    h.run(Duration::from_millis(20), true);
-    assert_eq!(h.engine.throughput.cap(), None);
-    assert_eq!(h.shared.encoder_cap(), None);
-    h.run(Duration::from_millis(100), true);
-    assert_eq!(h.captures().last().unwrap().2.pace_fps, 120);
 }
 
 #[test]

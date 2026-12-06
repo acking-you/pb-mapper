@@ -1,0 +1,18 @@
+[package]
+name = "pb-mapper-computer-backend"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "The seam between pb-mapper's computer-use host and an OS: the native backend trait, what it reports, and screenshot sizing"
+publish = false
+
+[dependencies]
+pb-mapper-computer-proto.workspace = true
+pb-mapper-desktop-transport.workspace = true
+
+[lints]
+workspace = true

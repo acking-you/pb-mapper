@@ -304,30 +304,10 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_guard_dropped_into_a_full_queue_still_deregisters() {
-        let (sender, mut receiver) = task_channel(1);
-        sender.send(ManagerTask::Shutdown).await.unwrap();
-
-        drop(DeregisterGuard::new(
-            Probe { release: false },
-            sender.clone(),
-        ));
-
-        assert!(matches!(
-            receiver.recv().await.unwrap(),
-            ManagerTask::Shutdown
-        ));
-        let task = tokio::time::timeout(Duration::from_millis(200), receiver.recv())
-            .await
-            .expect("deregister task was lost when manager queue was full")
-            .unwrap();
-        assert!(is_deregistration(&task));
-    }
-
-    /// The manager discards what a connection's scope sends after the task
-    /// that ends it, so a release overtaken by that task would be lost: a
-    /// direct consumer left registered for good.
+    /// A guard dropped into a full queue still deregisters. The manager
+    /// discards what a connection's scope sends after the task that ends it,
+    /// so a release overtaken by that task would be lost: a direct consumer
+    /// left registered for good.
     #[tokio::test]
     async fn a_release_deferred_by_a_full_queue_still_precedes_the_task() {
         let (sender, mut receiver) = task_channel(1);

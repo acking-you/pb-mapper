@@ -1,4 +1,4 @@
-//! The loop on a changing link: drops, stalls, a longer route, a queue on the way back, and IDRs near capacity.
+//! The loop on a changing link: drops, stalls, a longer route, and IDRs near capacity.
 use super::*;
 
 #[test]
@@ -184,28 +184,6 @@ fn a_longer_route_rebases_after_at_most_two_cuts() {
             "{after:?}"
         );
     }
-}
-
-#[test]
-fn a_queue_on_the_way_back_alone_cuts_nothing_with_arrival_times() {
-    let mut sim = Sim::new(typical(), 20, true);
-    sim.change(
-        8 * S,
-        Change::Delay {
-            forward: 10,
-            reverse: 310,
-        },
-    );
-    sim.run(24);
-    sim.dump("reverse");
-    let before = sim.span(7, 8)[0];
-    let after = sim.span(9, 24);
-    assert!(
-        after
-            .iter()
-            .all(|second| second.cuts == before.cuts && second.pace_min >= 55),
-        "{after:?}"
-    );
 }
 
 #[test]

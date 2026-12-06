@@ -2,47 +2,6 @@
 use super::*;
 
 #[tokio::test]
-async fn status_service_reports_registered_v2_control_connection() {
-    let relay = InProcessRelay::start(auth_config()).await;
-
-    let key = "sf-backend";
-    let control = TcpStream::connect(relay.addr).await.unwrap();
-    let (mut reader_stream, mut writer_stream) = control.into_split();
-    let mut reader = get_header_msg_reader(&mut reader_stream).unwrap();
-    let mut writer = get_header_msg_writer(&mut writer_stream).unwrap();
-    let (conn_id, generation) = register_v2_control(
-        &mut reader,
-        &mut writer,
-        key,
-        V2ControlSpec::new()
-            .instance_id("regression-test-client")
-            .response_timeout(READY),
-    )
-    .await;
-
-    let request = PbConnStatusReq::Service {
-        direct_query: None,
-        key: key.to_string(),
-    };
-    let PbConnStatusResp::Service {
-        direct: _,
-        key: status_key,
-        connections,
-    } = read_status(relay.addr, request).await
-    else {
-        panic!("unexpected service status response");
-    };
-
-    assert_eq!(status_key, key);
-    assert_eq!(connections.len(), 1);
-    assert_eq!(connections[0].conn_id, conn_id);
-    assert_eq!(connections[0].generation, generation);
-    assert!(connections[0].healthy);
-
-    relay.stop().await;
-}
-
-#[tokio::test]
 async fn subscribe_retires_unacked_control_connection() {
     let relay = InProcessRelay::start(auth_config()).await;
 
@@ -81,59 +40,10 @@ async fn subscribe_retires_unacked_control_connection() {
     relay.stop().await;
 }
 
-#[tokio::test]
-async fn subscribe_waits_for_replacement_after_retiring_stale_control_connection() {
-    let relay = InProcessRelay::start(auth_config()).await;
-
-    let key = "sf-backend";
-    let (stale_ready_tx, stale_ready_rx) = oneshot::channel();
-    let (retired_tx, retired_rx) = oneshot::channel();
-    let stale_task = tokio::spawn(stale_control(
-        relay.addr,
-        key.to_string(),
-        stale_ready_tx,
-        StaleEnd::IgnoreStreamUntilRetired(retired_tx),
-    ));
-    stale_ready_rx.await.unwrap();
-
-    let (replacement_stream_tx, replacement_stream_rx) = oneshot::channel();
-    let replacement_task = tokio::spawn({
-        let addr = relay.addr;
-        let key = key.to_string();
-        async move {
-            retired_rx.await.unwrap();
-            serve_one_stream(
-                addr,
-                key,
-                "replacement control",
-                None,
-                replacement_stream_tx,
-            )
-            .await;
-        }
-    });
-
-    let mut client = subscribe(relay.addr, key).await;
-    let mut reader = get_header_msg_reader(&mut client).unwrap();
-    let response = timeout(Duration::from_secs(3), reader.read_msg())
-        .await
-        .expect("subscribe did not wait for replacement control connection")
-        .unwrap();
-    assert!(matches!(
-        PbConnResponse::decode(response).unwrap(),
-        PbConnResponse::Subcribe { .. }
-    ));
-
-    let stream = replacement_stream_rx.await.unwrap();
-    drop(stream);
-    stale_task.abort();
-    replacement_task.abort();
-    relay.stop().await;
-}
-
-/// As above, for a provider whose acknowledgements the relay has learned to
-/// wait longer for: the subscriber's wait for a replacement runs from when
-/// the relay gave up on the stale connection, which is later.
+/// A subscribe whose provider the relay retires waits for its replacement.
+/// Here the provider is one whose acknowledgements the relay has learned to
+/// wait longer for, so the wait runs from when the relay gave up on the
+/// stale connection, which is later.
 #[tokio::test]
 async fn subscribe_waits_for_replacement_of_a_slow_provider() {
     let relay = InProcessRelay::start(auth_config()).await;

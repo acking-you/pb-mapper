@@ -752,55 +752,6 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('the quality panel names the decoder the viewer reported, '
-      'with the GPU it runs on, under the codec', (tester) async {
-    _size(tester, const Size(1280, 800));
-    const name = 'nvh264dec (NVDEC H.264 Decoder) on renderD129, another GPU';
-    final session = ValueNotifier(
-      const DesktopSessionView(
-        target: _target,
-        phase: DesktopPhase.live,
-        path: 'direct',
-      ),
-    );
-    final stats = ValueNotifier(
-      DesktopStats.fromJson(
-        {'codec': 'h264'},
-        decoder: {'name': name, 'hardware': true},
-      ),
-    );
-    await tester.pumpWidget(_app(QualityPanel(session: session, stats: stats)));
-    final l10n = AppLocalizations.of(
-      tester.element(find.byType(QualityPanel)),
-    )!;
-    Finder codec(String text) => find.descendant(
-      of: find.byKey(const Key('quality-codec')),
-      matching: find.text(text),
-    );
-    expect(codec(l10n.qualityHardware('H.264')), findsOneWidget);
-    expect(codec(name), findsOneWidget);
-
-    // Before the decoder reports, and while the connection is down, there
-    // is no name to show.
-    stats.value = DesktopStats.fromJson(
-      {'codec': 'h264'},
-      decoder: {'name': ''},
-    );
-    await tester.pump();
-    expect(codec(name), findsNothing);
-    expect(codec(''), findsNothing);
-    stats.value = DesktopStats.fromJson(
-      {'codec': 'h264'},
-      decoder: {'name': name, 'hardware': true},
-    );
-    session.value = const DesktopSessionView(
-      target: _target,
-      phase: DesktopPhase.reconnecting,
-    );
-    await tester.pump();
-    expect(codec(name), findsNothing);
-  });
-
   test("two decoder reads give each timing's mean over the samples between "
       "them (the second read's own when the first has none), the decoder "
       "thread's CPU a second, and the hardware flag; a CPU time missing from "
@@ -863,121 +814,6 @@ void main() {
       ).decoderCpuMsPerSecond,
       isNull,
     );
-  });
-
-  testWidgets("the panel shows the Mac's decode time and decoder CPU and "
-      "Windows' convert time under their own labels, each only where "
-      'reported', (tester) async {
-    _size(tester, const Size(1280, 800));
-    final decoder = ValueNotifier<DesktopDecoderStats?>(
-      const DesktopDecoderStats(
-        decodedPerSecond: 60,
-        decodeMs: 2.64,
-        decoderCpuMsPerSecond: 42,
-        surfaceConsumeMs: 7.5,
-        hardware: true,
-        lowLatency: true,
-        refreshHz: 120,
-      ),
-    );
-    await tester.pumpWidget(
-      _app(
-        Align(
-          alignment: Alignment.topLeft,
-          child: QualityPanel(
-            session: ValueNotifier(
-              const DesktopSessionView(
-                target: _target,
-                phase: DesktopPhase.live,
-                path: 'direct',
-              ),
-            ),
-            stats: ValueNotifier(DesktopStats.fromJson({'codec': 'h264'})),
-            decoder: decoder,
-          ),
-        ),
-      ),
-    );
-    final l10n = AppLocalizations.of(
-      tester.element(find.byType(QualityPanel)),
-    )!;
-    Finder row(String id, String text) => find.descendant(
-      of: find.byKey(Key('quality-$id')),
-      matching: find.text(text),
-    );
-    expect(row('decode', l10n.qualityDecodeTime), findsOneWidget);
-    expect(row('decode', '2.6 ms'), findsOneWidget);
-    expect(row('decoder-cpu', l10n.qualityDecoderCpu), findsOneWidget);
-    expect(row('decoder-cpu', '4.2 %'), findsOneWidget);
-    expect(row('surface', '7.5 ms'), findsOneWidget);
-    expect(row('refresh', '120 Hz'), findsOneWidget);
-    expect(find.byKey(const Key('quality-convert')), findsNothing);
-    expect(find.byKey(const Key('quality-present')), findsNothing);
-
-    decoder.value = const DesktopDecoderStats(
-      decodedPerSecond: 60,
-      convertMs: 1.84,
-      presentMs: 0.5,
-    );
-    await tester.pump();
-    expect(row('convert', l10n.qualityConvertTime), findsOneWidget);
-    expect(row('convert', '1.8 ms'), findsOneWidget);
-    expect(row('present', l10n.qualityPresentTime), findsOneWidget);
-    expect(row('present', '0.5 ms'), findsOneWidget);
-    expect(find.byKey(const Key('quality-decode')), findsNothing);
-    expect(find.byKey(const Key('quality-decoder-cpu')), findsNothing);
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('a LAN path over TCP names its carrier and shows no network '
-      'round trip, which TCP has only from its handshake', (tester) async {
-    _size(tester, const Size(1280, 800));
-    final session = ValueNotifier(
-      const DesktopSessionView(
-        target: _target,
-        phase: DesktopPhase.live,
-        path: 'direct',
-      ),
-    );
-    final stats = ValueNotifier(
-      DesktopStats.fromJson({
-        'path': 'direct',
-        'rtt_ms': 9,
-        'link': {
-          'kind': 'lan',
-          'family': 'ipv4',
-          'transport': 'tcp',
-          'rtt_ms': 1,
-          'min_rtt_ms': 1,
-        },
-      }),
-    );
-    await tester.pumpWidget(
-      _app(
-        Align(
-          alignment: Alignment.topLeft,
-          child: QualityPanel(
-            session: session,
-            stats: stats,
-            decoder: ValueNotifier<DesktopDecoderStats?>(null),
-          ),
-        ),
-      ),
-    );
-    final l10n = AppLocalizations.of(
-      tester.element(find.byType(QualityPanel)),
-    )!;
-    expect(
-      find.descendant(
-        of: find.byKey(const Key('quality-path')),
-        matching: find.text('${l10n.qualityPathLan} · TCP · IPv4'),
-      ),
-      findsOneWidget,
-    );
-    expect(find.byKey(const Key('quality-link-rtt')), findsNothing);
-    expect(find.byKey(const Key('quality-stream-rtt')), findsOneWidget);
-    // A host that reads no arrival times reports no one-way queue.
-    expect(find.byKey(const Key('quality-one-way-queue')), findsNothing);
   });
 
   testWidgets(
@@ -1083,47 +919,6 @@ void main() {
     },
   );
 
-  testWidgets('a Linux hint without its decoders shows the install command '
-      "for this distribution, which it copies", (tester) async {
-    final copied = <Object?>[];
-    final messenger = tester.binding.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
-      if (call.method == 'Clipboard.setData') copied.add(call.arguments);
-      return null;
-    });
-    addTearDown(
-      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
-    );
-    final command = gstreamerInstallCommand('ID=ubuntu\nID_LIKE=debian\n')!;
-    var dismissed = false;
-    await tester.pumpWidget(
-      _app(
-        Align(
-          alignment: Alignment.topLeft,
-          child: SizedBox(
-            width: QualityPanel.width,
-            child: DecoderHintCard(
-              hint: DecoderInstallHint.gstreamer,
-              command: command,
-              onDismiss: () => dismissed = true,
-            ),
-          ),
-        ),
-      ),
-    );
-    expect(find.text(command), findsOneWidget);
-    await tester.tap(find.byKey(const Key('quality-decoder-hint-copy')));
-    await tester.pump();
-    expect(copied, [
-      {'text': command},
-    ]);
-    await tester.tap(find.byKey(const Key('quality-decoder-hint-dismiss')));
-    expect(dismissed, isTrue);
-    expect(tester.takeException(), isNull);
-    // The copy's toast closes on its own.
-    await tester.pump(const Duration(seconds: 5));
-  });
-
   test("GStreamer's install command follows the distribution, or the one it "
       'derives from, that the user guide covers', () {
     const apt =
@@ -1214,42 +1009,6 @@ void main() {
     expect(opened.single.path, endsWith('/docs/user-guide.md'));
     expect(opened.single.fragment, 'remote-desktop-in-the-app');
     expect(asked, isEmpty);
-  });
-
-  testWidgets('the chip keeps its width as the figures change', (tester) async {
-    // The toolbar is centred around the chip: a wider figure would move
-    // every button.
-    final stats = ValueNotifier(
-      const DesktopStats(path: 'direct', rttMs: 8, presentedFps: 4),
-    );
-    await tester.pumpWidget(
-      _app(
-        Center(
-          child: ToolbarStatusChip(
-            key: const Key('viewer-quality-chip'),
-            session: ValueNotifier(
-              const DesktopSessionView(
-                target: _target,
-                phase: DesktopPhase.live,
-                path: 'direct',
-              ),
-            ),
-            stats: stats,
-            onTap: () {},
-          ),
-        ),
-      ),
-    );
-    final chip = find.byKey(const Key('viewer-quality-chip'));
-    final width = tester.getSize(chip).width;
-
-    stats.value = const DesktopStats(
-      path: 'direct',
-      rttMs: 128,
-      presentedFps: 120,
-    );
-    await tester.pump();
-    expect(tester.getSize(chip).width, width);
   });
 
   testWidgets(

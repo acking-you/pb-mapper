@@ -388,16 +388,6 @@ mod tests {
         assert_eq!(refresh_hz(0.0, Some(Duration::ZERO)), None);
     }
 
-    /// A picture every `every` link periods against the grid: positive when
-    /// the display is faster than the pace.
-    #[test]
-    fn drift_is_positive_for_a_display_ahead_of_the_grid() {
-        let period = |hz: f64| Duration::from_secs_f64(hz.recip());
-        assert_eq!(drift_ppm(2, period(119.88), 60), Some(-1_000));
-        assert_eq!(drift_ppm(1, period(60.006), 60), Some(100));
-        assert_eq!(drift_ppm(1, Duration::ZERO, 60), None);
-    }
-
     /// Pictures a strict gate passes from `seconds` of a display at
     /// `refresh` Hz whose refreshes each land up to `jitter` of a period
     /// early or late: each one, unless it came less than `interval` after

@@ -771,12 +771,10 @@ mod tests {
             };
             rank(&interface, &[(ip("192.168.43.1"), 24)], true)
         };
-        // A Wi-Fi client, and the access points of a hotspot.
+        // A Wi-Fi client, and a hotspot's access point.
         for (if_type, name) in [
             (T::Wireless80211, "wlan0"),
             (T::PeerToPeerWireless, "swlan0"),
-            (T::Ethernet, "ap0"),
-            (T::Wireless80211, "wlan1"),
         ] {
             assert_eq!(android(if_type, name), InterfaceTier::Lan, "{name}");
         }

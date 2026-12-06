@@ -169,15 +169,6 @@ void main() {
       expect(a?.planet.phase, b?.planet.phase);
       expect(a?.planet.radius, b?.planet.radius);
     });
-
-    test('rings hold six bodies, the outer ones turning slower', () {
-      final home = _scene(shares: 13).systemOf(StarSystem.homeId)!;
-      final rings = home.planets.map((p) => p.ring).toSet();
-      expect(rings.length, 4); // 6 + 6 + 1 shares, then the connections.
-      final inner = home.planets.firstWhere((p) => p.ring == 0);
-      final outer = home.planets.firstWhere((p) => p.ring == 3);
-      expect(outer.period, greaterThan(inner.period));
-    });
   });
 
   group('frame in Dart', () {
@@ -207,16 +198,6 @@ void main() {
         final needed = computeFrameInDart(far, _frame(), Float32List(0));
         expect(needed, inInclusiveRange(-(1 << 20), -2), reason: '$x');
       }
-    });
-
-    test('the frame buffer computes in Dart without the library', () {
-      GalaxyNative.reset();
-      final buffer = GalaxyFrameBuffer();
-      addTearDown(buffer.dispose);
-      buffer.frame.setAll(0, _frame());
-      final values = buffer.compute(_encode(_scene()));
-      expect(values, isNotNull);
-      expect(values!.length, greaterThan(100));
     });
   });
 

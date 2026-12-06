@@ -104,26 +104,6 @@ void main() {
     await finish(tester);
   });
 
-  testWidgets('switching to connect moves an untouched default address', (
-    tester,
-  ) async {
-    await _openEditor(tester, FakePbMapperApi());
-    expect(_controller(tester, 'tunnel-address').text, '127.0.0.1:8080');
-    await tester.tap(find.byKey(const Key('tunnel-kind-connect')));
-    await settle(tester);
-    expect(_controller(tester, 'tunnel-address').text, '127.0.0.1:9090');
-
-    // A typed address is the user's, and stays.
-    await tester.enterText(
-      find.byKey(const Key('tunnel-address')),
-      '127.0.0.1:7000',
-    );
-    await tester.tap(find.byKey(const Key('tunnel-kind-share')));
-    await settle(tester);
-    expect(_controller(tester, 'tunnel-address').text, '127.0.0.1:7000');
-    await finish(tester);
-  });
-
   testWidgets('a connection is offered the relay\'s keys', (tester) async {
     final api = FakePbMapperApi(serverServices: ['cache', 'media']);
     await _openEditor(tester, api);
@@ -151,22 +131,6 @@ void main() {
     expect(find.byKey(const Key('tunnel-error')), findsOneWidget);
     expect(find.text('Failed to bind 127.0.0.1:8080'), findsOneWidget);
     expect(find.byKey(const Key('tunnel-submit')), findsOneWidget);
-    await finish(tester);
-  });
-
-  testWidgets('the advanced switches wait behind More options', (tester) async {
-    final api = FakePbMapperApi();
-    await _openEditor(tester, api);
-    expect(find.byKey(const Key('tunnel-encryption')), findsNothing);
-    await tester.tap(find.byKey(const Key('tunnel-more')));
-    await settle(tester);
-    expect(find.byKey(const Key('tunnel-encryption')), findsOneWidget);
-    expect(find.byKey(const Key('tunnel-keepalive')), findsOneWidget);
-
-    // Encryption is the share's choice; a connection follows it.
-    await tester.tap(find.byKey(const Key('tunnel-kind-connect')));
-    await settle(tester);
-    expect(find.byKey(const Key('tunnel-encryption')), findsNothing);
     await finish(tester);
   });
 

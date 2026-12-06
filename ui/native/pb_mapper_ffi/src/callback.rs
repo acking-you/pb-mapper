@@ -48,30 +48,6 @@ mod tests {
         value + 1
     }
 
-    #[test]
-    fn a_slot_round_trips_a_function_pointer() {
-        let slot: CallbackSlot<extern "C" fn(i32) -> i32> = CallbackSlot::empty();
-        assert_eq!(
-            slot.with(|callback| callback(1)),
-            None,
-            "an untouched slot is empty"
-        );
-
-        slot.store(Some(sample));
-        assert_eq!(
-            slot.with(|callback| callback(41)),
-            Some(42),
-            "the stored callback should still be callable"
-        );
-
-        slot.store(None);
-        assert_eq!(
-            slot.with(|callback| callback(1)),
-            None,
-            "None clears the slot"
-        );
-    }
-
     /// What lets Dart close a callable once it has cleared the slot.
     #[test]
     fn clearing_waits_for_a_call_in_flight() {

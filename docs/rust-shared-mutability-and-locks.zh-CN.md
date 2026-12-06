@@ -10,7 +10,7 @@
 
 ## 1. 问题从哪里来
 
-重构 `crates/pb-mapper-auth/src/timing_wheel.rs` 时，中间某一版长成这样：
+重构 `crates/pb-mapper-timing-wheel/src/lib.rs` 时，中间某一版长成这样：
 
 ```rust
 struct Queues {
@@ -245,7 +245,7 @@ where F: Future + Send + 'static, F::Output: Send + 'static
 
 第 1 节那版每级一把 `Mutex`，走的是「`Drop` 里投递 → 需要共享 `Queues` → 加锁」。
 现在 `Link::Relay` 只是纯数据，`tick` 拿 `&mut self` 自己投递
-（`crates/pb-mapper-auth/src/timing_wheel.rs`）：
+（`crates/pb-mapper-timing-wheel/src/lib.rs`）：
 
 ```rust
 Link::Relay { level, slot, next } => self.file(level as usize, slot as usize, *next),

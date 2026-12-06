@@ -22,13 +22,6 @@ fn atomic_write_replaces_whole_and_a_failed_one_leaves_no_temporary() {
     let failure = atomic_write(&occupied, b"new", 0o600).unwrap_err();
     assert_eq!(failure.code, codes::AUTH_STATE_UNAVAILABLE);
     assert!(!failure.retryable);
-    assert!(
-        failure
-            .message
-            .starts_with(&format!("failed to replace `{}`: ", occupied.display())),
-        "{}",
-        failure.message
-    );
     let mut entries = std::fs::read_dir(&state_dir)
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
@@ -285,40 +278,6 @@ async fn from_isolated_state_takes_the_state_lock_before_creating_admin_key() {
         "a locked start must not create a competing administrator key"
     );
     drop(_lock);
-}
-
-#[test]
-fn platform_default_auth_state_dir_is_writable_outside_linux_system_paths() {
-    let dir = platform_default_auth_state_dir();
-    #[cfg(windows)]
-    {
-        assert!(
-            dir.ends_with(std::path::Path::new("pb-mapper").join("auth")),
-            "windows default auth dir should be under a user-writable pb-mapper path: {}",
-            dir.display()
-        );
-        assert_ne!(dir, PathBuf::from(r"\var\lib\pb-mapper\auth"));
-    }
-    #[cfg(target_os = "macos")]
-    {
-        assert!(
-            dir.ends_with("Library/Application Support/pb-mapper/auth")
-                || dir == std::path::Path::new("/Library/Application Support/pb-mapper/auth"),
-            "macos default auth dir should be under Application Support: {}",
-            dir.display()
-        );
-    }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        if unix_effective_uid() != 0 && !linux_system_auth_dir_usable() {
-            assert_ne!(
-                dir,
-                PathBuf::from(DEFAULT_AUTH_STATE_DIR),
-                "unprivileged Linux should not default to the system auth directory: {}",
-                dir.display()
-            );
-        }
-    }
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]

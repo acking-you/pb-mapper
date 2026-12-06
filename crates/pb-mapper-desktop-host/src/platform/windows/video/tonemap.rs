@@ -701,21 +701,6 @@ mod tests {
         Dxgi::{Common::DXGI_FORMAT_R16G16B16A16_FLOAT, CreateDXGIFactory1, IDXGIFactory1},
     };
 
-    /// The SDR white level reads in thousandths of 80 nits: 1000 is
-    /// scRGB's 1.0, which a gain of 1 leaves; 2500 is 200 nits, which
-    /// 0.4 brings to 1.0; 0 says nothing.
-    #[test]
-    fn the_sdr_white_level_is_thousandths_of_80_nits() {
-        let white = |level| SdrWhite::new(level).unwrap();
-        assert_eq!(white(1000).nits(), 80.0);
-        assert_eq!(white(1000).gain(), 1.0);
-        assert_eq!(white(2500).nits(), 200.0);
-        assert_eq!(white(2500).gain(), 0.4);
-        assert_eq!(white(4000).gain(), 0.25);
-        assert_eq!(white(6000).nits(), 480.0);
-        assert_eq!(SdrWhite::new(0), None);
-    }
-
     /// FP16 duplication goes off for the process only for a tone map that
     /// fails alike: shaders that cannot be compiled at once, and other
     /// failures on a device still present only so many in a row, with no

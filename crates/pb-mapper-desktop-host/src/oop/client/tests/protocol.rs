@@ -205,30 +205,6 @@ fn an_armed_tick_asks_for_a_keyframe_once() {
     helper.join().unwrap();
 }
 
-#[test]
-fn a_helper_hosted_unit_carries_the_encoder_gop() {
-    // The worker's encoder read back an endless GOP; thread C reports the GOP
-    // of the units it takes from this backend.
-    let (mut backend, helper) = remote(|request| Response {
-        video: matches!(request, Request::Video { .. }).then(|| crate::VideoFormat {
-            codec: crate::VideoCodec::H264,
-            width: 64,
-            height: 64,
-            keyframe: true,
-            gop: u32::MAX,
-            ..crate::VideoFormat::default()
-        }),
-        ..Response::default()
-    });
-    let unit = backend
-        .capture_video(&desktop(), crate::VideoCodec::H264, true, rate())
-        .unwrap()
-        .unwrap();
-    assert_eq!(unit.format.gop, u32::MAX);
-    drop(backend);
-    helper.join().unwrap();
-}
-
 /// Protocol 12 over a pipe to a worker serving a synthetic display: its
 /// `Start` answer says it scrolls in 1/120 of a notch, which the host
 /// lists as `wheel_hires`, and a scroll reaches its injector as sent.

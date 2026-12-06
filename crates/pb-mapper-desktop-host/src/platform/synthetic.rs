@@ -113,8 +113,6 @@ struct Dated {
     fresh: bool,
     /// Presents landed since the last capture took one.
     since_take: u32,
-    /// Presents a newer one replaced before any capture took them.
-    replaced: u64,
     /// Each take: the present's time, and when the capture took it.
     takes: Vec<(Instant, Instant)>,
     /// The open source's wake.
@@ -251,7 +249,6 @@ impl Probe {
             landed: None,
             fresh: false,
             since_take: 0,
-            replaced: 0,
             takes: Vec::new(),
             waker: None,
         });
@@ -278,7 +275,6 @@ impl Probe {
             return;
         }
         let landing = newest - first + 1;
-        dated.replaced += landing - u64::from(!dated.fresh);
         dated.since_take = dated
             .since_take
             .saturating_add(u32::try_from(landing).unwrap_or(u32::MAX));
@@ -295,14 +291,6 @@ impl Probe {
             .dated
             .as_ref()
             .map_or_else(Vec::new, |dated| dated.takes.clone())
-    }
-    /// Presents a newer one replaced before a capture took them.
-    pub(crate) fn replaced(&self) -> u64 {
-        self.0
-            .lock()
-            .dated
-            .as_ref()
-            .map_or(0, |dated| dated.replaced)
     }
 }
 

@@ -12,6 +12,7 @@ publish = false
 
 [dependencies]
 pb-mapper-client = { workspace = true, features = ["p2p"] }
+pb-mapper-computer-ocr.workspace = true
 pb-mapper-computer-proto.workspace = true
 pb-mapper-desktop-proto.workspace = true
 pb-mapper-desktop-transport.workspace = true
@@ -25,16 +26,9 @@ tokio.workspace = true
 tokio-rustls.workspace = true
 tracing.workspace = true
 
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2.workspace = true
-objc2-core-foundation.workspace = true
-objc2-core-graphics.workspace = true
-objc2-foundation.workspace = true
-objc2-image-io = { workspace = true, features = ["CGImageSource"] }
-objc2-vision = { workspace = true, features = ["objc2-core-graphics"] }
-
 [dev-dependencies]
 pb-mapper-computer-host.workspace = true
+pb-mapper-computer-mcp.workspace = true
 pb-mapper-desktop-host.workspace = true
 pb-mapper-testkit.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

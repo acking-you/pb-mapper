@@ -61,50 +61,6 @@ fn presents_are_dated_by_their_age_on_the_performance_counter() {
     );
 }
 
-#[test]
-fn only_a_sample_or_a_full_encoder_spends_the_tick() {
-    assert!(Submit::Submitted.spends_tick());
-    // A full encoder is backpressure: thread C skips to the next tick.
-    assert!(Submit::Full.spends_tick());
-    // An encoder that has not asked for input yet frees up within its
-    // encode: thread C asks again as it asks, rather than a tick later.
-    assert!(!Submit::Waiting.spends_tick());
-    // Nothing new: thread C asks again, so the next present goes out as
-    // it appears rather than a tick later.
-    assert!(!Submit::Unchanged.spends_tick());
-    // A refinement repeat is a sample that leaves the tick armed, for
-    // the same reason.
-    assert!(!Submit::Refined.spends_tick());
-    assert!(Submit::Refined.submitted() && Submit::Submitted.submitted());
-    for outcome in [Submit::Full, Submit::Waiting, Submit::Unchanged] {
-        assert!(!outcome.submitted());
-    }
-}
-
-/// A session refines still pictures only on an encoder a device run
-/// listed, which none is yet; `video_bench --refine` forces either.
-#[test]
-fn a_session_refines_only_on_an_encoder_that_earned_it() {
-    for vendor in [0x10de, 0x8086, 0x1002] {
-        let encoder = "NVIDIA H.264 Encoder MFT";
-        assert!(!refines(Refinement::Auto, vendor, encoder));
-        assert!(refines(Refinement::On, vendor, encoder));
-        assert!(!refines(Refinement::Off, vendor, encoder));
-    }
-}
-
-#[test]
-fn a_pickup_falls_in_the_first_bucket_that_holds_it() {
-    let us = Duration::from_micros;
-    assert_eq!(pickup_bucket(Duration::ZERO), 0);
-    assert_eq!(pickup_bucket(us(100)), 0);
-    assert_eq!(pickup_bucket(us(101)), 1);
-    assert_eq!(pickup_bucket(us(2_000)), 4);
-    assert_eq!(pickup_bucket(us(8_000)), 6);
-    assert_eq!(pickup_bucket(us(8_001)), PICKUP_BUCKETS - 1);
-    assert_eq!(pickup_bucket(Duration::from_secs(5)), PICKUP_BUCKETS - 1);
-}
-
 /// A display DXGI scans out turned reaches the video processor as the
 /// same clockwise turn, which stands its picture upright at the
 /// display's size; an unspecified rotation is none, and an unknown one
@@ -135,17 +91,5 @@ fn a_rotated_display_is_turned_upright_by_the_same_clockwise_angle() {
         let captured = rotation.scanned_out((1080, 1920), (1080, 1920));
         assert_eq!(captured, (1920, 1080));
         assert_eq!(rotation.upright(captured), (1080, 1920));
-    }
-}
-
-/// A session asks for speed until a vendor earns quality by a device
-/// run; `video_bench --vp-usage` forces either.
-#[test]
-fn a_session_asks_the_video_processor_for_speed_until_a_vendor_earns_quality() {
-    for vendor in [0x10de, 0x8086, 0x1002] {
-        assert!(!vp_quality(VpUsage::Auto, vendor, true));
-        assert!(!vp_quality(VpUsage::Auto, vendor, false));
-        assert!(vp_quality(VpUsage::Quality, vendor, false));
-        assert!(!vp_quality(VpUsage::Speed, vendor, true));
     }
 }

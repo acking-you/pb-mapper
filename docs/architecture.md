@@ -51,7 +51,8 @@ pb-mapper/
 │   ├── pb-mapper-core/     # Bottom layer: checksum, config, conn_id, error,
 │   │                       # addr, codec, timeout, time, durable_file, listener,
 │   │                       # paging, DataLenType
-│   ├── pb-mapper-auth/     # Credential lifecycle, persistence, timing wheel
+│   ├── pb-mapper-auth/     # Credential lifecycle, persistence
+│   ├── pb-mapper-timing-wheel/ # The hierarchical timer wheel auth schedules on
 │   ├── pb-mapper-protocol/ # Message framing, v2 secure sessions, forwarding
 │   ├── pb-mapper-server/   # Central relay server, plus the task manager
 │   ├── pb-mapper-client/   # Both tunnel ends: `register` and `connect`
@@ -65,9 +66,14 @@ pb-mapper/
 │   ├── pb-mapper-desktop-viewer/    # The viewer and its supervisor
 │   ├── pb-mapper-computer-proto/    # Computer use: requests, replies, keys,
 │   │                                # geometry, the pbc1 invitation; no I/O
-│   ├── pb-mapper-computer-host/     # The served machine; platforms behind
-│   │                                # platform/ (macOS, Windows)
-│   ├── pb-mapper-computer-agent/    # The controller: fallback chain, OCR, MCP
+│   ├── pb-mapper-computer-backend/  # The seam an OS fills: ComputerBackend
+│   ├── pb-mapper-computer-mac/      # The macOS backend: AX, CGEvent, SCK
+│   ├── pb-mapper-computer-win/      # The Windows backend: UIA, SendInput
+│   ├── pb-mapper-computer-shell/    # Commands, jobs, files, process trees
+│   ├── pb-mapper-computer-host/     # The served machine: service, GUI thread
+│   ├── pb-mapper-computer-ocr/      # Text recognition (Vision on macOS)
+│   ├── pb-mapper-computer-agent/    # The controller: the fallback chain
+│   ├── pb-mapper-computer-mcp/      # The MCP server over the agent
 │   ├── pb-mapper-computer-cli/      # The `pb-mapper-computer` binary
 │   ├── pb-mapper/          # The published SDK facade over pb-mapper-client;
 │   │                       # feature `desktop` re-exports pb-mapper-desktop
@@ -99,7 +105,7 @@ pb-mapper-cli          pb-mapper-ffi
                   ▼
           pb-mapper-protocol
                   ▼
-            pb-mapper-auth
+            pb-mapper-auth ──▶ pb-mapper-timing-wheel
                   ▼
             pb-mapper-core
 ```
@@ -139,9 +145,13 @@ Computer use sits beside the remote desktop, above `pb-mapper-client`, and
 ships as its own binary rather than through the FFI or the relay CLI:
 
 ```
-pb-mapper-computer-cli ─▶ pb-mapper-computer-{host,agent}, pb-mapper-desktop-host
-pb-mapper-computer-host ─▶ pb-mapper-computer-proto, pb-mapper-desktop-transport, pb-mapper-client
-pb-mapper-computer-agent ─▶ pb-mapper-computer-proto, pb-mapper-desktop-{transport,viewer}, pb-mapper-client
+pb-mapper-computer-cli ─▶ pb-mapper-computer-{host,agent,mcp}, pb-mapper-desktop-host
+pb-mapper-computer-host ─▶ pb-mapper-computer-{backend,shell}, pb-mapper-computer-{mac,win} (per OS),
+                           pb-mapper-desktop-transport, pb-mapper-client
+pb-mapper-computer-{mac,win} ─▶ pb-mapper-computer-backend ─▶ pb-mapper-computer-proto
+pb-mapper-computer-shell ─▶ pb-mapper-computer-proto
+pb-mapper-computer-mcp ─▶ pb-mapper-computer-agent ─▶ pb-mapper-computer-{ocr,proto},
+                           pb-mapper-desktop-{transport,viewer}, pb-mapper-client
 ```
 
 The host and the agent never depend on each other outside tests. The
@@ -204,8 +214,11 @@ Nothing in the SDK crates knows it exists.
     rotation and reset, `replay.rs` the administrator replay window
   - `persistence/`: `format.rs`, `snapshot.rs`, `wal.rs`, `blob.rs`,
     `admin_key.rs`, `instance_id.rs`, `fs.rs`, `namespaces.rs`
-  - `leases.rs`, `timing_wheel.rs`: Temporary-key lifetimes, scheduled on a
-    hierarchical wheel that drives credential expiry
+  - `leases.rs`: Temporary-key lifetimes, scheduled on the hierarchical
+    wheel of `pb-mapper-timing-wheel` that drives credential expiry
+- **`pb-mapper-timing-wheel/`**: The hierarchical timer wheel: rotating
+  bucket queues whose links are the timers' routes, no per-entry arithmetic
+  on a tick
   - `keys.rs`, `config.rs`: Which administrator credential a relay starts
     with, and temporary-key derivation; configuration and platform dirs
   - `examples/`: `auth_bench` (derivation, authentication, and how long each
@@ -711,32 +724,40 @@ Nothing in the SDK crates knows it exists.
   `Failure` and `FailureKind`, the limits), `geometry.rs` (screen space,
   `CaptureMeta::to_screen`, `fit_within`), `keys.rs` (`Chord::parse` of
   `"cmd+s"`, HID usages), `invite.rs` (`pbc1.`)
+- **`pb-mapper-computer-backend/`**: `ComputerBackend`, `Picture`,
+  `BackendInfo`; `picture.rs`: `plan_capture` (what part of which display,
+  at what size); `unsupported.rs`: no GUI elsewhere
+- **`pb-mapper-computer-mac/`**: ScreenCaptureKit stills through ImageIO,
+  CGEvent input, the window server's list, the AX tree (`ax.rs`, snapshots
+  of retained elements)
+- **`pb-mapper-computer-win/`**: xcap stills (`encode.rs`: PNG, else
+  JPEG), `SendInput`, `EnumWindows`, UI Automation (`uia.rs`, one
+  `BuildUpdatedCache` per tree)
+- **`pb-mapper-computer-shell/`**: `exec.rs` (`exec`, its output read
+  while the child runs, `Capture` keeping both ends), `jobs.rs`
+  (background jobs, a ring addressed by absolute offsets, the tree finished
+  when its first process exits), `files.rs`; `process/`: process groups
+  on Unix, suspended children put in job objects on Windows, the host name
 - **`pb-mapper-computer-host/`**: The served machine
   - `service.rs`: `ComputerHost` — the loopback listener it registers, TLS
-    under the shared identity, the token, one call at a time per connection,
-    dispatch, `forward`
-  - `backend.rs`: `ComputerBackend` and the one GUI thread that owns it;
-    `picture.rs`: `plan_capture` (what part of which display, at what size)
-  - `shell.rs` (`exec`, its output read while the child runs, `Capture`
-    keeping both ends), `jobs.rs` (background jobs, a ring addressed by
-    absolute offsets, the tree finished when its first process exits),
-    `files.rs`
-  - `platform/mac/`: ScreenCaptureKit stills through ImageIO, CGEvent input,
-    the window server's list, the AX tree (`ax.rs`, snapshots of retained
-    elements); `platform/win/`: xcap stills, `SendInput`, `EnumWindows`,
-    UI Automation (`uia.rs`, one `BuildUpdatedCache` per tree), job objects
-    (`process.rs`); `platform/unix.rs`: process groups and the host name;
-    `platform/unsupported.rs`: no GUI elsewhere
+    under the shared identity, the token, handshakes bounded apart from the
+    controllers' places, dispatch, `forward`
+  - `backend.rs`: the one GUI thread that owns the native backend
+- **`pb-mapper-computer-ocr/`**: `Match`, `TextBox`, `pick` (a click
+  takes only one best exact or whole-word match); `vision.rs`: Vision on a
+  macOS controller
 - **`pb-mapper-computer-agent/`**: The controller
-  - `remote.rs`: `Remote`, the pinned connection, two lanes (GUI and work),
-    resend only what changes nothing; `desktop.rs`: `DesktopLink`, a JPEG
-    viewer that presents every picture and sends the desktop's input
+  - `remote.rs`: `Remote`, the pinned connections (one for the GUI, up to
+    four for work), resend only what changes nothing; `desktop.rs`:
+    `DesktopLink`, a JPEG viewer that presents every picture and sends the
+    desktop's input
   - `driver.rs`: `Driver`, the fallback chain and the captures whose pixels
-    the agent points into; `ocr.rs` with `platform.rs` (Vision)
-  - `mcp/`: the MCP server over stdio, its tools and how results read
+    the agent points into
   - `tests/computer.rs`: a scripted computer and a synthetic desktop over a
     real relay — the native path, the secure-desktop fallback, a forged
     token, the MCP loop
+- **`pb-mapper-computer-mcp/`**: the MCP server over stdio, its tools
+  (`tools.rs`) and how results read (`format.rs`)
 - **`pb-mapper-computer-cli/`**: `pb-mapper-computer` (`serve`, `mcp`,
   `exec`, `proxy`, `screenshot`, `status`); on macOS its main thread
   serves the main dispatch queue, which Vision needs

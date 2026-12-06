@@ -14,24 +14,36 @@
 //! The service shares the desktop host's identity, so one certificate and one
 //! token cover both; the `pbc1.` invitation carries the desktop's `pbd1.`
 //! along, for the agent's fallback when the native path fails (UAC, a lock
-//! screen, a permission). The OS is named only under `platform/<os>/`, chosen
-//! at compile time; every GUI call runs on one thread that owns the backend.
+//! screen, a permission). This crate names no OS API: the GUI backend is
+//! `pb-mapper-computer-mac` or `pb-mapper-computer-win`, chosen at compile
+//! time, and commands, jobs and files are `pb-mapper-computer-shell`'s.
+//! Every GUI call runs on one thread that owns the backend.
 
 mod backend;
-mod files;
-mod jobs;
-mod picture;
-mod platform;
 mod service;
-mod shell;
 
-pub use backend::{BackendInfo, ComputerBackend, Picture};
-pub use picture::{CapturePlan, plan_capture};
-pub use platform::{NativeComputer, native};
+pub use pb_mapper_computer_backend::{
+    BackendInfo, CapturePlan, ComputerBackend, Picture, plan_capture,
+};
 pub use service::{ComputerHost, ComputerOptions, StartError};
+
+#[cfg(not(any(target_os = "macos", windows)))]
+pub use pb_mapper_computer_backend::Unsupported as NativeComputer;
+#[cfg(target_os = "macos")]
+pub use pb_mapper_computer_mac::MacComputer as NativeComputer;
+#[cfg(windows)]
+pub use pb_mapper_computer_win::WinComputer as NativeComputer;
+
+use pb_mapper_computer_proto::{Failure, Permissions};
+
+/// The native backend. Call it on the thread that will use it: the GUI lane
+/// calls it on its own.
+pub fn native() -> Result<NativeComputer, Failure> {
+    NativeComputer::new()
+}
 
 /// What a Mac or Windows owner must allow before the native path works,
 /// with the request made where the OS shows a prompt.
-pub fn request_permissions() -> pb_mapper_computer_proto::Permissions {
-    platform::request_permissions()
+pub fn request_permissions() -> Permissions {
+    NativeComputer::request_permissions()
 }

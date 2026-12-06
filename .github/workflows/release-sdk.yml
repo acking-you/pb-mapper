@@ -69,11 +69,11 @@ jobs:
 
       # On the first registry release, Cargo cannot package a higher layer
       # before its lower path dependency exists on crates.io. The workspace
-      # build above validates the whole local graph; package the root of the
+      # build above validates the whole local graph; package the roots of the
       # publish graph here, then the publish job verifies every higher layer in
       # dependency order as each lower crate reaches the index.
-      - name: Validate foundational crate archive
-        run: cargo package --locked -p pb-mapper-core
+      - name: Validate foundational crate archives
+        run: cargo package --locked -p pb-mapper-core -p pb-mapper-timing-wheel
 
   node-bindings:
     name: Build ${{ matrix.target }}
@@ -198,6 +198,7 @@ jobs:
         run: |
           scripts/release/publish-crates.sh \
             crates/pb-mapper-core \
+            crates/pb-mapper-timing-wheel \
             crates/pb-mapper-auth \
             crates/pb-mapper-protocol \
             crates/pb-mapper-server \

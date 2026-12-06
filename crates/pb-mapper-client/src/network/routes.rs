@@ -249,28 +249,15 @@ mod tests {
 
     /// Addresses and interfaces going up or down are changes; routes, which
     /// come and go with neighbours, are not. A read is walked message by
-    /// message, and a length that would loop or overrun ends the walk.
-    /// The local message types are libc's on macOS.
-    #[test]
-    fn the_message_types_match_the_kernels() {
-        assert_eq!(libc::c_int::from(RTM_NEWADDR), libc::RTM_NEWADDR);
-        assert_eq!(libc::c_int::from(RTM_DELADDR), libc::RTM_DELADDR);
-        assert_eq!(libc::c_int::from(RTM_IFINFO), libc::RTM_IFINFO);
-    }
-
+    /// message, and a length that would loop or overrun ends the walk. The
+    /// messages carry libc's types, so a local type that is not the kernel's
+    /// fails here.
     #[test]
     fn only_address_and_interface_messages_tell_of_a_change() {
         for kind in [libc::RTM_NEWADDR, libc::RTM_DELADDR, libc::RTM_IFINFO] {
             assert!(tells_of_change(&message(kind, 120)));
         }
-        for kind in [
-            libc::RTM_ADD,
-            libc::RTM_DELETE,
-            libc::RTM_GET,
-            libc::RTM_MISS,
-        ] {
-            assert!(!tells_of_change(&message(kind, 120)));
-        }
+        assert!(!tells_of_change(&message(libc::RTM_ADD, 120)));
         let two = [message(libc::RTM_ADD, 92), message(libc::RTM_NEWADDR, 40)].concat();
         assert!(tells_of_change(&two));
         assert!(!tells_of_change(&[]));

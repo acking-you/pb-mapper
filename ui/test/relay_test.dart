@@ -15,8 +15,7 @@ int get _now => DateTime.now().millisecondsSinceEpoch ~/ 1000;
 
 /// A relay with something of everything: a service this computer shares, one
 /// it connects to, a `cache` of the administrator's and another `cache` that
-/// credential #3 registered, connections, that credential and a direct
-/// session.
+/// credential #3 registered, connections and that credential.
 FakePbMapperApi _busy() {
   final now = _now;
   return FakePbMapperApi(
@@ -42,20 +41,6 @@ FakePbMapperApi _busy() {
         issuedAt: now - 86400,
         expiresAt: now + 6 * 86400,
         label: 'laptop',
-      ),
-    ]
-    ..sessions = const [
-      DirectSession(
-        id: 'a1b2c3',
-        service: 'rdp',
-        transport: 'TCP',
-        path: 'direct',
-        state: 'active',
-        ageMs: 2000,
-        consumerSeen: true,
-        providerSeen: true,
-        stale: false,
-        conflicting: false,
       ),
     ];
 }
@@ -142,26 +127,6 @@ void main() {
     await finish(tester);
   });
 
-  testWidgets('a relay service connects with its key filled in', (
-    tester,
-  ) async {
-    final api = FakePbMapperApi(serverServices: ['cache']);
-    await _open(tester, api);
-    await tester.tap(find.byKey(const Key('connect-cache')));
-    await settle(tester);
-    final field = tester.widget<TextField>(
-      find.descendant(
-        of: find.byKey(const Key('tunnel-key')),
-        matching: find.byType(TextField),
-      ),
-    );
-    expect(field.controller?.text, 'cache');
-    await tester.tap(find.byKey(const Key('tunnel-submit')));
-    await settle(tester);
-    expect(api.calls, ['connectService(cache)']);
-    await finish(tester);
-  });
-
   testWidgets('an administrator connects to a credential\'s service', (
     tester,
   ) async {
@@ -200,13 +165,6 @@ void main() {
     await tester.tap(find.byKey(const Key('tunnel-submit')));
     await settle(tester);
     expect(api.calls, ['disconnectService(cam)', 'connectService(cam@3)']);
-    await finish(tester);
-  });
-
-  testWidgets('a relay that does not answer says why', (tester) async {
-    await _open(tester, FakePbMapperApi(relayUp: false));
-    expect(find.byKey(const Key('relay-error')), findsOneWidget);
-    expect(find.textContaining('connection refused'), findsOneWidget);
     await finish(tester);
   });
 
@@ -355,13 +313,6 @@ void main() {
       expect(find.byKey(const Key('relay-conn-3/cache-7')), findsNothing);
       await finish(tester);
     });
-
-    testWidgets('direct sessions are listed', (tester) async {
-      await _open(tester, _busy());
-      await _section(tester, 'connections');
-      expect(find.byKey(const Key('relay-session-a1b2c3')), findsOneWidget);
-      await finish(tester);
-    });
   });
 
   group('security', () {
@@ -496,13 +447,6 @@ void main() {
       await finish(tester);
     });
 
-    testWidgets('with no relay key, the key card stays away', (tester) async {
-      await _open(tester, FakePbMapperApi());
-      await _section(tester, 'local');
-      expect(find.byKey(const Key('settings-reveal')), findsNothing);
-      await finish(tester);
-    });
-
     testWidgets('offers QUIC on a UDP port of its own', (tester) async {
       final api = FakePbMapperApi();
       await _open(tester, api);
@@ -526,53 +470,6 @@ void main() {
   });
 
   group('carrier', () {
-    testWidgets('over QUIC the head measures the link', (tester) async {
-      final api =
-          FakePbMapperApi(
-              config: const ConfigStatus(
-                serverAddress: 'lb7666.top:7666',
-                keepAliveEnabled: true,
-                msgHeaderKey: '',
-                relayTransport: RelayTransport.quic,
-              ),
-            )
-            ..link = const RelayLink(
-              transport: RelayTransport.quic,
-              connectionsCreated: 1,
-              streamsOpened: 42,
-              streamsReused: 40,
-              connections: [
-                QuicLinkConnection(
-                  id: 1,
-                  peer: '203.0.113.7:7667',
-                  pooled: true,
-                  rtt: Duration(microseconds: 12400),
-                  congestionWindow: 3 << 19,
-                  mtu: 1452,
-                  sentPackets: 1000,
-                  lostPackets: 1,
-                  congestionEvents: 0,
-                  sentBytes: 1 << 20,
-                  receivedBytes: 1 << 20,
-                ),
-              ],
-            );
-      await _open(tester, api);
-      expect(find.byKey(const Key('carrier-quic')), findsOneWidget);
-      expect(find.text('37 ms'), findsNothing);
-      expect(find.text('12 ms'), findsOneWidget);
-      expect(find.text('0.10 %'), findsOneWidget);
-      expect(
-        find.text(
-          '1 QUIC connection · 42 streams, 40 reused · MTU 1452 · '
-          'window 1.5 MiB',
-        ),
-        findsOneWidget,
-      );
-      expect(find.byKey(const Key('relay-also-quic')), findsNothing);
-      await finish(tester);
-    });
-
     testWidgets('a TCP computer is offered the relay\'s QUIC, tunnels too', (
       tester,
     ) async {

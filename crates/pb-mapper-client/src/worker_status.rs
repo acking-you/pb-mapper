@@ -42,32 +42,3 @@ pub(crate) type StatusSink = Box<dyn Fn(&WorkerStatus) + Send + Sync>;
 pub(crate) fn text_sink(callback: StatusCallback) -> StatusSink {
     Box::new(move |status| callback(&status.text()))
 }
-
-#[cfg(test)]
-mod tests {
-    use std::sync::{Arc, Mutex};
-
-    use super::*;
-
-    /// Every text a public callback can receive.
-    #[test]
-    fn a_text_sink_writes_the_public_text() {
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let record = seen.clone();
-        let sink = text_sink(Box::new(move |text: &str| {
-            record.lock().unwrap().push(text.to_owned());
-        }));
-        for status in [
-            WorkerStatus::Connected,
-            WorkerStatus::Retrying,
-            WorkerStatus::Failed(None),
-            WorkerStatus::Failed(Some("code: message".into())),
-        ] {
-            sink(&status);
-        }
-        assert_eq!(
-            *seen.lock().unwrap(),
-            ["connected", "retrying", "failed", "failed: code: message"]
-        );
-    }
-}

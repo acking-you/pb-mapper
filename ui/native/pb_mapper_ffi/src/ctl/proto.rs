@@ -183,27 +183,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_frame_survives_the_round_trip() {
-        let mut buffer = Vec::new();
-        let request = Request {
-            v: PROTOCOL_VERSION,
-            id: Some("abc".into()),
-            command: Command::Status,
-        };
-        write_frame(&mut buffer, &request).await.unwrap();
-
-        // Length prefix first, then exactly that many bytes.
-        let len = u32::from_be_bytes(buffer[..4].try_into().unwrap()) as usize;
-        assert_eq!(len, buffer.len() - 4);
-
-        let mut cursor = std::io::Cursor::new(buffer);
-        let back: Request = read_frame(&mut cursor).await.unwrap();
-        assert_eq!(back.v, PROTOCOL_VERSION);
-        assert_eq!(back.id.as_deref(), Some("abc"));
-        assert!(matches!(back.command, Command::Status));
-    }
-
-    #[tokio::test]
     async fn an_error_response_carries_its_code_both_ways() {
         let sent = Response::err(&CtlError::not_found("no such service"));
         let mut buffer = Vec::new();

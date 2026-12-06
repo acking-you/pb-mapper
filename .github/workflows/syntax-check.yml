@@ -109,7 +109,7 @@ jobs:
               # server that relay is — can break the JS path or the addon size
               # while every Rust check still passes.
               crates/pb-mapper-node/*|crates/pb-mapper-client/*|crates/pb-mapper/*) rust=true; node=true ;;
-              crates/pb-mapper-core/*|crates/pb-mapper-auth/*|crates/pb-mapper-protocol/*|crates/pb-mapper-server/*) rust=true; node=true ;;
+              crates/pb-mapper-core/*|crates/pb-mapper-timing-wheel/*|crates/pb-mapper-auth/*|crates/pb-mapper-protocol/*|crates/pb-mapper-server/*) rust=true; node=true ;;
               # The JNI layer and the Linux video module pull their video
               # units from these crates.
               crates/pb-mapper-desktop*/*) rust=true; android=true; linux=true ;;

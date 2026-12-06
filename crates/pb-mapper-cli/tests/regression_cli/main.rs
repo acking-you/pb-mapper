@@ -108,14 +108,13 @@ async fn admin_all_preserves_json_output_mode() {
     relay.stop().await;
 }
 
-#[tokio::test]
-async fn subscribe_bypasses_unacked_stale_control_connection() {
-    bypass_unacked_control(false).await;
-}
-
+/// A subscribe passes over a stale control connection that never
+/// acknowledges its stream request and is served by a healthy one, on a relay
+/// limited to one stream per namespace and a burst of one new stream: the
+/// failover reuses the subscribe's namespace slot and rate token.
 #[tokio::test]
 async fn subscribe_failover_reuses_its_namespace_slot_and_rate_token() {
-    bypass_unacked_control(true).await;
+    bypass_unacked_control().await;
 }
 
 /// Start `command`, a `pb-mapper server` on port 0, and return the loopback
@@ -173,7 +172,7 @@ async fn parked_control(addr: SocketAddr, key: String, ready: oneshot::Sender<()
     std::future::pending::<()>().await;
 }
 
-async fn bypass_unacked_control(at_capacity: bool) {
+async fn bypass_unacked_control() {
     let config = auth_config();
     let _state = StateDir(config.state_dir.clone());
     // Limits belong only to this relay process, not the parallel test runner.
@@ -183,14 +182,8 @@ async fn bypass_unacked_control(at_capacity: bool) {
             .arg("--auth-state-dir")
             .arg(&config.state_dir)
             .env("MSG_HEADER_KEY", TEST_ADMIN_KEY)
-            .env(
-                "PB_MAPPER_MAX_STREAMS_PER_NAMESPACE",
-                if at_capacity { "1" } else { "1024" },
-            )
-            .env(
-                "PB_MAPPER_NEW_STREAMS_BURST",
-                if at_capacity { "1" } else { "200" },
-            )
+            .env("PB_MAPPER_MAX_STREAMS_PER_NAMESPACE", "1")
+            .env("PB_MAPPER_NEW_STREAMS_BURST", "1")
             .env("PB_MAPPER_NEW_STREAMS_PER_SECOND", "1"),
     )
     .await;

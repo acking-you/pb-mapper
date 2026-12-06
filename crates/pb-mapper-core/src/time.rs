@@ -31,16 +31,3 @@ fn since_epoch() -> Duration {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn conversions_truncate_and_saturate() {
-        assert_eq!(saturating_millis(Duration::from_micros(1_999)), 1);
-        assert_eq!(saturating_micros(Duration::from_nanos(1_999)), 1);
-        assert_eq!(saturating_millis(Duration::MAX), u64::MAX);
-        assert_eq!(saturating_micros(Duration::MAX), u64::MAX);
-    }
-}

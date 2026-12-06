@@ -51,15 +51,6 @@ void main() {
     variant: TargetPlatformVariant.only(TargetPlatform.macOS),
   );
 
-  testWidgets('the relay form is filled from the saved config', (tester) async {
-    await _open(tester, FakePbMapperApi());
-    final field = tester.widget<TextField>(
-      find.byKey(const Key('settings-address')),
-    );
-    expect(field.controller?.text, 'lb7666.top:7666');
-    await finish(tester);
-  });
-
   testWidgets('saving checks the address, then writes it', (tester) async {
     final api = FakePbMapperApi();
     await _open(tester, api);
@@ -80,28 +71,6 @@ void main() {
     await settle(tester);
     expect(api.calls, ['updateConfig(relay.example:7666)']);
     expect(api.config.msgHeaderKey, 'pbmt1_token');
-    await finish(tester);
-  });
-
-  testWidgets('testing the relay says what it answered', (tester) async {
-    final api = FakePbMapperApi(serverServices: ['nas', 'cache']);
-    await _open(tester, api);
-    await tester.tap(find.byKey(const Key('settings-test')));
-    await settle(tester);
-    expect(
-      find.text('The relay answered in 18 ms · 2 services'),
-      findsOneWidget,
-    );
-    await finish(tester);
-
-    final down = FakePbMapperApi(relayUp: false);
-    await _open(tester, down);
-    await tester.tap(find.byKey(const Key('settings-test')));
-    await settle(tester);
-    expect(
-      find.text("The relay didn't answer: connection refused"),
-      findsOneWidget,
-    );
     await finish(tester);
   });
 

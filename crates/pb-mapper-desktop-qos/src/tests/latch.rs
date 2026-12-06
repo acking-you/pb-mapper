@@ -180,31 +180,6 @@ fn short_path(t0: Instant) -> Qos {
     qos
 }
 
-/// An encoder that budgets per second, which the nominal model gives
-/// `bits per frame × nominal`: at a quarter of the pace each frame gets four
-/// budgets. The latch must find it within 2.5 s of the pace falling, not
-/// after two 3 s windows.
-#[test]
-fn a_per_second_budget_latches_within_two_and_a_half_seconds() {
-    let t0 = Instant::now();
-    let mut qos = short_path(t0);
-    let mut ticks = Ticks::new(t0);
-    // At full pace both budgets agree: 10 s of it latch nothing.
-    ticks.run(&mut qos, PER_SECOND, 40);
-    assert_eq!(qos.rate_model, RateModel::Nominal);
-    assert_eq!(qos.targets(ticks.now).pace_fps, 60);
-    qos.set_viewer_cap(15);
-    let capped = ticks.now;
-    let latched = ticks.latched(&mut qos, PER_SECOND, 40);
-    let after = latched.map(|latched| latched - capped);
-    assert!(
-        after.is_some_and(|after| after <= Duration::from_millis(2500)),
-        "{after:?}"
-    );
-    // From then on the encoder gets bits per frame × the pace.
-    assert_eq!(qos.targets(ticks.now).encoder_bps, (qos.bpf * 15.0) as u32);
-}
-
 /// A per-second encoder whose pictures fill only part of its budget still
 /// sends that share of `nominal / pace` times what is expected. It latches
 /// within 2.5 s above `LATCH_PACE_SHARE` of that ratio, and above

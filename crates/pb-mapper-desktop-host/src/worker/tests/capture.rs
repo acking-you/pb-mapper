@@ -537,31 +537,6 @@ fn the_backend_hears_of_a_pause_once_each_way_and_not_while_a_viewer_watches() {
     assert_eq!(heard, [true, false, true, false]);
 }
 
-/// A display presenting a little faster than the pace, or at the pace with
-/// a clock 100 ppm fast, is captured as each present lands, whatever its
-/// phase against the first tick once the timeline has crept onto it, and no
-/// present is replaced before a capture takes it. On an even grid both
-/// would wait for the tick, ever longer, until one was replaced.
-#[test]
-fn a_dated_display_at_the_pace_is_captured_as_it_presents() {
-    let period = Duration::from_secs(1) / 60;
-    for hz in [60.05, 60.0 * (1.0 + 100e-6)] {
-        for phase in [period / 10, period / 2, period * 9 / 10] {
-            let mut h = Synth::<true>::new(Some((hz, phase)));
-            let sent = h.run(Duration::from_secs(10));
-            assert!(sent.len() >= 599, "{hz} Hz: {} units", sent.len());
-            let waits = h.waits(64);
-            assert!(waits.len() >= 530, "{hz} Hz: {} takes", waits.len());
-            assert!(
-                waits.iter().all(|wait| wait.is_zero()),
-                "{hz} Hz, phase {phase:?}: {:?}",
-                waits.iter().max()
-            );
-            assert_eq!(h.probe.replaced(), 0, "{hz} Hz, phase {phase:?}");
-        }
-    }
-}
-
 /// A display at the pace whose presents land a millisecond before the grid's
 /// ticks: from the second picture on, each is captured as it lands, where
 /// the grid made each wait the millisecond.

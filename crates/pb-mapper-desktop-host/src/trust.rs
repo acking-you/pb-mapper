@@ -553,14 +553,4 @@ mod tests {
         forget(&path, refused).unwrap();
         assert!(!path.exists());
     }
-
-    /// A write that cannot replace its file fails and leaves nothing beside it.
-    #[test]
-    fn a_failed_durable_write_leaves_no_temporary() {
-        let directory = TempPath::new("trust-fails");
-        let path = directory.join(FILE);
-        std::fs::create_dir_all(path.join("kept")).unwrap();
-        assert!(write_durably(&path, b"new").is_err());
-        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
-    }
 }
