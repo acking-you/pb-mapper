@@ -1,8 +1,9 @@
 //! How results read to a model: short, regular text, and images.
 
-use crate::reply::{Image, Part};
+use crate::reply::{Image, Part, Reply};
 use pb_mapper_computer_agent::{ActionReport, Shot, Tier};
 use pb_mapper_computer_agent::{Match, TextBox};
+use pb_mapper_computer_fleet::Summary;
 use pb_mapper_computer_proto::{
     EntryKind, ExecReply, JobInfo, JobOutputReply, ListDirReply, UiTree, WindowInfo,
 };
@@ -31,6 +32,36 @@ pub(super) fn utf8_window(bytes: &[u8], cut_front: bool) -> Option<(usize, &str)
         )),
         Err(_) => None,
     }
+}
+
+/// What `list_computers` answers: a line a computer, and where to add one
+/// when there is none.
+pub(super) fn computers(computers: &[Summary]) -> Reply {
+    let mut text = String::new();
+    for computer in computers {
+        let paths = match (computer.native, computer.desktop) {
+            (true, true) => "computer service, remote desktop as its fallback",
+            (true, false) => "computer service",
+            (false, true) => "remote desktop, and its computer service where it serves one",
+            (false, false) => "no invitation",
+        };
+        let _ = writeln!(
+            text,
+            "{} · {} · {} · {paths}{}",
+            computer.id,
+            computer.name,
+            computer.source.as_str(),
+            if computer.connected {
+                " · connected"
+            } else {
+                ""
+            }
+        );
+    }
+    if computers.is_empty() {
+        text = "no computers yet: in pb-mapper, open Remote desktop and, under AI agents, let agents use this computer or add one".into();
+    }
+    Reply::new(serde_json::json!({ "computers": computers }), text)
 }
 
 fn tier(tier: Tier) -> &'static str {

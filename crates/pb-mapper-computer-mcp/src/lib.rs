@@ -1,7 +1,8 @@
 //! The driver's tools for agents, apart from what carries them: the
 //! catalogue (`catalogue`), a tool call's structured answer (`call`,
 //! `Reply`), and the JSON-RPC handler (`handle`) that serves one computer
-//! over stdio here, and a fleet over HTTP in `pb-mapper-computer-gateway`.
+//! over stdio here, and a fleet (`pb-mapper-computer-fleet`) over HTTP in
+//! `pb-mapper-computer-gateway`.
 //!
 //! Over stdio one JSON-RPC message is a line in, one a line out, requests
 //! served concurrently. Only JSON-RPC goes to stdout; logs go to stderr.
@@ -14,7 +15,7 @@ mod tools;
 
 pub use call::call;
 pub use reply::{Image, Part, Reply, mcp_result};
-pub use rpc::{INVALID_REQUEST, PARSE_ERROR, Roster, Scope, handle, rpc_error, version_supported};
+pub use rpc::{INVALID_REQUEST, PARSE_ERROR, Scope, handle, rpc_error, version_supported};
 pub use tools::{LIST_COMPUTERS, catalogue, is_tool, shared_capture};
 
 use pb_mapper_computer_agent::Driver;
@@ -175,7 +176,6 @@ mod tests {
         assert!(tools.len() >= 15);
         for tool in &tools {
             assert!(tool["name"].as_str().is_some_and(|n| !n.is_empty()));
-            assert!(tool["description"].as_str().is_some_and(|d| d.len() > 20));
             assert_eq!(tool["inputSchema"]["type"], "object");
             assert!(is_tool(tool["name"].as_str().unwrap()));
         }

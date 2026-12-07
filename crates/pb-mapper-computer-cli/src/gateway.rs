@@ -4,10 +4,8 @@
 use crate::{Outcome, Relay};
 use clap::Args;
 use pb_mapper_computer_gateway::{
-    Computer, DEFAULT_PORT, Fleet, Gateway, GatewayOptions, Source, generate_token,
+    Computer, DEFAULT_PORT, Fleet, Gateway, GatewayOptions, Reach, Source, generate_token,
 };
-use pb_mapper_computer_proto::ComputerInvitation;
-use pb_mapper_desktop_proto::Invitation;
 use std::sync::Arc;
 
 #[derive(Debug, Args)]
@@ -15,7 +13,9 @@ pub(crate) struct GatewayArgs {
     #[command(flatten)]
     relay: Relay,
     /// A computer agents may use: its pbc1. invitation, or the pbd1. of its
-    /// desktop. Repeatable; PB_MAPPER_GATEWAY_COMPUTERS takes them comma-separated.
+    /// desktop. Repeatable. An invitation is authorization, and arguments
+    /// show to other users of this machine: prefer
+    /// PB_MAPPER_GATEWAY_COMPUTERS, which takes them comma-separated.
     #[arg(
         long = "computer",
         env = "PB_MAPPER_GATEWAY_COMPUTERS",
@@ -29,30 +29,12 @@ pub(crate) struct GatewayArgs {
     port: u16,
 }
 
-/// `text` as a computer of the fleet, named after its service.
+/// `text` as a computer of the fleet, named after its service. A damaged
+/// invitation is refused here, at start, not by every call an agent makes.
 fn computer(text: &str) -> Outcome<Computer> {
-    let text = text.trim();
-    let (name, computer, desktop) = if text.starts_with("pbd1.") {
-        let desktop = Invitation::decode(text).map_err(|e| format!("a desktop invitation: {e}"))?;
-        let name = desktop.service.trim_start_matches("desktop:").to_string();
-        (name, None, Some(desktop))
-    } else {
-        let computer = ComputerInvitation::decode(text)?;
-        // Refused at start, not by every call once an agent works it.
-        if let Some(desktop) = computer.desktop.as_deref() {
-            Invitation::decode(desktop)
-                .map_err(|e| format!("the desktop invitation inside a computer invitation: {e}"))?;
-        }
-        let name = computer.service.trim_start_matches("computer:").to_string();
-        (name, Some(computer), None)
-    };
-    Ok(Computer {
-        id: name.clone(),
-        name,
-        source: Source::Added,
-        computer,
-        desktop,
-    })
+    let reach = Reach::parse(text)?;
+    let name = reach.machine().0.to_string();
+    Ok(reach.computer(name.clone(), name, Source::Added))
 }
 
 pub(crate) async fn run(args: GatewayArgs) -> Outcome {
@@ -104,7 +86,7 @@ pub(crate) async fn run(args: GatewayArgs) -> Outcome {
         println!("{token}");
     }
     eprintln!(
-        "Claude Code: claude mcp add --transport http computers {} --header \"Authorization: Bearer <token>\"",
+        "Claude Code: claude mcp add --transport http --scope user computers {} --header \"Authorization: Bearer <token>\"",
         gateway.mcp_url()
     );
 

@@ -52,11 +52,17 @@ pub(crate) struct Withdrawals {
 impl Withdrawals {
     /// The lane, for an op that withdraws: a start under way is given up.
     async fn lane<'a>(&self, lane: &'a Mutex<Lane>) -> MutexGuard<'a, Lane> {
+        /// Counted as waiting until dropped, the wait given up included.
+        struct Waiting<'a>(&'a AtomicUsize);
+        impl Drop for Waiting<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
         self.waiting.fetch_add(1, Ordering::SeqCst);
+        let _waiting = Waiting(&self.waiting);
         self.arrived.notify_waiters();
-        let lane = lane.lock().await;
-        self.waiting.fetch_sub(1, Ordering::SeqCst);
-        lane
+        lane.lock().await
     }
 
     /// `start`'s outcome, or none when an op that withdraws waits for the
@@ -173,7 +179,7 @@ struct Followed {
 /// `op` ends: agents lose this computer no later than a viewer loses
 /// control. The [`reconcile`] after `op` starts it again where control
 /// stayed.
-pub(super) async fn withdrawing<T>(handle: &PbMapperHandle, op: impl Future<Output = T>) -> T {
+pub(crate) async fn withdrawing<T>(handle: &PbMapperHandle, op: impl Future<Output = T>) -> T {
     let cu = &handle.computer_use;
     let mut lane = cu.withdrawals.lane(&cu.host).await;
     if stop(&mut lane).await {
@@ -231,7 +237,7 @@ mod serving {
     use pb_mapper_client::sdk::RegisterOptions;
     use pb_mapper_computer_gateway::Source;
     use pb_mapper_computer_host::{ComputerHost, ComputerOptions, StartError};
-    use pb_mapper_computer_proto::{FailureKind, valid_service};
+    use pb_mapper_computer_proto::{FailureKind, service_beside};
 
     /// What the host serves, and through which relay session: a change of
     /// any starts it again.
@@ -256,14 +262,11 @@ mod serving {
     }
 
     fn desired(local: &LocalShare, settings: &ComputerUseConfig) -> Result<Desired, CtlError> {
-        let service = &local.invitation.service;
-        let name = service.strip_prefix("desktop:").unwrap_or(service);
-        let service = format!("computer:{name}");
-        if !valid_service(&service) {
-            return Err(CtlError::invalid_argument(
+        let service = service_beside(&local.invitation.service).ok_or_else(|| {
+            CtlError::invalid_argument(
                 "the shared desktop's name is one character too long for computer use: rename it",
-            ));
-        }
+            )
+        })?;
         Ok(Desired {
             service,
             desktop: local.invitation.encode(),

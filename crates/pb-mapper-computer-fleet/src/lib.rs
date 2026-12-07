@@ -1,19 +1,27 @@
 //! The computers agents may use: who each is, how it is reached, and a
 //! driver of each, made when an agent first works it and kept for as long
 //! as it is reached the same way.
+//!
+//! A computer is reached from either invitation ([`Reach`]): a `pbc1.`
+//! names its computer service and carries its desktop's `pbd1.`; a `pbd1.`
+//! alone implies the computer service of the same name, certificate and
+//! token ([`computer_from_desktop`]), and where that does not answer, or is
+//! not this desktop's, the agent works the remote desktop.
+//!
+//! `pb-mapper-computer-mcp` serves a fleet's tools to a model, and
+//! `pb-mapper-computer-gateway` carries them over HTTP; the app also asks a
+//! fleet directly, to test a computer or preview it.
 
 use bytes::Bytes;
 use pb_mapper_client::sdk::{Client, ConnectOptions};
-use pb_mapper_computer_agent::{Driver, Tier, Via};
-use pb_mapper_computer_mcp::{Reply, Roster};
+pub use pb_mapper_computer_agent::Tier;
+use pb_mapper_computer_agent::{Driver, Via};
 use pb_mapper_computer_proto::{
     ComputerInvitation, Failure, FailureKind, HostInfo, ImageFormat, ScreenshotRequest,
-    valid_service,
+    service_beside,
 };
 use pb_mapper_desktop_proto::Invitation;
 use serde::Serialize;
-use serde_json::json;
-use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -123,23 +131,84 @@ impl Computer {
 /// the fallback. A machine that serves no computer use answers through that
 /// desktop alone.
 pub fn computer_from_desktop(desktop: &Invitation) -> Result<ComputerInvitation, Failure> {
-    let name = desktop
-        .service
-        .strip_prefix("desktop:")
-        .unwrap_or(&desktop.service);
-    let service = format!("{}{name}", pb_mapper_computer_proto::SERVICE_PREFIX);
-    if !valid_service(&service) {
-        return Err(Failure::invalid(format!(
-            "{} implies no computer service: {service} would be too long",
+    let service = service_beside(&desktop.service).ok_or_else(|| {
+        Failure::invalid(format!(
+            "{} implies no computer service: its name is too long for one",
             desktop.service
-        )));
-    }
+        ))
+    })?;
     Ok(ComputerInvitation {
         service,
         fingerprint: desktop.fingerprint,
         token: desktop.token_text(),
         desktop: Some(desktop.encode()),
     })
+}
+
+/// What a computer is added by: its computer service's invitation, or its
+/// remote desktop's alone.
+#[derive(Debug, Clone)]
+pub enum Reach {
+    Computer(ComputerInvitation),
+    Desktop(Invitation),
+}
+
+impl Reach {
+    /// `text` as an invitation: a `pbc1.`, whose own `pbd1.` must decode
+    /// too, else a `pbd1.`. A failure says which it was not, a setup string
+    /// pasted in its place included.
+    pub fn parse(text: &str) -> Result<Self, Failure> {
+        let text = text.trim();
+        if text.starts_with("pbc1.") {
+            let computer = ComputerInvitation::decode(text)
+                .map_err(|error| Failure::invalid(error.to_string()))?;
+            if let Some(desktop) = computer.desktop.as_deref() {
+                Invitation::decode(desktop).map_err(|error| {
+                    Failure::invalid(format!("the desktop invitation inside: {error}"))
+                })?;
+            }
+            return Ok(Self::Computer(computer));
+        }
+        Invitation::decode(text)
+            .map(Self::Desktop)
+            .map_err(|error| Failure::invalid(error.to_string()))
+    }
+
+    pub fn encode(&self) -> String {
+        match self {
+            Self::Computer(computer) => computer.encode(),
+            Self::Desktop(desktop) => desktop.encode(),
+        }
+    }
+
+    /// The machine it reaches: its name and its certificate's fingerprint.
+    pub fn machine(&self) -> (&str, [u8; 32]) {
+        match self {
+            Self::Computer(computer) => (
+                computer.service.trim_start_matches("computer:"),
+                computer.fingerprint,
+            ),
+            Self::Desktop(desktop) => (
+                desktop.service.trim_start_matches("desktop:"),
+                desktop.fingerprint,
+            ),
+        }
+    }
+
+    /// The computer it reaches, listed as `id` and `name` from `source`.
+    pub fn computer(self, id: String, name: String, source: Source) -> Computer {
+        let (computer, desktop) = match self {
+            Self::Computer(computer) => (Some(computer), None),
+            Self::Desktop(desktop) => (None, Some(desktop)),
+        };
+        Computer {
+            id,
+            name,
+            source,
+            computer,
+            desktop,
+        }
+    }
 }
 
 /// A computer as agents and the app list it.
@@ -473,45 +542,6 @@ impl Fleet {
     }
 }
 
-fn paths(summary: &Summary) -> &'static str {
-    match (summary.native, summary.desktop) {
-        (true, true) => "computer service, remote desktop as its fallback",
-        (true, false) => "computer service",
-        (false, true) => "remote desktop, and its computer service where it serves one",
-        (false, false) => "no invitation",
-    }
-}
-
-impl Roster for Fleet {
-    fn listing(&self) -> Reply {
-        let computers = self.list();
-        let mut text = String::new();
-        for computer in &computers {
-            let _ = writeln!(
-                text,
-                "{} · {} · {} · {}{}",
-                computer.id,
-                computer.name,
-                computer.source.as_str(),
-                paths(computer),
-                if computer.connected {
-                    " · connected"
-                } else {
-                    ""
-                }
-            );
-        }
-        if computers.is_empty() {
-            text = "no computers yet: in pb-mapper, open Remote desktop and, under AI agents, let agents use this computer or add one".into();
-        }
-        Reply::new(json!({ "computers": computers }), text)
-    }
-
-    fn driver(&self, computer: &str) -> Result<Arc<Driver>, Failure> {
-        Fleet::driver(self, computer)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -542,10 +572,6 @@ mod tests {
         assert_eq!(computer.fingerprint, office.fingerprint);
         assert_eq!(computer.token, office.token_text());
         assert_eq!(computer.desktop.as_deref(), Some(office.encode().as_str()));
-        assert_eq!(
-            ComputerInvitation::decode(&computer.encode()).unwrap(),
-            computer
-        );
         // The longest desktop name has no computer service to match.
         let long = desktop(&"a".repeat(120), 7);
         assert_eq!(

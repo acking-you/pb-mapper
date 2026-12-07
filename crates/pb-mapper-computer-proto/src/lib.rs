@@ -44,6 +44,17 @@ pub fn valid_service(service: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"._:-".contains(&c))
 }
 
+/// The computer service of the machine that shares its desktop as
+/// `desktop_service`: `computer:` and the same name. None where that name
+/// is too long for one.
+pub fn service_beside(desktop_service: &str) -> Option<String> {
+    let name = desktop_service
+        .strip_prefix("desktop:")
+        .unwrap_or(desktop_service);
+    let service = format!("{SERVICE_PREFIX}{name}");
+    valid_service(&service).then_some(service)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

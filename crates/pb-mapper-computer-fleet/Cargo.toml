@@ -1,0 +1,25 @@
+[package]
+name = "pb-mapper-computer-fleet"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "pb-mapper's computer-use fleet: the computers agents may use, each reached by its invitation through a driver made when an agent first works it"
+publish = false
+
+[dependencies]
+pb-mapper-client = { workspace = true, features = ["p2p"] }
+pb-mapper-computer-agent.workspace = true
+pb-mapper-computer-proto.workspace = true
+pb-mapper-desktop-proto.workspace = true
+bytes.workspace = true
+serde.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+pb-mapper-testkit.workspace = true
+
+[lints]
+workspace = true

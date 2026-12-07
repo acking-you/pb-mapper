@@ -12,6 +12,7 @@ publish = false
 
 [dependencies]
 pb-mapper-computer-agent.workspace = true
+pb-mapper-computer-fleet.workspace = true
 pb-mapper-computer-proto.workspace = true
 base64.workspace = true
 bytes.workspace = true

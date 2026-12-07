@@ -16,6 +16,22 @@ published() {
   cargo info --registry crates-io "$1@$2" >/dev/null 2>&1
 }
 
+# crates.io lets a few new crates through at once, then one every ten
+# minutes, and refuses the rest with 429 until then. A release that adds
+# several crates waits its turn here; any other refusal ends the run.
+publish() {
+  local log="$scratch/publish.log" attempt
+  for attempt in $(seq 1 8); do
+    if cargo publish --locked --registry crates-io --manifest-path "$1" 2>&1 | tee "$log"; then
+      return 0
+    fi
+    grep -qiE '429|too many (new )?crates|try again after' "$log" || return 1
+    echo "crates.io asks to wait before another new crate ($attempt/8)"
+    sleep 610
+  done
+  return 1
+}
+
 for dir in "$@"; do
   manifest="$(realpath "$dir/Cargo.toml")"
   metadata="$(cargo metadata --no-deps --format-version 1 --manifest-path "$manifest")"
@@ -24,7 +40,7 @@ for dir in "$@"; do
      | "\(.name) \(.version) \($m.target_directory)"' <<<"$metadata")
 
   if ! published "$name" "$version"; then
-    cargo publish --locked --registry crates-io --manifest-path "$manifest"
+    publish "$manifest"
     for attempt in $(seq 1 30); do
       published "$name" "$version" && continue 2
       echo "Waiting for $name@$version in the crates.io index ($attempt/30)"

@@ -73,9 +73,11 @@ pb-mapper/
 │   ├── pb-mapper-computer-host/     # The served machine: service, GUI thread
 │   ├── pb-mapper-computer-ocr/      # Text recognition (Vision on macOS)
 │   ├── pb-mapper-computer-agent/    # The controller: the fallback chain
+│   ├── pb-mapper-computer-fleet/    # The computers agents may use, each
+│   │                                # with its driver
 │   ├── pb-mapper-computer-mcp/      # The agent's MCP tools, any transport
-│   ├── pb-mapper-computer-gateway/  # Computers for local agents: MCP over
-│   │                                # HTTP and REST on 127.0.0.1
+│   ├── pb-mapper-computer-gateway/  # A fleet for local agents: MCP over
+│   │                                # HTTP and REST on loopback
 │   ├── pb-mapper-computer-cli/      # The `pb-mapper-computer` binary
 │   ├── pb-mapper/          # The published SDK facade over pb-mapper-client;
 │   │                       # feature `desktop` re-exports pb-mapper-desktop
@@ -152,14 +154,15 @@ the gateway):
 pb-mapper-computer-cli ─▶ pb-mapper-computer-{host,agent,mcp,gateway}, pb-mapper-desktop-host
 pb-mapper-ffi ─▶ pb-mapper-computer-{gateway,proto} (macOS, Windows, Linux),
                  pb-mapper-computer-host (macOS, Windows)
-pb-mapper-computer-gateway ─▶ pb-mapper-computer-{mcp,agent,proto}, pb-mapper-desktop-proto,
-                              pb-mapper-client
+pb-mapper-computer-gateway ─▶ pb-mapper-computer-{mcp,fleet,proto}
 pb-mapper-computer-host ─▶ pb-mapper-computer-{backend,shell}, pb-mapper-computer-{mac,win} (per OS),
                            pb-mapper-desktop-transport, pb-mapper-client
 pb-mapper-computer-{mac,win} ─▶ pb-mapper-computer-backend ─▶ pb-mapper-computer-proto
 pb-mapper-computer-shell ─▶ pb-mapper-computer-proto
-pb-mapper-computer-mcp ─▶ pb-mapper-computer-agent ─▶ pb-mapper-computer-{ocr,proto},
-                           pb-mapper-desktop-{transport,viewer}, pb-mapper-client
+pb-mapper-computer-mcp ─▶ pb-mapper-computer-fleet ─▶ pb-mapper-computer-agent,
+                           pb-mapper-desktop-proto, pb-mapper-client
+pb-mapper-computer-agent ─▶ pb-mapper-computer-{ocr,proto},
+                            pb-mapper-desktop-{transport,viewer}, pb-mapper-client
 ```
 
 The host and the agent never depend on each other outside tests. The
@@ -760,31 +763,45 @@ Nothing in the SDK crates knows it exists.
     `DesktopLink`, a JPEG viewer that presents every picture and sends the
     desktop's input
   - `driver.rs`: `Driver`, the fallback chain and the captures whose pixels
-    the agent points into
+    the agent points into; a computer service only a desktop invitation
+    implies (`implied`) falls back when it refuses. `driver/service.rs`:
+    what only the computer service answers (windows, commands, jobs,
+    files). `driver/session.rs`: its connections over time, the remote
+    desktop session opened when needed, let go of when idle
+    (`release_idle`) and for good with the driver (`close`, after which it
+    connects nothing more)
   - `tests/computer.rs`: a scripted computer and a synthetic desktop over a
     real relay — the native path, the secure-desktop fallback, a forged
     token, the MCP loop
+- **`pb-mapper-computer-fleet/`**: `Fleet`, the computers agents may use
+  (this one, remembered, added), each with a `Driver` made when first
+  worked and kept while it is reached the same way, and let go of when its
+  computer leaves, the relay changes, or no call used it for a while
+  (`release_idle`); `check` and `preview` on a driver of their own, a
+  preview bounded by what its bytes decode to; `Reach`, an invitation of
+  either kind as a computer; `computer_from_desktop`, the computer service
+  a `pbd1.` implies
 - **`pb-mapper-computer-mcp/`**: the agent's tools apart from what carries
   them: the catalogue (`tools.rs`; a fleet's adds `computer` to every tool
-  and `list_computers`), each call's structured answer (`call.rs`,
-  `reply.rs`: JSON for programs, text and pictures for a model), how
-  results read (`format.rs`), and the JSON-RPC handler (`rpc.rs`) that
-  serves one computer over stdio (`lib.rs`) and a fleet over HTTP
-- **`pb-mapper-computer-gateway/`**: computers for agents on this machine
-  - `fleet.rs`: `Fleet`, the computers agents may use (this one,
-    remembered, added), each with a `Driver` made when first worked and
-    kept while it is reached the same way; `check` and `preview` on a
-    driver of their own; `computer_from_desktop`, the computer service a
-    `pbd1.` implies
+  and `list_computers`, and has pixels name their capture), each call's
+  structured answer (`call.rs`, `reply.rs`: JSON for programs, text and
+  pictures for a model), how results read (`format.rs`), and the JSON-RPC
+  handler (`rpc.rs`) that serves one computer over stdio (`lib.rs`) and a
+  fleet over HTTP
+- **`pb-mapper-computer-gateway/`**: a fleet for agents on this machine
   - `server.rs`: `Gateway`, HTTP/1.1 on both loopback addresses
     (127.0.0.1 and ::1, one port, so nothing else can take ::1 and the
     token sent to `localhost`; hyper), bounded calls, bodies and MCP
-    sessions, a slot only for a call that drives a computer;
+    sessions, a slot only for a call that drives a computer, and a sweep
+    that lets go of what no agent used for three minutes;
+    `conn.rs`: one connection, whose client is closed when it sends no
+    first request in time or takes nothing of an answer for a minute;
     `places.rs`: the connection places, where one with no request under
     way and nothing left to send gives way to a new connection; `guard.rs`: loopback
     Host and Origin only (DNS rebinding), the bearer token compared in
-    constant time; `routes.rs`: REST under `/v1`; `mcp_http.rs`: MCP
-    Streamable HTTP, JSON answers, no event stream
+    constant time; `routes.rs`: REST under `/v1`, a call that waited
+    refused once the token was reset; `mcp_http.rs`: MCP Streamable HTTP,
+    JSON answers, no event stream
   - `tests/gateway.rs`: REST and MCP over a real relay, the guards, and
     a desktop-only machine worked through its remote desktop
 - **`pb-mapper-computer-cli/`**: `pb-mapper-computer` (`serve`, `mcp`,
@@ -919,6 +936,14 @@ The design and its rules are in `docs/ui-design.md`.
     or `computer_list_compact.dart` on a phone); `add_computer.dart` and
     `invite_scanner.dart` recognise a pasted or scanned invitation before
     connecting; `remote_actions.dart` holds the confirmations
+  - `remote/agents/`: The page's AI agents section (`agents_section.dart`)
+    — `agent_host_card.dart` (whether agents may use this computer, why
+    not and what clears it, its masked invitation, commands and files),
+    `agent_access_card.dart` (the local endpoint, its token and port) with
+    `connect_agent_sheet.dart` and `agent_snippets.dart` (setup for Claude
+    Code, other MCP clients and curl), `agent_computers_card.dart` (the
+    computers, Test, Preview, rename and remove) with
+    `add_agent_computer.dart`; `agent_widgets.dart` holds what they share
   - `remote/viewer/`: The viewer, shown by `viewer_screen.dart` in place of
     the shell. `viewer_stage.dart` (picture, remote cursor, overlays) is
     shared by `desktop_viewer.dart` (title bar, floating toolbar, menus) and
@@ -975,6 +1000,10 @@ The design and its rules are in `docs/ui-design.md`.
 - **`lib/src/state/`**: `AppStore` (every read and write, kept fresh by the
   change stream), `RelayStore` (the Relay page's reads and the administrator's
   changes, polled only while that page is on screen) and the `Tunnel` model.
+  `ComputerUseStore` (`computer_use_store.dart`: `computer_use_restore`
+  once at start, read again on the `computerUse` and `desktopHost` events,
+  and every ten seconds only while the page shows it; writes queued so each
+  keeps what the one before it left).
   The remote desktop: `DesktopStore` (`desktop_store.dart`; its views —
   host, session, stats, the native decoder's stats — each notify only their
   own listeners, never `AppStore`), `RemoteDesktop` (`remote_desktop.dart`: which computer is
@@ -1029,6 +1058,9 @@ The design and its rules are in `docs/ui-design.md`.
   - `pb_mapper_api.dart`: `PbMapperApiClient`, the interface the views take,
     and `PbMapperApi`, the real implementation over the FFI
   - `relay_models.dart`: What the relay calls return, and `RelayCallException`
+  - `computer_use_api.dart`: `ComputerUseApi` and its wire types, the
+    `computer_use_*` ops through the desktop export, which
+    `DesktopApiClient` implements
   - `desktop_api.dart`: `DesktopApiClient`, the remote desktop's interface,
     and `DesktopApi` over the FFI: lifecycle calls on a background isolate,
     the hot ops and the per-frame view on the UI isolate. Its failures carry
@@ -1154,11 +1186,15 @@ The design and its rules are in `docs/ui-design.md`.
     computer-use host, `computer:<name>` under the app's desktop host's
     identity, which every op that moves that host or its control
     reconciles (`desktop::DesktopShare`), so it runs only beside it with
-    control allowed. `gateway.rs`: the gateway, saved on only once it
-    listens, its token in a file only this user reads. `computers.rs`:
-    the fleet (this computer, the vault's remembered ones, those added,
-    sealed in `computer-use-computers.sealed`: Keychain on macOS, DPAPI on
-    Windows, the session alone elsewhere), its relay, check and preview.
+    control allowed, stops before an op that withdraws it, and gives up
+    a start under way for one. `gateway.rs`: the gateway, saved on only
+    once it listens, its token in a file only this user reads.
+    `added.rs`: the computers added for agents, sealed in
+    `computer-use-computers.sealed` (Keychain on macOS, DPAPI on Windows,
+    the session alone elsewhere), left as they are while what seals them
+    refuses. `computers.rs`: the fleet as the app keeps it (this
+    computer, the vault's remembered ones, the added ones), its relay,
+    check and preview.
     Settings are `AppConfig::computer_use`; changes emit `computerUse`
   - `relay.rs`: `pb_mapper_relay_call_json`, one export for every question
     and administrator request to the relay, dispatched on the request's

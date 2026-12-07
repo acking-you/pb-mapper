@@ -11,7 +11,6 @@
 //! POST /v1/computers/{id or name}/check         which path works
 //! ```
 
-use crate::fleet::Check;
 use crate::server::Shared;
 use crate::{guard, mcp_http};
 use base64::Engine;
@@ -22,7 +21,7 @@ use hyper::header::{
     ALLOW, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, HeaderValue, WWW_AUTHENTICATE,
 };
 use hyper::{Method, Request, Response, StatusCode};
-use pb_mapper_computer_agent::Tier;
+use pb_mapper_computer_fleet::{Check, Tier};
 use pb_mapper_computer_proto::{Failure, FailureKind};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -299,14 +298,6 @@ async fn call(
     }
 }
 
-fn path_name(path: Option<Tier>) -> &'static str {
-    match path {
-        Some(Tier::Native) => "native",
-        Some(Tier::Desktop) => "desktop",
-        None => "none",
-    }
-}
-
 fn check_json(check: &Check) -> Value {
     let native = match &check.native {
         Ok(info) => {
@@ -318,7 +309,8 @@ fn check_json(check: &Check) -> Value {
         Ok(()) => json!({ "ok": true }),
         Err(failure) => json!({ "ok": false, "error": error_json(failure) }),
     };
-    json!({ "ok": true, "path": path_name(check.path()), "native": native, "desktop": desktop })
+    let path = check.path().map_or("none", Tier::as_str);
+    json!({ "ok": true, "path": path, "native": native, "desktop": desktop })
 }
 
 async fn check(shared: &Shared, token: &Arc<str>, computer: &str) -> Response<Body> {

@@ -11,9 +11,10 @@ pub(super) async fn call(_: &PbMapperHandle, request: Request) -> Result<Value, 
         Request::Status {} => Ok(json!({
             "supported": {"host": false, "gateway": false, "remember": false},
             "host": {"enabled": false, "running": false, "service": null, "invitation": null,
-                "shell": false, "files": false, "blocked": "unsupported", "error": null},
+                "shell": false, "files": false, "blocked": "unsupported", "error": null,
+                "error_code": null},
             "gateway": {"enabled": false, "running": false, "port": crate::state::DEFAULT_GATEWAY_PORT,
-                "url": null, "mcp_url": null, "token": null, "error": null},
+                "url": null, "mcp_url": null, "token": null, "error": null, "error_code": null},
             "computers": [],
             "added": "available",
         })),
@@ -32,12 +33,12 @@ pub(super) async fn call(_: &PbMapperHandle, request: Request) -> Result<Value, 
     }
 }
 
-pub(super) async fn desktop_host_changed(_: &PbMapperHandle) {}
+pub(crate) async fn desktop_host_changed(_: &PbMapperHandle) {}
 
-pub(super) async fn withdrawing<T>(_: &PbMapperHandle, op: impl Future<Output = T>) -> T {
+pub(crate) async fn withdrawing<T>(_: &PbMapperHandle, op: impl Future<Output = T>) -> T {
     op.await
 }
 
-pub(super) async fn computers_changed(_: &PbMapperHandle) {}
+pub(crate) async fn computers_changed(_: &PbMapperHandle) {}
 
-pub(super) async fn relay_changed(_: &PbMapperHandle) {}
+pub(crate) async fn relay_changed(_: &PbMapperHandle) {}

@@ -37,6 +37,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+mod added;
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 mod computers;
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 mod gateway;
@@ -54,6 +56,10 @@ use absent as imp;
 
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 pub(crate) use imp::ComputerUse;
+// What the rest of the library tells computer use: the desktop host
+// changed, an op is about to withdraw control, the remembered computers
+// changed, the relay settings were saved.
+pub(crate) use imp::{computers_changed, desktop_host_changed, relay_changed, withdrawing};
 
 #[derive(Deserialize)]
 #[serde(tag = "op", deny_unknown_fields)]
@@ -114,30 +120,6 @@ pub(crate) async fn call(handle: &PbMapperHandle, request: Value) -> Result<Valu
     let request: Request = serde_json::from_value(request)
         .map_err(|_| CtlError::invalid_argument("invalid computer use request"))?;
     imp::call(handle, request).await
-}
-
-/// After an op that may have started, stopped or restarted this app's
-/// desktop host, or changed its control: the computer-use host follows.
-pub(crate) async fn desktop_host_changed(handle: &PbMapperHandle) {
-    imp::desktop_host_changed(handle).await;
-}
-
-/// `op`, a desktop op that withdraws control or stops sharing, run with the
-/// computer-use host stopped first: agents lose this computer no later than
-/// a viewer loses control. [`desktop_host_changed`] after it starts the
-/// host again where control stayed.
-pub(crate) async fn withdrawing<T>(handle: &PbMapperHandle, op: impl Future<Output = T>) -> T {
-    imp::withdrawing(handle, op).await
-}
-
-/// After an op on the remembered computers, which computer use lists.
-pub(crate) async fn computers_changed(handle: &PbMapperHandle) {
-    imp::computers_changed(handle).await;
-}
-
-/// After the relay settings were saved: computers are reached through them.
-pub(crate) async fn relay_changed(handle: &PbMapperHandle) {
-    imp::relay_changed(handle).await;
 }
 
 #[cfg(test)]

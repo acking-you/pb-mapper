@@ -5,9 +5,9 @@ use crate::call::call;
 use crate::reply::{Reply, mcp_result};
 use crate::tools::{COMPUTER, LIST_COMPUTERS, catalogue, is_tool, shared_capture};
 use pb_mapper_computer_agent::Driver;
+use pb_mapper_computer_fleet::Fleet;
 use pb_mapper_computer_proto::Failure;
 use serde_json::{Value, json};
-use std::sync::Arc;
 
 /// The protocol versions this server speaks, newest first; a later dated
 /// one a client asks for is answered as it is ([`version_supported`]).
@@ -25,22 +25,13 @@ const HOW: &str = "\
 - Paths: the computer service (accessibility, native input, shell, files) serves first; when it is unreachable, on UAC or a lock screen, or without a permission, pictures and input come through the remote desktop session instead, and the result says so. After such a fallback take a new screenshot before clicking.
 - Keys: chords like \"cmd+s\", \"ctrl+shift+t\", \"enter\"; \"primary\" is Cmd on macOS and Ctrl on Windows.";
 
-/// The computers a server serves when it serves more than one: the
-/// gateway's fleet.
-pub trait Roster: Send + Sync {
-    /// What `list_computers` answers.
-    fn listing(&self) -> Reply;
-    /// The driver of the computer `computer` names: an id, or a name.
-    fn driver(&self, computer: &str) -> Result<Arc<Driver>, Failure>;
-}
-
 /// What a server serves.
 #[derive(Clone, Copy)]
 pub enum Scope<'a> {
     /// One computer, as `pb-mapper-computer mcp` serves it.
     Computer(&'a Driver),
     /// Several, every tool taking the one it works.
-    Fleet(&'a dyn Roster),
+    Fleet(&'a Fleet),
 }
 
 impl Scope<'_> {
@@ -147,7 +138,7 @@ pub async fn handle(scope: Scope<'_>, message: Value) -> Option<Value> {
                 .unwrap_or_else(|| json!({}));
             let outcome = match scope {
                 Scope::Computer(driver) => call(driver, name, arguments).await,
-                Scope::Fleet(roster) => call_in(roster, name, arguments).await,
+                Scope::Fleet(fleet) => call_in(fleet, name, arguments).await,
             };
             rpc_result(id, mcp_result(&outcome))
         }
@@ -158,9 +149,9 @@ pub async fn handle(scope: Scope<'_>, message: Value) -> Option<Value> {
 /// Tool `name` on the fleet's computer its arguments name. A call that
 /// names no tool, no computer, or pixels of no capture, is refused before
 /// any computer's driver is made.
-async fn call_in(roster: &dyn Roster, name: &str, mut arguments: Value) -> Result<Reply, Failure> {
+async fn call_in(fleet: &Fleet, name: &str, mut arguments: Value) -> Result<Reply, Failure> {
     if name == LIST_COMPUTERS {
-        return Ok(roster.listing());
+        return Ok(crate::format::computers(&fleet.list()));
     }
     if !is_tool(name) {
         return Err(Failure::invalid(format!(
@@ -179,7 +170,7 @@ async fn call_in(roster: &dyn Roster, name: &str, mut arguments: Value) -> Resul
         }
     };
     shared_capture(name, &arguments)?;
-    let driver = roster.driver(computer)?;
+    let driver = fleet.driver(computer)?;
     call(&driver, name, arguments).await
 }
 
@@ -187,50 +178,35 @@ async fn call_in(roster: &dyn Roster, name: &str, mut arguments: Value) -> Resul
 mod tests {
     use super::*;
     use pb_mapper_computer_proto::FailureKind;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    /// A fleet of none, counting the drivers asked of it.
-    #[derive(Default)]
-    struct Asked(AtomicUsize);
-
-    impl Roster for Asked {
-        fn listing(&self) -> Reply {
-            Reply::new(json!({ "computers": [] }), String::new())
-        }
-        fn driver(&self, computer: &str) -> Result<Arc<Driver>, Failure> {
-            self.0.fetch_add(1, Ordering::Relaxed);
-            Err(Failure::not_found(format!("no computer {computer:?}")))
-        }
+    /// What `call_in` answers on a fleet of no computer: refused before the
+    /// fleet is asked (`InvalidRequest`), or asked of it (`NotFound`).
+    async fn kind(name: &str, arguments: Value) -> Option<FailureKind> {
+        call_in(&Fleet::new(), name, arguments)
+            .await
+            .err()
+            .map(|failure| failure.kind)
     }
 
-    /// A call naming no tool, or no computer, reaches no computer's driver;
-    /// one naming both asks the fleet for it.
+    /// A call naming no tool, or no computer, is refused before the fleet
+    /// is asked for any; one naming both asks it, and the list needs none.
     #[tokio::test]
     async fn a_call_is_checked_before_any_computer_is_asked() {
-        let fleet = Asked::default();
-        let call = |name: &str, arguments: Value| {
-            let message = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                "params": { "name": name, "arguments": arguments } });
-            handle(Scope::Fleet(&fleet), message)
-        };
         for (name, arguments) in [
             ("nope", json!({ "computer": "office" })),
-            (LIST_COMPUTERS, json!({})),
             ("screenshot", json!({})),
             ("screenshot", json!({ "computer": "  " })),
         ] {
-            call(name, arguments).await;
+            assert_eq!(
+                kind(name, arguments).await,
+                Some(FailureKind::InvalidRequest),
+                "{name}"
+            );
         }
-        assert_eq!(fleet.0.load(Ordering::Relaxed), 0);
-        let reply = call("screenshot", json!({ "computer": "office" }))
-            .await
-            .unwrap();
-        assert_eq!(reply["result"]["isError"], true);
-        assert_eq!(fleet.0.load(Ordering::Relaxed), 1);
-        let refused = call_in(&fleet, "nope", json!({ "computer": "office" })).await;
+        assert_eq!(kind(LIST_COMPUTERS, json!({})).await, None);
         assert_eq!(
-            refused.err().map(|failure| failure.kind),
-            Some(FailureKind::InvalidRequest)
+            kind("screenshot", json!({ "computer": "office" })).await,
+            Some(FailureKind::NotFound)
         );
     }
 
@@ -240,7 +216,6 @@ mod tests {
     /// none, goes on to it.
     #[tokio::test]
     async fn in_a_fleet_pixels_name_the_capture_they_belong_to() {
-        let fleet = Asked::default();
         for (name, arguments) in [
             ("click", json!({ "computer": "office", "x": 1, "y": 2 })),
             (
@@ -256,14 +231,12 @@ mod tests {
                 json!({ "computer": "office", "x": 1, "y": 2, "dy": 3 }),
             ),
         ] {
-            let refused = call_in(&fleet, name, arguments).await;
             assert_eq!(
-                refused.err().map(|failure| failure.kind),
+                kind(name, arguments).await,
                 Some(FailureKind::InvalidRequest),
                 "{name}"
             );
         }
-        assert_eq!(fleet.0.load(Ordering::Relaxed), 0);
         for (name, arguments) in [
             (
                 "click",
@@ -272,14 +245,12 @@ mod tests {
             ("click", json!({ "computer": "office", "text": "OK" })),
             ("scroll", json!({ "computer": "office", "dy": 3 })),
         ] {
-            let asked = call_in(&fleet, name, arguments).await;
             assert_eq!(
-                asked.err().map(|failure| failure.kind),
+                kind(name, arguments).await,
                 Some(FailureKind::NotFound),
                 "{name}"
             );
         }
-        assert_eq!(fleet.0.load(Ordering::Relaxed), 3);
     }
 
     /// `initialize` agrees only to a version a transport then takes in
@@ -292,7 +263,7 @@ mod tests {
         assert!(!version_supported("2024-01-01"));
         assert!(!version_supported("latest"));
         assert!(!version_supported("9999-99-99x"));
-        let fleet = Asked::default();
+        let fleet = Fleet::new();
         let agreed = |asked: &'static str| {
             let fleet = &fleet;
             async move {

@@ -52,6 +52,16 @@ pub enum Tier {
     Desktop,
 }
 
+impl Tier {
+    /// As it is serialised.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Native => "native",
+            Self::Desktop => "desktop",
+        }
+    }
+}
+
 /// Which path an agent asks for.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Via {

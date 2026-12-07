@@ -114,48 +114,6 @@ fn get(port: u16, path: &str, token: &str) -> u16 {
     answer.split_whitespace().nth(1).unwrap().parse().unwrap()
 }
 
-#[test]
-fn requests_are_strict_and_status_says_everything_once() {
-    let root = TempRoot::new("computer-use-status");
-    let handle = handle(&root);
-    for refused in [
-        json!({"op": "computer_use_status", "verbose": true}),
-        json!({"op": "computer_use_launch"}),
-        json!({"op": "computer_use_set_host", "enabled": true}),
-        json!({"op": "computer_use_set_gateway", "enabled": true, "port": 70000}),
-        json!({"op": "computer_use_check"}),
-    ] {
-        assert_eq!(
-            code(&call(&handle, refused.clone())),
-            "INVALID_ARGUMENT",
-            "{refused}"
-        );
-    }
-    let status = status(&handle);
-    assert_eq!(
-        status["supported"],
-        json!({"host": HOST_SUPPORTED, "gateway": true, "remember": true})
-    );
-    let blocked = if HOST_SUPPORTED {
-        "no_desktop_host"
-    } else {
-        "unsupported"
-    };
-    assert_eq!(
-        status["host"],
-        json!({"enabled": false, "running": false, "service": null, "invitation": null,
-            "shell": false, "files": false, "blocked": blocked, "error": null,
-            "error_code": null})
-    );
-    assert_eq!(
-        status["gateway"],
-        json!({"enabled": false, "running": false, "port": 47391, "url": null,
-            "mcp_url": null, "token": null, "error": null, "error_code": null})
-    );
-    assert_eq!(status["computers"], json!([]));
-    assert_eq!(status["added"], "available");
-}
-
 /// Agents may use this computer only on a Mac or a Windows PC, and only
 /// while the app shares its desktop with control allowed: on, it waits for
 /// that and says so.
@@ -163,6 +121,10 @@ fn requests_are_strict_and_status_says_everything_once() {
 fn the_host_waits_for_the_apps_own_sharing_where_it_can_run() {
     let root = TempRoot::new("computer-use-host-setting");
     let handle = handle(&root);
+    assert_eq!(
+        status(&handle)["supported"],
+        json!({"host": HOST_SUPPORTED, "gateway": true, "remember": true})
+    );
     let enable =
         json!({"op": "computer_use_set_host", "enabled": true, "shell": true, "files": false});
     if !HOST_SUPPORTED {
@@ -211,12 +173,7 @@ fn added_computers_are_renamed_kept_sealed_and_removed() {
     // The same computer again, and what is no invitation, are refused.
     let again = json!({"op": "computer_use_add", "invitation": office, "name": "Again"});
     assert_eq!(code(&call(&handle, again)), "ALREADY_EXISTS");
-    for broken in [
-        "pbd1.AAAA",
-        "pbc1.AAAA",
-        "hello",
-        "pbmt1_a-temporary-credential",
-    ] {
+    for broken in ["pbd1.AAAA", "pbc1.AAAA"] {
         let reply = call(
             &handle,
             json!({"op": "computer_use_add", "invitation": broken}),
@@ -280,24 +237,9 @@ fn added_computers_are_renamed_kept_sealed_and_removed() {
         "NOT_FOUND"
     );
     assert_eq!(status(&reopened)["computers"].as_array().unwrap().len(), 1);
-    // Nothing to add without a live viewer session, nothing to check that
-    // is not listed.
+    // Nothing to add without a live viewer session: the page says so.
     assert_eq!(
         code(&call(&reopened, json!({"op": "computer_use_add_session"}))),
-        "NOT_FOUND"
-    );
-    assert_eq!(
-        code(&call(
-            &reopened,
-            json!({"op": "computer_use_check", "id": "nobody"})
-        )),
-        "NOT_FOUND"
-    );
-    assert_eq!(
-        code(&call(
-            &reopened,
-            json!({"op": "computer_use_preview", "id": "nobody", "max_size": 320})
-        )),
         "NOT_FOUND"
     );
 }

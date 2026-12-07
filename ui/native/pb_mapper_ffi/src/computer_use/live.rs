@@ -1,6 +1,6 @@
 //! Computer use where the app has it: its state, its ops, and STATUS.
 
-use super::{Request, computers, gateway, host};
+use super::{Request, added, computers, gateway, host};
 use crate::ctl::Origin;
 use crate::error::CtlError;
 use crate::events::{self, ChangeKind};
@@ -84,7 +84,7 @@ pub(crate) struct ComputerUse {
     /// Ops that take control away, which a host being started gives way to.
     pub(super) withdrawals: host::Withdrawals,
     pub(super) gateway: tokio::sync::Mutex<Option<Gateway>>,
-    pub(super) computers: tokio::sync::Mutex<computers::Added>,
+    pub(super) computers: tokio::sync::Mutex<added::Added>,
     /// The settings the fleet's relay was made from.
     pub(super) relay: tokio::sync::Mutex<Option<AppConfig>>,
     pub(super) view: parking_lot::Mutex<View>,
@@ -171,10 +171,10 @@ pub(super) async fn call(handle: &PbMapperHandle, request: Request) -> Result<Va
         Request::SetGateway { enabled, port } => gateway::set(handle, enabled, port).await?,
         Request::ResetToken {} => gateway::reset_token(handle).await?,
         Request::Restore {} => restore(handle).await,
-        Request::Add { invitation, name } => computers::add(handle, &invitation, name).await?,
-        Request::AddSession { name } => computers::add_session(handle, name).await?,
-        Request::Remove { id } => computers::remove(handle, &id).await?,
-        Request::Rename { id, name } => computers::rename(handle, &id, name).await?,
+        Request::Add { invitation, name } => added::add(handle, &invitation, name).await?,
+        Request::AddSession { name } => added::add_session(handle, name).await?,
+        Request::Remove { id } => added::remove(handle, &id).await?,
+        Request::Rename { id, name } => added::rename(handle, &id, name).await?,
         Request::Check { id } => return computers::check(handle, &id).await,
         Request::Preview { id, max_size } => {
             return computers::preview(handle, &id, max_size).await;
@@ -193,26 +193,25 @@ async fn restore(handle: &PbMapperHandle) {
     emit(Origin::Ui);
 }
 
-pub(super) async fn desktop_host_changed(handle: &PbMapperHandle) {
+/// After an op that may have started, stopped or restarted this app's
+/// desktop host, or changed its control: the computer-use host follows.
+pub(crate) async fn desktop_host_changed(handle: &PbMapperHandle) {
     if host::reconcile(handle).await {
         computers::refresh(handle).await;
         emit(Origin::Internal);
     }
 }
 
-pub(super) async fn withdrawing<T>(handle: &PbMapperHandle, op: impl Future<Output = T>) -> T {
-    host::withdrawing(handle, op).await
-}
-
-pub(super) async fn computers_changed(handle: &PbMapperHandle) {
+/// After an op on the remembered computers, which computer use lists.
+pub(crate) async fn computers_changed(handle: &PbMapperHandle) {
     if computers::refresh(handle).await {
         emit(Origin::Internal);
     }
 }
 
-pub(super) async fn relay_changed(handle: &PbMapperHandle) {
-    computers::sync_relay(handle).await;
-}
+/// After the relay settings were saved: computers are reached through them.
+pub(crate) use computers::sync_relay as relay_changed;
+pub(crate) use host::withdrawing;
 
 /// STATUS: what is supported, the host, the gateway and the computers.
 pub(super) async fn status(handle: &PbMapperHandle) -> Value {
@@ -222,7 +221,7 @@ pub(super) async fn status(handle: &PbMapperHandle) -> Value {
         emit(Origin::Internal);
     }
     let settings = handle.state.lock().await.computer_use();
-    let added = if computers::refused(handle).await {
+    let added = if added::refused(handle).await {
         "unavailable"
     } else {
         "available"

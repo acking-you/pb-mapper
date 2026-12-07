@@ -3219,6 +3219,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pb-mapper-computer-fleet"
+version = "0.16.0"
+dependencies = [
+ "bytes",
+ "pb-mapper-client",
+ "pb-mapper-computer-agent",
+ "pb-mapper-computer-proto",
+ "pb-mapper-desktop-proto",
+ "pb-mapper-testkit",
+ "serde",
+ "tokio",
+]
+
+[[package]]
 name = "pb-mapper-computer-gateway"
 version = "0.16.0"
 dependencies = [
@@ -3229,11 +3243,11 @@ dependencies = [
  "hyper-util",
  "pb-mapper-client",
  "pb-mapper-computer-agent",
+ "pb-mapper-computer-fleet",
  "pb-mapper-computer-host",
  "pb-mapper-computer-mcp",
  "pb-mapper-computer-proto",
  "pb-mapper-desktop-host",
- "pb-mapper-desktop-proto",
  "pb-mapper-testkit",
  "ring",
  "serde",
@@ -3288,6 +3302,7 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "pb-mapper-computer-agent",
+ "pb-mapper-computer-fleet",
  "pb-mapper-computer-proto",
  "serde",
  "serde_json",

@@ -332,21 +332,31 @@ listens before anyone opens the page. Where the platform does neither
   allowed; while they cannot, an amber notice says why, with the action that
   clears it: Share this computer (the ordinary desktop, from the app), Allow
   control, or, when the background service shares it, Share from this app
-  instead, which asks first. Running, the card shows its `computer:` service
-  and its agent invitation (`pbc1`), masked, with Copy. Commands and files
-  are switches of their own under More options, off by default, beside a
-  warning that either lets an agent do anything the owner can, and that
-  leaving them off is no sandbox.
+  instead, which asks first and says what it costs: the service's grant is
+  revoked, since this app may not share while it holds one, so the
+  invitation changes. A share that fails says so in a toast from the
+  notice, and a computer that cannot share at all gets the host's own
+  reason and no action. The setting is saved whatever shares the desktop:
+  it waits. Running, the card shows its `computer:` service and its agent
+  invitation (`pbc1`), masked, with Copy. Commands and files are switches
+  of their own under More options, off by default, beside a warning that
+  either lets an agent do anything the owner can, that anyone holding the
+  agent or the remote-desktop invitation gets the same, and that leaving
+  them off is no sandbox. A start that failed shows in the page's words
+  where it has them (Rust's `error_code`), else in Rust's.
 - **Agent access** (`agent_access_card.dart`): the switch for the MCP and
   REST endpoint on 127.0.0.1, port 47391 unless changed under More options.
   On, it shows the MCP and REST addresses and the token, masked until Show,
   with Copy and Reset; Reset asks first, since agents set up with the old
   token stop connecting. A port another program holds is said in a toast,
-  and More options open on the port. **Connect an agent**
-  (`connect_agent_sheet.dart`) gives Claude Code's `claude mcp add`, an
-  `mcpServers` entry for Cursor, Claude Desktop and other MCP clients, and
-  curl for the REST routes (`/v1/computers`,
-  `/v1/computers/{id}/tools/{tool}`): the token masked on screen unless
+  or under the switch when it was found taken at start, and More options
+  open on the port; the hint says to reset the token too when that program
+  is unknown. **Connect an agent** (`connect_agent_sheet.dart`) gives
+  Claude Code's `claude mcp add` for every project of the user
+  (`--scope user`), an `mcpServers` entry for Cursor and other clients that
+  take a server by its URL, and curl (bash and zsh) for the REST routes
+  (`/v1/computers`, `/v1/computers/{id}/tools/{tool}`), the click naming
+  the capture its pixels belong to: the token masked on screen unless
   shown, whole on the clipboard.
 - **Computers agents can use** (`agent_computers_card.dart`): this computer
   while agents may use it, in blue as everything that is this computer, the
@@ -354,8 +364,10 @@ listens before anyone opens the page. Where the platform does neither
   it comes from, the way agents have to it (native, with its remote desktop
   as the fallback, or through its remote desktop) and whether an agent is
   connected. Test tries each way and says which works and why the other does
-  not, in one toast and under the row; Preview shows a small screenshot as an
-  agent gets it. What was added here is renamed and removed here. Add takes
+  not, under the row, where it stays (a refusal in Rust's own words: a
+  revoked invitation, a missing permission and a lock screen all refuse);
+  Preview shows a small screenshot as an agent gets it, decoded no larger
+  than the panel. What was added here is renamed and removed here. Add takes
   an agent invitation (`pbc1`) or a remote desktop's (`pbd1`, read first
   for its service and fingerprint), masked once recognised; a name refuses
   an invitation pasted into it. While a remote desktop is open, the card
