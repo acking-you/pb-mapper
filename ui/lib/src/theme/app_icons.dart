@@ -128,6 +128,21 @@ abstract final class AppIcons {
   /// Asked for and not granted yet: the viewer's Control while it waits.
   static const IconData pending = LucideIcons.loaderCircle400;
 
+  // AI agents: computer use, from this computer and of the ones it reaches.
+  static const IconData agent = LucideIcons.bot400;
+
+  /// The endpoint on this computer agents connect to, over MCP or REST.
+  static const IconData agentEndpoint = LucideIcons.plug400;
+
+  /// Which way agents reach a computer, tried now.
+  static const IconData agentTest = LucideIcons.activity400;
+
+  /// A screenshot of a computer, as an agent would get it.
+  static const IconData agentPreview = LucideIcons.image400;
+
+  /// A new token, which retires the one agents were set up with.
+  static const IconData resetToken = LucideIcons.rotateCcwKey400;
+
   // The 300 stroke, for 24 px and up.
   static const IconData relayLarge = LucideIcons.radioTower300;
   static const IconData remoteLarge = LucideIcons.monitor300;

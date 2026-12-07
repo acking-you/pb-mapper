@@ -81,6 +81,10 @@ pub enum ErrorCode {
     DisplayNotListed,
     /// The remembered computers are locked or cannot be read.
     VaultUnavailable,
+    /// The computers added for agents cannot be read now: what seals them
+    /// refused (the login Keychain locked or denied, DPAPI failing). Nothing
+    /// was changed, and they are kept as they were; it may answer later.
+    AgentComputersUnavailable,
     /// Resuming would move this computer's host to the relay or namespace
     /// the settings name now, which changes its invitation: ask first.
     RelayChanged,
@@ -105,6 +109,8 @@ pub enum ErrorCode {
     /// (macOS Screen Recording, or Accessibility for control): the
     /// `capabilities` op says which.
     PermissionMissing,
+    /// This computer cannot do that: its platform has no such feature.
+    Unsupported,
     /// Anything with no more specific answer.
     ///
     /// Also where a code this build does not recognise lands, so an older CLI
@@ -160,6 +166,7 @@ constructors! {
     protocol => Protocol,
     io => Io,
     vault_unavailable => VaultUnavailable,
+    unsupported => Unsupported,
     internal => Internal,
 }
 

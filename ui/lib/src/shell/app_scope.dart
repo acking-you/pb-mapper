@@ -4,6 +4,7 @@ import 'package:pb_mapper_ui/src/galaxy/galaxy_view.dart';
 import 'package:pb_mapper_ui/src/shell/app_prefs.dart';
 import 'package:pb_mapper_ui/src/shell/sharing_indicator.dart';
 import 'package:pb_mapper_ui/src/state/app_store.dart';
+import 'package:pb_mapper_ui/src/state/computer_use_store.dart';
 import 'package:pb_mapper_ui/src/state/relay_store.dart';
 import 'package:pb_mapper_ui/src/state/remote_desktop.dart';
 import 'package:pb_mapper_ui/src/theme/app_icons.dart';
@@ -73,6 +74,7 @@ class AppScope extends InheritedWidget {
     super.key,
     required this.store,
     required this.relay,
+    required this.computerUse,
     required this.prefs,
     required this.updates,
     required this.galaxy,
@@ -87,6 +89,10 @@ class AppScope extends InheritedWidget {
 
   /// The relay as a whole, read while the Relay page is on screen.
   final RelayStore relay;
+
+  /// AI agents: their use of this computer, their endpoint here, and the
+  /// computers they can use.
+  final ComputerUseStore computerUse;
   final AppPrefs prefs;
 
   /// The app's self-update, owned by the app so a background find is still
@@ -123,6 +129,7 @@ class AppScope extends InheritedWidget {
   bool updateShouldNotify(AppScope old) =>
       old.store != store ||
       old.relay != relay ||
+      old.computerUse != computerUse ||
       old.prefs != prefs ||
       old.updates != updates ||
       old.galaxy != galaxy ||

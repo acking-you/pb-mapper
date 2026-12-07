@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:pb_mapper_ui/l10n/app_localizations.dart';
 import 'package:pb_mapper_ui/src/common/l10n_extension.dart';
 
 /// The words and masks the Remote page shows: never a whole invitation,
@@ -15,25 +16,44 @@ TextStyle? buttonLabel(
   context,
 ).textTheme.labelLarge?.copyWith(fontSize: size, fontWeight: weight);
 
+/// Why this computer cannot share its desktop, as Rust says it ([reason]:
+/// `platform`, `media_foundation_missing`, `no_display` or
+/// `permission_missing`), in words; [phone] where a phone views and
+/// controls but is never controlled.
+String hostUnsupportedText(
+  AppLocalizations l10n,
+  String? reason, {
+  bool phone = false,
+}) => switch (reason) {
+  'media_foundation_missing' => l10n.hostNeedsMediaFoundation,
+  'no_display' => l10n.hostNoDisplay,
+  'permission_missing' => l10n.hostPermissionMissing,
+  _ => phone ? l10n.remoteMobileHostNote : l10n.hostUnsupported,
+};
+
 /// An invitation as the page may show it: its format, the first and last
 /// four characters of its payload, and bullets for the secret between. A
-/// v1 JSON invitation shows only its format.
+/// desktop's `pbd1` and an agent's `pbc1` look alike; a v1 JSON
+/// invitation shows only its format.
 String maskInvitation(String invitation) {
   final text = invitation.trim();
   const bullets = '••••••••••••••••••••';
-  if (text.startsWith('pbd1.')) {
+  for (final format in const ['pbd1', 'pbc1']) {
+    if (!text.startsWith('$format.')) continue;
     final payload = text.substring(5);
-    if (payload.length < 12) return 'pbd1·$bullets';
-    return 'pbd1·${payload.substring(0, 4)}$bullets'
+    if (payload.length < 12) return '$format·$bullets';
+    return '$format·${payload.substring(0, 4)}$bullets'
         '${payload.substring(payload.length - 4)}';
   }
   return 'json·$bullets••••';
 }
 
-/// Whether [text] has an invitation in it, token and all: a `pbd1` one
-/// anywhere, or a v1 JSON one.
+/// Whether [text] has an invitation in it, token and all: a `pbd1` or
+/// `pbc1` one anywhere, or a v1 JSON one.
 bool carriesInvitation(String text) =>
-    text.contains('pbd1.') || text.contains('"token"');
+    text.contains('pbd1.') ||
+    text.contains('pbc1.') ||
+    text.contains('"token"');
 
 /// `direct` and `relay` in words, a direct path on one LAN ([lan]) as
 /// such, and one over TCP ([tcp]) with its carrier, since QUIC is the

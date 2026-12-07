@@ -6,11 +6,13 @@ import 'package:ffi/ffi.dart';
 
 import '../common/state_change.dart';
 import '../state/desktop_models.dart';
+import 'computer_use_api.dart';
 import 'desktop_video.dart';
 import 'pb_mapper_ffi.dart';
 import 'pb_mapper_service.dart';
 
 export '../state/desktop_models.dart';
+export 'computer_use_api.dart';
 
 /// A refused desktop call. [code] is the FFI `ErrorCode`, for example
 /// `HOST_BUSY`, `IDENTITY_CHANGED` or `NOT_FRESH`; never match [message].
@@ -549,7 +551,9 @@ class DesktopViewerStatus {
   );
 }
 
-abstract interface class DesktopApiClient {
+/// The desktop's ops, and computer use's ([ComputerUseApi]), which go through
+/// the same lifecycle export.
+abstract interface class DesktopApiClient implements ComputerUseApi {
   // ---- lifecycle export: async, on the service's worker isolate
   Future<DesktopCapabilities> capabilities();
 
@@ -691,7 +695,13 @@ abstract interface class DesktopApiClient {
   bool presentedJpeg(int consumer, int generation, int frameId);
 }
 
-class DesktopApi implements DesktopApiClient {
+class DesktopApi with ComputerUseCalls implements DesktopApiClient {
+  @override
+  Future<Map<String, dynamic>> computerUseCall(
+    String op, [
+    Map<String, Object?> args = const {},
+  ]) => _call(op, args);
+
   Future<Map<String, dynamic>> _call(
     String op, [
     Map<String, Object?> args = const {},

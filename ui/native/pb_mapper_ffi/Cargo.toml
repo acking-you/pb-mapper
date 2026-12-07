@@ -60,6 +60,16 @@ pb-mapper-client = { workspace = true, features = ["port-mapping"] }
 [target.'cfg(target_os = "android")'.dependencies]
 jni.workspace = true
 
+# Computer use: the gateway and the computers it serves wherever the app runs
+# on a desktop OS, and this computer's own computer-use host where the
+# desktop host runs. Neither on Android or iOS.
+[target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
+pb-mapper-computer-gateway.workspace = true
+pb-mapper-computer-proto.workspace = true
+
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+pb-mapper-computer-host.workspace = true
+
 # The preferences a sandboxed 0.11.0 kept in its container, copied out once.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-core-foundation = { workspace = true, features = ["CFError", "CFPreferences", "CFPropertyList"] }

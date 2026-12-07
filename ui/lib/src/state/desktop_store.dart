@@ -1000,16 +1000,17 @@ class DesktopStore {
   /// Shares this desktop. By default through the Windows helper, so UAC and
   /// the lock screen work and sharing survives the app; [ordinaryOnly], and
   /// every platform without the helper (macOS), shares the ordinary desktop
-  /// from this app alone.
-  Future<void> enableHost({
+  /// from this app alone. Whether it did: a failure is the host view's
+  /// `error`.
+  Future<bool> enableHost({
     required int displayId,
     required bool allowControl,
     String? service,
     bool ordinaryOnly = false,
-  }) async {
+  }) {
     final name = service ?? _hostView.value.service ?? 'desktop:computer';
     final appOnly = ordinaryOnly || !_hostView.value.backgroundService;
-    await _hostAction(enabling: true, () async {
+    return _hostAction(enabling: true, () async {
       _cancelHostResume();
       final serial = _hostSerial;
       if (appOnly) {
@@ -1068,10 +1069,10 @@ class DesktopStore {
   /// gives it a new invitation, so the card asks first
   /// ([DesktopHostView.otherRelay], [shareOnCurrentRelay]), and Rust refuses
   /// a move it was not asked for.
-  Future<void> resumeHost() => _resumeHost(moveRelay: false);
+  Future<bool> resumeHost() => _resumeHost(moveRelay: false);
 
-  Future<void> _resumeHost({required bool moveRelay}) async {
-    await _hostAction(enabling: true, () async {
+  Future<bool> _resumeHost({required bool moveRelay}) {
+    return _hostAction(enabling: true, () async {
       _cancelHostResume();
       final serial = _hostSerial;
       if (_host?.background?.configured == true) {
@@ -1113,7 +1114,10 @@ class DesktopStore {
   /// starts again there with its settings.
   Future<void> shareOnCurrentRelay() async {
     final local = _host?.host;
-    if (local == null) return _resumeHost(moveRelay: true);
+    if (local == null) {
+      await _resumeHost(moveRelay: true);
+      return;
+    }
     final saved = _trust?.saved;
     await _hostAction(enabling: true, () async {
       _cancelHostResume();
@@ -1175,15 +1179,15 @@ class DesktopStore {
 
   /// Allowing control waits its turn; making the session view-only never
   /// does (D24).
-  Future<void> allowControl(bool allow) async {
+  Future<bool> allowControl(bool allow) async {
     if (allow) {
-      await _hostAction(() async {
+      return _hostAction(() async {
         await _api.allowControl(true);
         await _readHost();
       });
-      return;
     }
     await _immediate(() => _api.allowControl(false));
+    return true;
   }
 
   /// Disconnects the viewer; hosting continues (D15). Never waits.

@@ -3,6 +3,7 @@
 mod callback;
 mod cli;
 mod client;
+mod computer_use;
 mod config;
 mod ctl;
 mod desktop;

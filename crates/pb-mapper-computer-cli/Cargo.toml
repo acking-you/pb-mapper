@@ -19,6 +19,7 @@ doc = false
 [dependencies]
 pb-mapper-client = { workspace = true, features = ["p2p", "relay-quic", "port-mapping"] }
 pb-mapper-computer-agent.workspace = true
+pb-mapper-computer-gateway.workspace = true
 pb-mapper-computer-host.workspace = true
 pb-mapper-computer-mcp.workspace = true
 pb-mapper-computer-proto.workspace = true

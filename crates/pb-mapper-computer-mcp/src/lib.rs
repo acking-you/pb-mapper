@@ -1,12 +1,25 @@
-//! The driver as an MCP server over stdio: one JSON-RPC message a line in,
-//! one a line out, requests served concurrently. Only JSON-RPC goes to
-//! stdout; logs go to stderr.
+//! The driver's tools for agents, apart from what carries them: the
+//! catalogue (`catalogue`), a tool call's structured answer (`call`,
+//! `Reply`), and the JSON-RPC handler (`handle`) that serves one computer
+//! over stdio here, and a fleet (`pb-mapper-computer-fleet`) over HTTP in
+//! `pb-mapper-computer-gateway`.
+//!
+//! Over stdio one JSON-RPC message is a line in, one a line out, requests
+//! served concurrently. Only JSON-RPC goes to stdout; logs go to stderr.
 
+mod call;
 mod format;
+mod reply;
+mod rpc;
 mod tools;
 
+pub use call::call;
+pub use reply::{Image, Part, Reply, mcp_result};
+pub use rpc::{INVALID_REQUEST, PARSE_ERROR, Scope, handle, rpc_error, version_supported};
+pub use tools::{Catalogue, LIST_COMPUTERS, catalogue, is_tool, shared_capture};
+
 use pb_mapper_computer_agent::Driver;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::sync::Arc;
 use tokio::io::{
     AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
@@ -16,18 +29,8 @@ use tokio::sync::mpsc;
 /// The longest message read: a file written through `write_file` is the
 /// largest thing an agent sends.
 const MAX_LINE: usize = 16 * 1024 * 1024;
-const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 /// Calls served at once.
 const CONCURRENT: usize = 16;
-
-const INSTRUCTIONS: &str = "\
-Drives a remote computer (macOS or Windows) through pb-mapper: GUI, shell and files.
-- Look first: `screenshot` returns a picture with a capture id; x/y in other tools are pixels of the latest capture (or of `capture`).
-- Prefer exact targets: `ui_tree` lists accessibility elements with ids like s3:17; `click` with `element`, `ui_action` and `type_text` with `element` act on them without pixels. `find_text` locates text in a capture; `click` with `text` clicks it.
-- Batch observation: pass `screenshot: true` to an action to get the result in the same call.
-- Shell: `run_command` runs to completion (builds, tests, git); `start_job` + `job` keep long-running programs such as the app under test, and their output.
-- Paths: the computer service (accessibility, native input, shell, files) serves first; when it is unreachable, on UAC or a lock screen, or without a permission, pictures and input come through the remote desktop session instead, and the result says so. After such a fallback take a new screenshot before clicking.
-- Keys: chords like \"cmd+s\", \"ctrl+shift+t\", \"enter\"; \"primary\" is Cmd on macOS and Ctrl on Windows.";
 
 /// Serve `driver` on this process's stdin and stdout until stdin ends.
 pub async fn serve(driver: Arc<Driver>) -> std::io::Result<()> {
@@ -61,7 +64,7 @@ where
             Line::End => break,
             Line::TooLarge => {
                 let _ = replies
-                    .send(error(Value::Null, -32600, "message too large"))
+                    .send(rpc_error(Value::Null, INVALID_REQUEST, "message too large"))
                     .await;
                 continue;
             }
@@ -75,7 +78,7 @@ where
             Ok(message) => message,
             Err(_) => {
                 let _ = replies
-                    .send(error(Value::Null, -32700, "parse error"))
+                    .send(rpc_error(Value::Null, PARSE_ERROR, "parse error"))
                     .await;
                 continue;
             }
@@ -88,7 +91,7 @@ where
         let driver = Arc::clone(&driver);
         let replies = replies.clone();
         tokio::spawn(async move {
-            if let Some(reply) = handle(&driver, message).await {
+            if let Some(reply) = handle(Scope::Computer(&driver), message).await {
                 let _ = replies.send(reply).await;
             }
             drop(permit);
@@ -145,67 +148,10 @@ async fn next_line<R: AsyncBufRead + Unpin>(
     Ok(Line::TooLarge)
 }
 
-fn error(id: Value, code: i64, message: &str) -> Value {
-    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
-}
-
-fn result(id: Value, result: Value) -> Value {
-    json!({ "jsonrpc": "2.0", "id": id, "result": result })
-}
-
-async fn handle(driver: &Driver, message: Value) -> Option<Value> {
-    let id = message.get("id").cloned();
-    let method = message
-        .get("method")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let params = message.get("params").cloned().unwrap_or(Value::Null);
-    let id = match id {
-        // A notification, or a response to nothing we asked: no answer.
-        None | Some(Value::Null) => return None,
-        Some(id) => id,
-    };
-    Some(match method {
-        "initialize" => {
-            let asked = params
-                .get("protocolVersion")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let version = if VERSIONS.contains(&asked) || asked > VERSIONS[0] {
-                asked
-            } else {
-                VERSIONS[0]
-            };
-            result(
-                id,
-                json!({
-                    "protocolVersion": version,
-                    "capabilities": { "tools": { "listChanged": false } },
-                    "serverInfo": { "name": "pb-mapper-computer", "version": env!("CARGO_PKG_VERSION") },
-                    "instructions": INSTRUCTIONS,
-                }),
-            )
-        }
-        "ping" => result(id, json!({})),
-        "tools/list" => result(id, json!({ "tools": tools::list() })),
-        "tools/call" => {
-            let name = params
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let arguments = params
-                .get("arguments")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
-            result(id, tools::call(driver, name, arguments).await)
-        }
-        _ => error(id, -32601, "method not found"),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[tokio::test]
     async fn an_oversized_line_is_skipped_to_its_end_and_no_further() {
@@ -223,19 +169,58 @@ mod tests {
         assert_eq!(seen, ["12345678", "too large", "next", "too large", "last"]);
     }
 
+    /// One computer's tools, and a fleet's: the same tools, each naming
+    /// the computer it works, and the fleet's listing. Where captures are
+    /// shared, the schema asks for the capture a call is refused without.
     #[test]
-    fn every_tool_has_a_schema() {
-        let tools = tools::list();
-        let tools = tools.as_array().unwrap();
+    fn every_tool_has_a_schema_and_a_fleet_names_the_computer() {
+        let tools = catalogue(Catalogue::Own);
         assert!(tools.len() >= 15);
-        for tool in tools {
+        for tool in &tools {
             assert!(tool["name"].as_str().is_some_and(|n| !n.is_empty()));
-            assert!(tool["description"].as_str().is_some_and(|d| d.len() > 20));
             assert_eq!(tool["inputSchema"]["type"], "object");
+            assert!(is_tool(tool["name"].as_str().unwrap()));
         }
         let mut names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), tools.len());
+
+        let fleet = catalogue(Catalogue::Fleet);
+        assert_eq!(fleet.len(), tools.len() + 1);
+        assert_eq!(fleet[0]["name"], LIST_COMPUTERS);
+        assert!(!is_tool(LIST_COMPUTERS));
+        for tool in &fleet[1..] {
+            let schema = &tool["inputSchema"];
+            assert_eq!(schema["required"][0], "computer", "{tool}");
+            assert_eq!(schema["properties"]["computer"]["type"], "string");
+        }
+
+        // What the schema requires is what a call is refused without.
+        let required = |listed: &[Value], name: &str| -> Vec<String> {
+            let tool = listed.iter().find(|tool| tool["name"] == name).unwrap();
+            let required = tool["inputSchema"]["required"].as_array().unwrap();
+            required
+                .iter()
+                .map(|key| key.as_str().unwrap().to_string())
+                .collect()
+        };
+        let shared = catalogue(Catalogue::Shared);
+        assert_eq!(shared.len(), tools.len());
+        for name in ["move_pointer", "drag"] {
+            assert!(!required(&tools, name).contains(&"capture".into()));
+            for listed in [&shared, &fleet] {
+                let required = required(listed, name);
+                assert!(required.contains(&"capture".into()), "{name}");
+                let mut arguments = serde_json::Map::new();
+                for key in required.iter().filter(|key| *key != "capture") {
+                    arguments.insert(key.clone(), json!(1));
+                }
+                assert!(shared_capture(name, &Value::Object(arguments.clone())).is_err());
+                arguments.insert("capture".into(), json!(1));
+                assert!(shared_capture(name, &Value::Object(arguments)).is_ok());
+            }
+            assert!(!required(&shared, name).contains(&"computer".into()));
+        }
     }
 }

@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:pb_mapper_ui/src/common/app_toast.dart';
 import 'package:pb_mapper_ui/src/common/l10n_extension.dart';
 import 'package:pb_mapper_ui/src/ffi/pb_mapper_api.dart';
@@ -135,17 +134,6 @@ String credentialStateLabel(BuildContext context, RelayKeyState state) {
     RelayKeyState.revoked => l10n.credentialStateRevoked,
     RelayKeyState.unknown => '—',
   };
-}
-
-/// Copy a secret without showing it again in the toast, as [copyText] would.
-Future<void> copySecret(
-  BuildContext context,
-  String value,
-  String message,
-) async {
-  await Clipboard.setData(ClipboardData(text: value));
-  if (!context.mounted) return;
-  showToast(context, message, kind: ToastKind.success);
 }
 
 /// Run [change], and show its failure as a toast rather than throw it.

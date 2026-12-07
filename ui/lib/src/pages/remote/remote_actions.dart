@@ -68,13 +68,18 @@ Future<bool> _confirmSwitch(BuildContext context, RemoteDesktop remote) {
 /// Asks for a new name for [c] and saves it.
 Future<void> renameComputer(BuildContext context, RemoteComputer c) async {
   final computers = AppScope.of(context).store.computers;
-  final name = await showDialog<String>(
-    context: context,
-    builder: (_) => _RenameDialog(initial: c.name),
-  );
+  final name = await askComputerName(context, c.name);
   if (name == null || name == c.name) return;
   await computers.rename(c.id, name);
 }
+
+/// Asks for a computer's new name, [current] selected to be typed over:
+/// the name given, trimmed, or null when the dialog was dismissed.
+Future<String?> askComputerName(BuildContext context, String current) =>
+    showDialog<String>(
+      context: context,
+      builder: (_) => _RenameDialog(initial: current),
+    );
 
 /// Forgets [c], with its saved invitation and last picture, after asking.
 Future<void> removeComputer(BuildContext context, RemoteComputer c) async {
@@ -190,6 +195,7 @@ class _RenameDialogState extends State<_RenameDialog> {
         key: const Key('computer-rename-field'),
         controller: _name,
         autofocus: true,
+        // Names are shown in clear: an invitation pasted in is refused.
         inputFormatters: [computerNameLimit],
         decoration: InputDecoration(labelText: l10n.addName),
         onSubmitted: (_) => _save(),

@@ -41,6 +41,8 @@ pb-mapper-computer-proto = { path = "crates/pb-mapper-computer-proto" }
 pb-mapper-computer-host = { path = "crates/pb-mapper-computer-host" }
 pb-mapper-computer-agent = { path = "crates/pb-mapper-computer-agent" }
 pb-mapper-computer-backend = { path = "crates/pb-mapper-computer-backend" }
+pb-mapper-computer-fleet = { path = "crates/pb-mapper-computer-fleet" }
+pb-mapper-computer-gateway = { path = "crates/pb-mapper-computer-gateway" }
 pb-mapper-computer-mac = { path = "crates/pb-mapper-computer-mac" }
 pb-mapper-computer-mcp = { path = "crates/pb-mapper-computer-mcp" }
 pb-mapper-computer-ocr = { path = "crates/pb-mapper-computer-ocr" }
@@ -69,6 +71,11 @@ clap = { version = "4.5", features = ["derive"] }
 dirs = "6.0.0"
 hashbrown = { version = "0.17.1" }
 hickory-resolver = { version = "0.26.1" }
+# The computer-use gateway's HTTP/1.1 server on loopback. Already locked
+# through portmapper's UPnP client.
+http-body-util = "0.1.5"
+hyper = { version = "1.12", features = ["server", "http1"] }
+hyper-util = { version = "0.1.21", features = ["tokio"] }
 if-addrs = { version = "0.15", features = ["link-local"] }
 if-watch = { version = "3.2.2", default-features = false, features = ["tokio"] }
 # The Android video feeder's exports in pb-mapper-ffi. Already locked through

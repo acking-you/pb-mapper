@@ -11,6 +11,10 @@ use pb_mapper::{
     Client,
     desktop::{self, Access, DisplaySelection, Host, HostChanges, HostOptions, StopReason},
 };
+#[cfg(any(target_os = "macos", windows))]
+use pb_mapper_client::sdk::RelayTransport;
+#[cfg(any(target_os = "macos", windows))]
+use pb_mapper_core::checksum::Credential;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -44,6 +48,117 @@ impl HostSlot {
     }
 }
 
+/// What computer use shares with this app's own desktop host: its
+/// identity, its invitation, its live control policy, how it is published,
+/// and the relay session it is published through.
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+#[cfg_attr(
+    target_os = "linux",
+    expect(
+        dead_code,
+        reason = "only the computer-use host, on macOS and Windows, reads more than its control"
+    )
+)]
+pub(crate) struct LocalShare {
+    pub(crate) identity: desktop::HostIdentity,
+    pub(crate) invitation: desktop::Invitation,
+    pub(crate) control_allowed: bool,
+    pub(crate) allow_direct: bool,
+    pub(crate) lan_first: bool,
+    #[cfg(any(target_os = "macos", windows))]
+    pub(crate) relay: HostRelay,
+}
+
+/// The relay session a local host is published through: its client, and
+/// what tells it from another.
+#[cfg(any(target_os = "macos", windows))]
+#[derive(Clone)]
+pub(crate) struct HostRelay {
+    pub(crate) client: Client,
+    pub(crate) identity: RelayIdentity,
+}
+
+/// What tells one relay session from another: the relay, the credential
+/// (its namespace and key; a rotated key is another session) and the
+/// carrier. A restart on another display or under another service takes
+/// the client the settings name then, and what shares the host's identity
+/// follows it there.
+#[cfg(any(target_os = "macos", windows))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RelayIdentity {
+    relay: String,
+    credential: Credential,
+    transport: RelayTransport,
+}
+
+#[cfg(any(target_os = "macos", windows))]
+impl HostRelay {
+    /// `client`, made from `credential`.
+    pub(crate) fn new(client: Client, credential: Credential) -> Self {
+        let identity = RelayIdentity {
+            relay: client.server().to_string(),
+            credential,
+            transport: client.relay_transport(),
+        };
+        Self { client, identity }
+    }
+}
+
+/// How this computer's desktop is shared, as computer use sees it.
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+pub(crate) enum DesktopShare {
+    /// By this app's own host.
+    Local(Box<LocalShare>),
+    /// By the Windows background service, or the desktop is its to share.
+    Background,
+    /// Not at all.
+    Nothing,
+}
+
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+impl HostSlot {
+    fn share(&self, background: bool) -> DesktopShare {
+        match (self.host.as_ref(), self.identity.as_ref()) {
+            (Some(host), Some(local)) => DesktopShare::Local(Box::new(LocalShare {
+                identity: local.identity.clone(),
+                invitation: host.invitation().clone(),
+                control_allowed: host.status().control_allowed,
+                allow_direct: host.options().allow_direct,
+                lan_first: host.options().lan_first,
+                #[cfg(any(target_os = "macos", windows))]
+                relay: local.relay.clone(),
+            })),
+            _ if background => DesktopShare::Background,
+            _ => DesktopShare::Nothing,
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+impl super::DesktopState {
+    /// How the desktop is shared now, once a lifecycle call under way ends.
+    pub(crate) async fn share(&self) -> DesktopShare {
+        let slot = self.host.lock().await;
+        slot.share(self.background_owns())
+    }
+
+    /// The same without waiting: `None` while a lifecycle call holds the
+    /// host.
+    pub(crate) fn share_now(&self) -> Option<DesktopShare> {
+        let slot = self.host.try_lock().ok()?;
+        Some(slot.share(self.background_owns()))
+    }
+
+    /// Whether the background service shares this desktop, or holds it to.
+    fn background_owns(&self) -> bool {
+        self.background
+            .lock()
+            .snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.enabled || snapshot.configured)
+    }
+}
+
 /// Calls `emit` after each change `changes` wakes for, never twice within
 /// `gap`: what changed meanwhile is one more call after it. Ends once the
 /// host and what it ran are gone; it never keeps the host alive. This is
@@ -69,6 +184,10 @@ pub(super) struct LocalIdentity {
     pub(super) identity: desktop::HostIdentity,
     pub(super) settings: trust::Settings,
     pub(super) remembered: bool,
+    /// The relay session the host is published through, which the
+    /// computer-use host follows.
+    #[cfg(any(target_os = "macos", windows))]
+    pub(super) relay: HostRelay,
 }
 
 #[derive(Deserialize)]
@@ -485,6 +604,8 @@ pub(super) async fn start_local(handle: &PbMapperHandle, start: Start) -> Result
         identity: identity.clone(),
         settings,
         remembered: remember,
+        #[cfg(any(target_os = "macos", windows))]
+        relay: HostRelay::new(client.clone(), credential),
     };
     let host = launch(
         &client,
@@ -608,6 +729,12 @@ pub(super) async fn restart_host(
         .map_err(host_err)?;
     let host = persist_or_stop(host, persisted, &local.scope.directory).await?;
     let invitation = host.invitation().encode();
-    slot.hold(host, LocalIdentity { settings, ..local });
+    let local = LocalIdentity {
+        settings,
+        #[cfg(any(target_os = "macos", windows))]
+        relay: HostRelay::new(client, credential),
+        ..local
+    };
+    slot.hold(host, local);
     Ok(json!({"invitation": invitation}))
 }

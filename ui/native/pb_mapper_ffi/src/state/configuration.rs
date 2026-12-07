@@ -153,6 +153,26 @@ impl PbMapperState {
         self.config.keep_awake
     }
 
+    /// Computer use's settings, the defaults until they are first saved.
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+    pub(crate) fn computer_use(&self) -> super::ComputerUseConfig {
+        self.config.computer_use.clone().unwrap_or_default()
+    }
+
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+    pub(crate) fn save_computer_use(
+        &mut self,
+        settings: super::ComputerUseConfig,
+    ) -> Result<(), CtlError> {
+        let config = AppConfig {
+            computer_use: Some(settings),
+            ..self.config.clone()
+        };
+        self.write_config_file(&config)?;
+        self.config = config;
+        Ok(())
+    }
+
     pub(crate) fn save_keep_awake(&mut self, enabled: bool) -> Result<(), CtlError> {
         let config = AppConfig {
             keep_awake: Some(enabled),

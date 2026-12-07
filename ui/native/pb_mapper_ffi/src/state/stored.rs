@@ -152,10 +152,51 @@ pub struct AppConfig {
     /// remote-desktop connection takes it as it starts; as a provider this
     /// computer serves whichever the other end asks for.
     pub lan_transport: LanTransport,
+    /// Computer use; none for an installation that never turned it on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub computer_use: Option<ComputerUseConfig>,
     /// Carried through every save: one made from the window's fields takes
     /// it from the config it replaces.
     #[serde(flatten)]
     pub unknown: Unknown,
+}
+
+/// The gateway's port unless another is chosen; the gateway crate's own
+/// default, which builds without it cannot name.
+pub const DEFAULT_GATEWAY_PORT: u16 = 47391;
+
+/// Computer use: whether agents may use this computer, and the local
+/// gateway through which agents here reach the computers this app knows.
+/// Its token is kept apart, in a file only this user reads.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(default)]
+pub struct ComputerUseConfig {
+    /// Agents may use this computer while this app shares its desktop with
+    /// control allowed.
+    pub host: bool,
+    /// Their commands and background jobs.
+    pub shell: bool,
+    /// Their reading and writing of files.
+    pub files: bool,
+    /// The gateway runs.
+    pub gateway: bool,
+    /// Its port on 127.0.0.1.
+    pub port: u16,
+    #[serde(flatten)]
+    pub unknown: Unknown,
+}
+
+impl Default for ComputerUseConfig {
+    fn default() -> Self {
+        Self {
+            host: false,
+            shell: false,
+            files: false,
+            gateway: false,
+            port: DEFAULT_GATEWAY_PORT,
+            unknown: Unknown::new(),
+        }
+    }
 }
 
 impl Default for AppConfig {
@@ -168,6 +209,7 @@ impl Default for AppConfig {
             relay_transport: RelayTransport::Tcp,
             lan_first: true,
             lan_transport: LanTransport::Quic,
+            computer_use: None,
             unknown: Unknown::new(),
         }
     }
@@ -188,6 +230,7 @@ impl AppConfig {
             relay_transport,
             lan_first: _,
             lan_transport: _,
+            computer_use: _,
             unknown: _,
         } = self;
         *server_address == other.server_address

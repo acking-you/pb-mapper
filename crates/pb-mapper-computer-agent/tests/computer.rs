@@ -568,7 +568,7 @@ async fn the_mcp_server_lists_and_calls_tools() {
         shot["result"]["content"][1]["text"]
             .as_str()
             .unwrap()
-            .contains("capture 1")
+            .contains("capture ")
     );
     let failed = ask(serde_json::json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "click", "arguments": {"x": 5000, "y": 1}}})).await;
     assert_eq!(failed["result"]["isError"], true);

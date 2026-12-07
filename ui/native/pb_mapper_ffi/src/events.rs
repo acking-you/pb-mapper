@@ -35,6 +35,10 @@ pub enum ChangeKind {
     /// `host_status` shows of it changed. The Windows service's host sends
     /// none.
     DesktopHost,
+    /// Computer use: its host started or stopped, the gateway started or
+    /// stopped, or the computers agents may use changed.
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+    ComputerUse,
 }
 
 #[derive(Debug, Clone, Serialize)]

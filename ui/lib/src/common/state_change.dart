@@ -11,6 +11,11 @@ enum StateChangeKind {
   /// `host_status` shows of it changed. `DesktopStore` reads it again.
   desktopHost,
 
+  /// What `computer_use_status` shows may have changed: agents' use of this
+  /// computer or their endpoint started or stopped, or the computers they
+  /// can use changed. `ComputerUseStore` reads it again.
+  computerUse,
+
   /// A kind this build does not know. Newer Rust, older Dart — treated as
   /// "something changed", which is the safe reading for an invalidation hint.
   unknown;
@@ -21,6 +26,7 @@ enum StateChangeKind {
     'server' => StateChangeKind.server,
     'config' => StateChangeKind.config,
     'desktopHost' => StateChangeKind.desktopHost,
+    'computerUse' => StateChangeKind.computerUse,
     _ => StateChangeKind.unknown,
   };
 }

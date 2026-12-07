@@ -16,6 +16,8 @@ use pb_mapper_desktop_transport::{security, wire};
 use quinn::rustls::pki_types::ServerName;
 use serde::de::DeserializeOwned;
 use std::io;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 use tokio::sync::{Mutex, Semaphore};
@@ -42,8 +44,11 @@ pub enum CallError {
     Denied(DenyReason),
     /// The host answered with a failure.
     Remote(Failure),
-    /// The host broke the protocol.
+    /// The host broke the protocol before any request reached it.
     Protocol(&'static str),
+    /// The host took a request and answered what this agent cannot read:
+    /// it may have carried the request out.
+    Unreadable,
 }
 
 impl CallError {
@@ -86,6 +91,9 @@ impl CallError {
             Self::Protocol(what) => {
                 Failure::failed(format!("the computer broke the protocol: {what}"))
             }
+            Self::Unreadable => Failure::failed(
+                "the computer's answer cannot be read, so whether the request was carried out is unknown: look before repeating it",
+            ),
         }
     }
 }
@@ -98,6 +106,7 @@ impl std::fmt::Display for CallError {
             Self::Denied(reason) => write!(f, "the computer refused: {reason:?}"),
             Self::Remote(failure) => failure.fmt(f),
             Self::Protocol(what) => write!(f, "protocol error: {what}"),
+            Self::Unreadable => f.write_str("the computer's answer cannot be read"),
         }
     }
 }
@@ -112,9 +121,26 @@ impl std::error::Error for CallError {
     }
 }
 
+/// A connection to the host counted open while it lives.
+struct Open(Arc<AtomicUsize>);
+
+impl Open {
+    fn new(count: &Arc<AtomicUsize>) -> Self {
+        count.fetch_add(1, Ordering::Relaxed);
+        Self(Arc::clone(count))
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 struct Conn {
     stream: Stream,
     _tunnel: Connection,
+    _open: Open,
     next: u64,
     used: Instant,
 }
@@ -134,6 +160,18 @@ pub struct Remote {
     /// Idle work connections; `working` has a permit for each one open.
     work: std::sync::Mutex<Vec<Conn>>,
     working: Semaphore,
+    /// The connections open to the host, idle or in a call.
+    open: Arc<AtomicUsize>,
+    /// Let go of for good ([`Remote::close`]): no call is sent any more.
+    closed: AtomicBool,
+}
+
+/// What a call answers once its computer was let go of.
+pub(crate) fn let_go() -> Failure {
+    Failure::new(
+        FailureKind::Unreachable,
+        "this computer was let go of while the call ran: call again",
+    )
 }
 
 struct Broken {
@@ -158,7 +196,36 @@ impl Remote {
             gui: Mutex::new(None),
             work: std::sync::Mutex::new(Vec::new()),
             working: Semaphore::new(WORK_CONNECTIONS),
+            open: Arc::default(),
+            closed: AtomicBool::new(false),
         }
+    }
+
+    /// Lets go of the computer for good: idle connections close, and a
+    /// call that waited for its turn, or would connect again, is refused
+    /// when that turn comes instead of reaching a computer no longer its
+    /// caller's to use.
+    pub(crate) fn close(&self) {
+        self.closed.store(true, Ordering::Relaxed);
+        self.release_idle(Duration::ZERO);
+    }
+
+    /// Whether a connection to the computer service is open: one a call
+    /// opened, kept until it breaks or the driver goes. Making a driver
+    /// opens none.
+    pub fn connected(&self) -> bool {
+        self.open.load(Ordering::Relaxed) > 0
+    }
+
+    /// Closes the connections no call used for `idle`; one in a call
+    /// stays. The next call opens another.
+    pub(crate) fn release_idle(&self, idle: Duration) {
+        if let Ok(mut gui) = self.gui.try_lock()
+            && gui.as_ref().is_some_and(|conn| conn.used.elapsed() >= idle)
+        {
+            *gui = None;
+        }
+        self.idle().retain(|conn| conn.used.elapsed() < idle);
     }
 
     fn idle(&self) -> std::sync::MutexGuard<'_, Vec<Conn>> {
@@ -206,6 +273,7 @@ impl Remote {
             Some(Header::Welcome { .. }) => Ok(Conn {
                 stream,
                 _tunnel: tunnel,
+                _open: Open::new(&self.open),
                 next: 0,
                 used: Instant::now(),
             }),
@@ -278,9 +346,14 @@ impl Remote {
         read_only: bool,
     ) -> Result<(T, Bytes), CallError> {
         for attempt in 1..=2 {
+            // Asked here, its turn come: a call may have waited behind
+            // others while the computer was let go of.
+            if self.closed.load(Ordering::Relaxed) {
+                return Err(CallError::Remote(let_go()));
+            }
             let mut conn = match slot.take() {
                 Some(conn) if read_only || conn.used.elapsed() <= STALE => conn,
-                _ => self.open().await?,
+                _ => self.opened().await?,
             };
             match exchange(&mut conn, json, data, wait).await {
                 Ok((json, binary)) => {
@@ -289,7 +362,7 @@ impl Remote {
                     return match serde_json::from_slice::<Outcome<T>>(&json) {
                         Ok(Outcome::Ok(value)) => Ok((value, binary)),
                         Ok(Outcome::Error(failure)) => Err(CallError::Remote(failure)),
-                        Err(_) => Err(CallError::Protocol("an unreadable reply")),
+                        Err(_) => Err(CallError::Unreadable),
                     };
                 }
                 Err(Broken { sent, error }) => {
@@ -307,9 +380,19 @@ impl Remote {
         })
     }
 
+    /// A new connection, for a request about to be sent on it: none when
+    /// the computer was let go of while it connected.
+    async fn opened(&self) -> Result<Conn, CallError> {
+        let conn = self.open().await?;
+        if self.closed.load(Ordering::Relaxed) {
+            return Err(CallError::Remote(let_go()));
+        }
+        Ok(conn)
+    }
+
     /// A connection of its own, spliced to local port `port` on the host.
     pub async fn forward(&self, port: u16) -> Result<Forwarded, CallError> {
-        let mut conn = self.open().await?;
+        let mut conn = self.opened().await?;
         let json = serde_json::to_vec(&Request::Forward(ForwardRequest { port }))
             .map_err(|_| CallError::Protocol("the request does not encode"))?;
         let (json, _) = exchange(&mut conn, &json, &[], HANDSHAKE)
@@ -324,7 +407,7 @@ impl Remote {
                 tunnel: conn._tunnel,
             }),
             Ok(Outcome::Error(failure)) => Err(CallError::Remote(failure)),
-            Err(_) => Err(CallError::Protocol("an unreadable reply")),
+            Err(_) => Err(CallError::Unreadable),
         }
     }
 }
@@ -380,4 +463,47 @@ async fn exchange(
         payload.slice(..json as usize),
         payload.slice(json as usize..),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pb_mapper_computer_proto::Empty;
+
+    /// A call that waited for its turn behind another while the computer
+    /// was let go of is refused when the turn comes: it opens no connection
+    /// and sends nothing to a computer no longer its caller's to use.
+    #[tokio::test]
+    async fn a_call_waiting_when_the_computer_is_let_go_of_sends_nothing() {
+        let client = Client::from_credential(
+            "127.0.0.1:9".to_string(),
+            pb_mapper_testkit::admin_credential(),
+            false,
+            None,
+        );
+        let invitation = ComputerInvitation {
+            service: "computer:office".into(),
+            fingerprint: [7; 32],
+            token: "token".into(),
+            desktop: None,
+        };
+        let remote = Arc::new(Remote::new(client, invitation, ConnectOptions::default()));
+        let turn = remote.gui.lock().await;
+        let waiting = tokio::spawn({
+            let remote = Arc::clone(&remote);
+            async move {
+                remote
+                    .call::<Empty>(&Request::Info, &[], Duration::from_secs(5))
+                    .await
+            }
+        });
+        tokio::task::yield_now().await;
+        remote.close();
+        drop(turn);
+        let refused = waiting.await.unwrap().map(drop);
+        assert!(
+            matches!(&refused, Err(CallError::Remote(failure)) if failure.kind == FailureKind::Unreachable),
+            "{refused:?}"
+        );
+    }
 }

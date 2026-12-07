@@ -7,13 +7,15 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "The MCP server of pb-mapper's computer-use agent: the driver's tools over stdio"
+description = "The MCP tools of pb-mapper's computer-use agent: their catalogue, structured answers, and JSON-RPC over stdio or any other transport"
 publish = false
 
 [dependencies]
 pb-mapper-computer-agent.workspace = true
+pb-mapper-computer-fleet.workspace = true
 pb-mapper-computer-proto.workspace = true
 base64.workspace = true
+bytes.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

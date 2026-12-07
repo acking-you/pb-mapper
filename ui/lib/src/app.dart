@@ -31,6 +31,7 @@ import 'package:pb_mapper_ui/src/shell/page_frame.dart';
 import 'package:pb_mapper_ui/src/shell/sharing_indicator.dart';
 import 'package:pb_mapper_ui/src/shell/window_chrome.dart';
 import 'package:pb_mapper_ui/src/state/app_store.dart';
+import 'package:pb_mapper_ui/src/state/computer_use_store.dart';
 import 'package:pb_mapper_ui/src/state/relay_store.dart';
 import 'package:pb_mapper_ui/src/state/remote_desktop.dart';
 import 'package:pb_mapper_ui/src/state/tunnel.dart';
@@ -106,6 +107,11 @@ class _PbMapperAppState extends State<PbMapperApp> with WindowListener {
     thumbnailDir: widget.thumbnailDir,
   );
   late final RelayStore _relay = RelayStore(app: _store);
+  late final ComputerUseStore _computerUse = ComputerUseStore(
+    api: widget.api.desktop,
+    changes: widget.changes ?? PbMapperService.changeStream,
+    hostView: _store.desktop.hostView,
+  );
   late final AppPrefs _prefs = widget.prefs ?? AppPrefs();
   late final ViewerPrefs _viewerPrefs = widget.viewerPrefs ?? ViewerPrefs();
   late final ViewerHost _viewer = ViewerHost(_store.desktop);
@@ -143,6 +149,9 @@ class _PbMapperAppState extends State<PbMapperApp> with WindowListener {
 
   Future<void> _boot() async {
     final started = _store.start();
+    // What agents were let use starts again now, not when the page opens:
+    // an agent may connect before anyone looks.
+    unawaited(_computerUse.start());
     // Setup seeds its fields from the store once, so the saved config has to
     // be in it first: shown any earlier, setup would offer a blank credential
     // and saving the relay would overwrite the real one with it.
@@ -380,6 +389,7 @@ class _PbMapperAppState extends State<PbMapperApp> with WindowListener {
     _viewer.dispose();
     _sharing.dispose();
     _relay.dispose();
+    _computerUse.dispose();
     _store.dispose();
     _galaxy.dispose();
     super.dispose();
@@ -454,6 +464,7 @@ class _PbMapperAppState extends State<PbMapperApp> with WindowListener {
     return AppScope(
       store: _store,
       relay: _relay,
+      computerUse: _computerUse,
       prefs: _prefs,
       updates: _updates,
       galaxy: _galaxy,

@@ -1567,6 +1567,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
+name = "httpdate"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
+
+[[package]]
 name = "hyper"
 version = "1.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1580,6 +1586,7 @@ dependencies = [
  "http",
  "http-body",
  "httparse",
+ "httpdate",
  "itoa",
  "pin-project-lite",
  "smallvec",
@@ -3198,6 +3205,7 @@ dependencies = [
  "dispatch2",
  "pb-mapper-client",
  "pb-mapper-computer-agent",
+ "pb-mapper-computer-gateway",
  "pb-mapper-computer-host",
  "pb-mapper-computer-mcp",
  "pb-mapper-computer-proto",
@@ -3208,6 +3216,46 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "pb-mapper-computer-fleet"
+version = "0.16.0"
+dependencies = [
+ "bytes",
+ "pb-mapper-client",
+ "pb-mapper-computer-agent",
+ "pb-mapper-computer-proto",
+ "pb-mapper-desktop-proto",
+ "pb-mapper-testkit",
+ "serde",
+ "tokio",
+]
+
+[[package]]
+name = "pb-mapper-computer-gateway"
+version = "0.16.0"
+dependencies = [
+ "base64 0.23.1",
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "pb-mapper-client",
+ "pb-mapper-computer-agent",
+ "pb-mapper-computer-fleet",
+ "pb-mapper-computer-host",
+ "pb-mapper-computer-mcp",
+ "pb-mapper-computer-proto",
+ "pb-mapper-desktop-host",
+ "pb-mapper-testkit",
+ "ring",
+ "serde",
+ "serde_json",
+ "subtle",
+ "tokio",
+ "tokio-util",
+ "tracing",
 ]
 
 [[package]]
@@ -3252,7 +3300,9 @@ name = "pb-mapper-computer-mcp"
 version = "0.16.0"
 dependencies = [
  "base64 0.23.1",
+ "bytes",
  "pb-mapper-computer-agent",
+ "pb-mapper-computer-fleet",
  "pb-mapper-computer-proto",
  "serde",
  "serde_json",
@@ -3481,6 +3531,9 @@ dependencies = [
  "pb-mapper",
  "pb-mapper-auth",
  "pb-mapper-client",
+ "pb-mapper-computer-gateway",
+ "pb-mapper-computer-host",
+ "pb-mapper-computer-proto",
  "pb-mapper-core",
  "pb-mapper-galaxy",
  "pb-mapper-server",

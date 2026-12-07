@@ -46,8 +46,10 @@ pb-mapper-computer serve                              pb-mapper-computer mcp  �
 | `pb-mapper-computer-host` | 被操作端：服务、GUI 线程、转发；本身不调用系统 API |
 | `pb-mapper-computer-ocr` | 文字识别（macOS 控制端用 Vision）与点击匹配规则 |
 | `pb-mapper-computer-agent` | 控制端：`Remote` 客户端、`DesktopLink`（无解码器的远程桌面观看者，取 JPEG）、`Driver` 回退链 |
-| `pb-mapper-computer-mcp` | MCP 服务器（stdio） |
-| `pb-mapper-computer-cli` | 二进制 `pb-mapper-computer`：`serve`、`mcp`、`exec`、`proxy`、`screenshot`、`status` |
+| `pb-mapper-computer-fleet` | 一组电脑（`Fleet`）：每台凭邀请可达，首次使用时才建 `Driver`；检测与预览；`Reach` 把 `pbc1.`/`pbd1.` 解析为电脑 |
+| `pb-mapper-computer-mcp` | MCP 工具：目录、结构化结果、与传输无关的 JSON-RPC 处理（stdio 服务一台电脑，或一组电脑） |
+| `pb-mapper-computer-gateway` | 网关：把一组电脑提供给本机 agent，本机回环地址上的 MCP（Streamable HTTP）与 REST |
+| `pb-mapper-computer-cli` | 二进制 `pb-mapper-computer`：`serve`、`mcp`、`gateway`、`exec`、`proxy`、`screenshot`、`status` |
 
 computer 服务与远程桌面共用一个 `HostIdentity`：同一张证书、同一个令牌，靠不同的 ALPN
 （`pb-mapper/computer/1` 与 `pb-mapper/desktop/2`）区分，互相握手即失败。`pbc1.` 邀请里装着
@@ -139,6 +141,64 @@ ssh -o ProxyCommand='pb-mapper-computer proxy --port 22' user@win-dev
 `exec` 在主机的交互会话里运行，所以启动的 GUI 程序会出现在桌面上——这是它比 Windows 上经 OpenSSH
 （session 0）启动更适合图形调试的地方；长期运行的被测程序用 `start_job`，再用 `job` 按偏移读输出。
 
+## 网关：一组电脑，MCP over HTTP 与 REST
+
+`pb-mapper-computer mcp` 经 stdio 服务一台电脑；网关（`pb-mapper-computer-gateway`）在
+127.0.0.1 上同时服务多台：
+
+| 路径 | 作用 |
+| --- | --- |
+| `POST /mcp` | MCP Streamable HTTP：每个 POST 一条 JSON-RPC 消息，JSON 应答（通知回 202）；`initialize` 发 `Mcp-Session-Id`，`DELETE /mcp` 结束会话；没有事件流，`GET /mcp` 回 405。每个工具多一个必填的 `computer`（id 或名字），另有 `list_computers`；按像素的点击、移动、拖拽、滚动必须带 `capture` |
+| `GET /v1/computers`、`GET /v1/tools` | 电脑列表；工具的 schema（不含 `computer`，按像素操作的工具要求 `capture`） |
+| `POST /v1/computers/{id}/tools/{tool}` | 请求体就是该 MCP 工具的参数；成功 `{"ok":true,"result","text","images":[{"mime","data"}]}`，失败 `{"ok":false,"error":{"kind","message"}}`，HTTP 状态随 kind（`invalid_request` 400、`not_found` 404、`stale` 409、`unreachable` 502……） |
+| `POST /v1/computers/{id}/check` | 两条路径各自是否可用 |
+| `GET /health` | 不需要令牌 |
+
+安全：只监听本机回环地址（127.0.0.1 与 ::1 的同一端口，两者都占住，别的进程无法在 ::1 上冒充它截走
+令牌；对外只公布 127.0.0.1）；除 `/health` 外都要 `Authorization: Bearer <令牌>`（常量时间比较，随机 32
+字节）；`Host` 必须是本机回环名加网关端口，带 `Origin` 的请求只接受回环页面（MCP 规范要求的
+DNS rebinding 防护）；请求体、连接数、并发调用数与会话数都有上限。从不发请求、或发了请求却一分钟
+不读应答的连接会被关闭，占不住名额；排队等待的请求在令牌重置后不再执行；电脑被移出列表后，仍持有
+它的调用不再连接任何东西。
+
+多个 agent 共用一台电脑的截图记录（每台只留最近几张），“最新一张”可能是别的 agent 拍的，所以经网关
+按像素操作必须指明 `capture`（截图应答里的编号）；stdio 的 `mcp` 只服务一个 agent，可以省略。
+agent 三分钟没有再用到的远程桌面会话（连同它占着的控制权）和空闲连接会被放掉，下次调用时重连。
+
+一台电脑凭 `pbd1.` 就能用：它的 computer 服务是同名的 `computer:<name>`，同一证书与令牌
+（`computer_from_desktop`）；那边没开 computer 服务，或同名服务属于另一台机器（证书、令牌或
+协议版本对不上）时，agent 改走远程桌面（截图、输入、文字识别），结果里写明回退原因。
+
+命令行：
+
+```sh
+export PB_MAPPER_SERVER=relay.example.com:7666 MSG_HEADER_KEY=pbmt1_…
+export PB_MAPPER_GATEWAY_COMPUTERS=pbc1.…,pbd1.…   # 邀请就是授权：放进环境变量，不要写在命令行上
+pb-mapper-computer gateway                         # 令牌取 PB_MAPPER_GATEWAY_TOKEN，否则生成并打印一次
+claude mcp add --transport http --scope user computers http://127.0.0.1:47391/mcp --header "Authorization: Bearer <令牌>"
+```
+
+`--computer` 也接受邀请，但命令行参数对本机其他用户可见（`ps`），多人共用的机器上请用环境变量。
+
+## App 集成
+
+App 经 `pb_mapper_desktop_call_json` 的 `computer_use_*` op 提供同样的能力（macOS、Windows、Linux；
+Android 与 iOS 上 status 说不支持，其余 op 回 `UNSUPPORTED`）：
+
+- **让 agent 使用本机**（macOS、Windows）：computer 服务与 App 自己的桌面共享同一身份、证书与令牌，
+  名为 `computer:<name>`，只在 App 以“允许控制”共享桌面时运行，随它启停；改为只看、停止共享或
+  交给 Windows 后台服务时随之停止，`blocked` 说明原因。邀请 `pbc1.` 内含桌面的 `pbd1.`。命令与文件
+  各自单独开启，默认关闭。因为两者共用令牌，持有这台电脑远程桌面邀请（`pbd1.`）的人同样能连上它的
+  computer 服务，开启命令或文件后也同样能用，而且不会显示为远程查看者：只在信任所有持有邀请的人时
+  开启。Windows 上由后台服务共享时，需先撤销后台服务的授权、改由 App 共享（邀请随之更换）。
+- **网关**：默认端口 47391，打开时先监听成功再保存；令牌持久化在只有本用户可读的文件里，可重置。
+  端口被其他程序占用时回 `ADDRESS_IN_USE`；若不认识占用端口的程序，应同时重置令牌（agent 可能
+  已把令牌发给了它）。
+- **电脑列表**：本机（computer 服务运行时）、远程桌面记住的电脑（Windows 的保险库，id 与
+  `computers_list` 相同）、为 agent 添加的电脑（`pbc1.` 或 `pbd1.`，也可直接添加当前远程桌面会话的
+  电脑）。添加的电脑封存在单独的文件里（macOS 钥匙串、Windows DPAPI；其他平台只保留到本次运行）。
+- 状态变化（本机服务启停、网关启停、列表变化）发 `computerUse` 变更事件。
+
 ## 权限与限制
 
 - macOS：Accessibility（输入、控件树）与 Screen Recording（截图、窗口标题）要授予运行 `serve` 的
@@ -193,8 +253,8 @@ macOS 27.0，Apple M6，debug 构建，本机 relay（`--relay-only`），同一
 ## 后续
 
 1. 在 Windows 设备上验收：UIA 树与动作、`SendInput` 坐标、`--privileged` 回退到 UAC。
-2. App 集成：作为 `pb_mapper_desktop_call_json` 的新 `op` 在桌面 App 内启动 computer 服务，
-   省去命令行与终端授权。
+2. App 内 computer 服务尚未在 Windows 设备上实测；App 在 Linux 上的网关与电脑列表尚未实测；
+   Windows 后台服务共享桌面时还不能同时提供 computer 服务。
 3. 后台投递（不抢焦点、不动真实指针）：macOS SkyLight、Windows `PostMessage`/UIA，按 cua 的
    `would_be_silently_dropped` 矩阵选择。
 4. 控件树增量（`since`）与 `run_steps` 批处理，减少模型往返。

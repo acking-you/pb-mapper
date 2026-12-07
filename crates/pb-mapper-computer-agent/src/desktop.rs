@@ -445,8 +445,9 @@ impl DesktopLink {
     }
 }
 
-/// A JPEG's size in pixels, from its first start-of-frame segment.
-fn jpeg_size(bytes: &[u8]) -> Option<(u32, u32)> {
+/// A JPEG's size in pixels, from its first start-of-frame segment: what
+/// decoding it takes, whatever its sender says of it.
+pub fn jpeg_size(bytes: &[u8]) -> Option<(u32, u32)> {
     let mut at = 2;
     if bytes.get(..2)? != [0xff, 0xd8] {
         return None;

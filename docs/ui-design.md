@@ -31,7 +31,7 @@ it is laid out, and how the galaxy view is drawn.
 |---|---|---|
 | Overview | Where everything is, at a glance: the galaxy | `pages/overview_page.dart` |
 | Tunnels | What this computer shares and what it connects to | `pages/tunnels_page.dart` |
-| Remote desktop | Who can see this computer, and which computers it can see | `pages/remote/` |
+| Remote desktop | Who can see this computer, which computers it can see, and what AI agents may use | `pages/remote/`, `pages/remote/agents/` |
 | Relay | Whether the relay answers, who this computer is to it, what it holds, and what an administrator can change | `pages/relay_page.dart`, `pages/relay/` |
 | Logs | What the Rust side said | `pages/logs_page.dart` |
 | Settings | Where the relay is, this computer's credential, whether it tries the local network first, theme, language | `pages/settings_page.dart` |
@@ -311,6 +311,71 @@ the lock screen are left out.
 - **Desktop services are not tunnels.** A `desktop:` service is left out of
   Tunnels, the galaxy and the editor's suggestions; the Relay page lists it
   without Connect.
+
+### AI agents
+
+The Remote desktop page ends with a section of its own, **AI agents** (AI
+代理, `pages/remote/agents/`): what [computer use](computer-use.zh-CN.md)
+lets an agent such as Claude Code or Cursor do, from the app. It reads
+`ComputerUseStore` (`state/computer_use_store.dart`), which asks Rust
+through the desktop call's `computer_use_*` ops. Rust says when what they
+show may have changed (the `computerUse` change event), the host view beside
+it says when sharing changed, and while the page is on screen the store reads
+every 10 s, for whether agents are connected, which nothing announces. At
+start-up the app calls `computer_use_restore` once, so an endpoint left on
+listens before anyone opens the page. Where the platform does neither
+(Android, iOS) the section is not drawn and Rust is not asked.
+
+- **This computer** (`agent_host_card.dart`, macOS and Windows): the switch
+  letting agents use it. Agents ride on this app's own desktop host and its
+  identity, so they run only while the app shares the desktop with control
+  allowed; while they cannot, an amber notice says why, with the action that
+  clears it: Share this computer (the ordinary desktop, from the app), Allow
+  control, or, when the background service shares it, Share from this app
+  instead, which asks first and says what it costs: the service's grant is
+  revoked, since this app may not share while it holds one, so the
+  invitation changes. A share that fails says so in a toast from the
+  notice, and a computer that cannot share at all gets the host's own
+  reason and no action. The setting is saved whatever shares the desktop:
+  it waits. Running, the card shows its `computer:` service and its agent
+  invitation (`pbc1`), masked, with Copy. Commands and files are switches
+  of their own under More options, off by default, beside a warning that
+  either lets an agent do anything the owner can, that anyone holding the
+  agent or the remote-desktop invitation gets the same, and that leaving
+  them off is no sandbox. A start that failed shows in the page's words
+  where it has them (Rust's `error_code`), else in Rust's.
+- **Agent access** (`agent_access_card.dart`): the switch for the MCP and
+  REST endpoint on 127.0.0.1, port 47391 unless changed under More options.
+  On, it shows the MCP and REST addresses and the token, masked until Show,
+  with Copy and Reset; Reset asks first, since agents set up with the old
+  token stop connecting. A port another program holds is said in a toast,
+  or under the switch when it was found taken at start, and More options
+  open on the port; the hint says to reset the token too when that program
+  is unknown. **Connect an agent** (`connect_agent_sheet.dart`) gives
+  Claude Code's `claude mcp add` for every project of the user
+  (`--scope user`), an `mcpServers` entry for Cursor and other clients that
+  take a server by its URL, and curl (bash and zsh) for the REST routes
+  (`/v1/computers`, `/v1/computers/{id}/tools/{tool}`), the click naming
+  the capture its pixels belong to: the token masked on screen unless
+  shown, whole on the clipboard.
+- **Computers agents can use** (`agent_computers_card.dart`): this computer
+  while agents may use it, in blue as everything that is this computer, the
+  remote desktops the vault remembers, and those added here. Each says where
+  it comes from, the way agents have to it (native, with its remote desktop
+  as the fallback, or through its remote desktop) and whether an agent is
+  connected. Test tries each way and says which works and why the other does
+  not, under the row, where it stays (a refusal in Rust's own words: a
+  revoked invitation, a missing permission and a lock screen all refuse);
+  Preview shows a small screenshot as an agent gets it, decoded no larger
+  than the panel. What was added here is renamed and removed here. Add takes
+  an agent invitation (`pbc1`) or a remote desktop's (`pbd1`, read first
+  for its service and fingerprint), masked once recognised; a name refuses
+  an invitation pasted into it. While a remote desktop is open, the card
+  offers its computer to agents too. Where added computers cannot be sealed
+  (Linux), it says they last until the app quits, and while agent access is
+  off, that agents on this computer reach them only once it is on.
+- **Side by side.** On a wide page the first two cards keep the columns of
+  the cards above them; narrower, everything stacks.
 
 ### The viewer
 
@@ -671,6 +736,22 @@ CPU and memory without starting tunnels or reading settings.
   `touch_gesture_test.dart`, `remote_input_test.dart` (the cursor stays the
   viewer's own, a reopened viewer's too),
   `remote_text_input_test.dart`, `remote_surface_test.dart`.
+- AI agents, against the desktop fake's computer use
+  (`test/fake_computer_use.dart`), which rides on its desktop host as Rust's
+  does, and refuses what Rust refuses: `computer_use_store_test.dart` (one
+  restore at start, nothing asked on a phone, what the ops send and read
+  in Rust's own shapes, writes that keep each other's changes, a read that
+  began before a change dropped, a check dropped with its computer, a
+  session offered until its computer is listed and again once it is
+  removed, Rust's events, reading on a clock only while watched) and
+  `agents_page_test.dart` (agent access, its token reset and its snippets
+  with the token, a port in use, a blocked host and the action that clears
+  each block, a share that fails, a computer that cannot share, adding by
+  invitation, testing, previewing and removing a computer, added computers
+  the secure storage will not unlock, the open session offered to agents,
+  what a platform without a host shows, nothing overflowing in the
+  narrowest window in Chinese). Their previews are the `ai agents` group
+  of `preview_test.dart`.
 
 To look at the design without a device, render the pages with their real
 typefaces to PNGs:

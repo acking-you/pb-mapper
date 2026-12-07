@@ -23,7 +23,7 @@ mod remote;
 
 pub use pb_mapper_computer_ocr as ocr;
 
-pub use desktop::DesktopLink;
+pub use desktop::{DesktopLink, jpeg_size};
 pub use driver::{ActionReport, Driver, Gesture, Shot, Target, Tier, Via};
 pub use ocr::{Match, TextBox};
 pub use remote::{CallError, Remote};
