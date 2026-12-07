@@ -293,7 +293,11 @@ Future<bool> confirmDestructive(
     builder: (c) => AlertDialog(
       icon: Icon(AppIcons.warning, color: scheme.error),
       title: Text(title),
-      content: Text(body),
+      // A long question wraps at a width that reads, not at the window's.
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 480),
+        child: Text(body),
+      ),
       actions: [
         TextButton(
           onPressed: () => Navigator.of(c).pop(false),

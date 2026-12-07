@@ -68,8 +68,11 @@ impl Withdrawals {
     /// `start`'s outcome, or none when an op that withdraws waits for the
     /// lane or arrives meanwhile: the host is not started under it.
     #[cfg_attr(
-        not(any(target_os = "macos", windows)),
-        expect(dead_code, reason = "no host starts where none runs")
+        all(not(test), not(any(target_os = "macos", windows))),
+        expect(
+            dead_code,
+            reason = "no host starts where none runs; only its test calls it there"
+        )
     )]
     async fn unless_withdrawn<T>(&self, start: impl Future<Output = T>) -> Option<T> {
         // Made first: it sees every arrival from here on.
