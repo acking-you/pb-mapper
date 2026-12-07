@@ -1,7 +1,10 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:pb_mapper_ui/src/common/app_toast.dart';
 import 'package:pb_mapper_ui/src/common/l10n_extension.dart';
+import 'package:pb_mapper_ui/src/pages/remote/add_computer.dart'
+    show PanelHeader;
 import 'package:pb_mapper_ui/src/pages/remote/agents/agent_snippets.dart';
 import 'package:pb_mapper_ui/src/pages/remote/agents/agent_widgets.dart';
 import 'package:pb_mapper_ui/src/pages/remote/remote_format.dart';
@@ -68,24 +71,10 @@ class _ConnectAgentPanelState extends State<ConnectAgentPanel> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      l10n.agentsConnect,
-                      style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    key: const Key('agents-connect-close'),
-                    tooltip: l10n.close,
-                    onPressed: () => Navigator.of(context).pop(),
-                    icon: const Icon(AppIcons.close, size: AppIconSize.button),
-                  ),
-                ],
+              PanelHeader(
+                title: l10n.agentsConnect,
+                size: 18,
+                closeKey: const Key('agents-connect-close'),
               ),
               const SizedBox(height: 6),
               Text(
@@ -231,7 +220,7 @@ class _Snippet extends StatelessWidget {
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
               ),
               onPressed: () => unawaited(
-                copyForAgents(context, copied, l10n.agentsSnippetCopied),
+                copySecret(context, copied, l10n.agentsSnippetCopied),
               ),
               icon: const Icon(AppIcons.copy, size: AppIconSize.inline),
               label: Text(l10n.copy),

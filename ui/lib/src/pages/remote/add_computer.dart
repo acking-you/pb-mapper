@@ -295,7 +295,8 @@ VoidCallback? _connect(BuildContext context, AddComputerController add) =>
       }
     : null;
 
-Future<String?> _readClipboard() async {
+/// The clipboard's text, or null when it holds none or cannot be read.
+Future<String?> readClipboard() async {
   try {
     return (await Clipboard.getData(Clipboard.kTextPlain))?.text;
   } catch (_) {
@@ -344,7 +345,11 @@ class _AddComputerDialogState extends State<AddComputerDialog> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _Header(title: l10n.addTitle, size: 18),
+                PanelHeader(
+                  title: l10n.addTitle,
+                  size: 18,
+                  closeKey: const Key('add-close'),
+                ),
                 const SizedBox(height: 20),
                 InviteField(controller: _add, autofocus: true),
                 if (_add.state == AddState.recognised) ...[
@@ -426,7 +431,7 @@ class _AddComputerSheetState extends State<AddComputerSheet> {
   }
 
   Future<void> _paste() async {
-    final text = await _readClipboard();
+    final text = await readClipboard();
     if (text != null && mounted) _add.paste(text);
   }
 
@@ -448,7 +453,12 @@ class _AddComputerSheetState extends State<AddComputerSheet> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _Header(title: l10n.addTitle, size: 20, filledClose: true),
+              PanelHeader(
+                title: l10n.addTitle,
+                size: 20,
+                closeKey: const Key('add-close'),
+                filledClose: true,
+              ),
               const SizedBox(height: 16),
               if (recognised) ...[
                 RecognisedHostCard(controller: _add),
@@ -529,15 +539,19 @@ class _AddComputerSheetState extends State<AddComputerSheet> {
   }
 }
 
-class _Header extends StatelessWidget {
-  const _Header({
+/// A panel's title and its close button.
+class PanelHeader extends StatelessWidget {
+  const PanelHeader({
+    super.key,
     required this.title,
     required this.size,
+    this.closeKey,
     this.filledClose = false,
   });
 
   final String title;
   final double size;
+  final Key? closeKey;
 
   /// The sheet's close sits in a grey disc.
   final bool filledClose;
@@ -554,7 +568,7 @@ class _Header extends StatelessWidget {
           ),
         ),
         IconButton(
-          key: const Key('add-close'),
+          key: closeKey,
           tooltip: context.l10n.close,
           style: IconButton.styleFrom(
             minimumSize: const Size(36, 36),
@@ -596,7 +610,7 @@ class _InviteFieldState extends State<InviteField> {
   }
 
   Future<void> _paste() async {
-    final text = await _readClipboard();
+    final text = await readClipboard();
     if (text == null || !mounted) return;
     // A pasted secret is inspected, never written into the field.
     _text.clear();
@@ -649,56 +663,13 @@ class _InviteFieldState extends State<InviteField> {
             ),
           )
         else
-          Stack(
-            children: [
-              TextField(
-                key: const Key('add-invite'),
-                controller: _text,
-                autofocus: widget.autofocus,
-                minLines: 3,
-                maxLines: 3,
-                autocorrect: false,
-                enableSuggestions: false,
-                enableIMEPersonalizedLearning: false,
-                smartDashesType: SmartDashesType.disabled,
-                smartQuotesType: SmartQuotesType.disabled,
-                keyboardType: TextInputType.visiblePassword,
-                style: mono(fontSize: 13, height: 1.6),
-                decoration: InputDecoration(
-                  fillColor: cardFieldFill(scheme),
-                  contentPadding: const EdgeInsetsDirectional.fromSTEB(
-                    14,
-                    12,
-                    96,
-                    12,
-                  ),
-                ),
-                onChanged: add.edit,
-              ),
-              PositionedDirectional(
-                top: 10,
-                end: 10,
-                child: OutlinedButton.icon(
-                  key: const Key('add-paste'),
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size(0, 30),
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(9),
-                    ),
-                    textStyle: buttonLabel(
-                      context,
-                      12.5,
-                      weight: FontWeight.w400,
-                    ),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  onPressed: () => unawaited(_paste()),
-                  icon: const Icon(AppIcons.paste, size: AppIconSize.inline),
-                  label: Text(l10n.paste),
-                ),
-              ),
-            ],
+          InvitePasteField(
+            fieldKey: const Key('add-invite'),
+            pasteKey: const Key('add-paste'),
+            controller: _text,
+            autofocus: widget.autofocus,
+            onChanged: add.edit,
+            onPaste: () => unawaited(_paste()),
           ),
         if (add.state == AddState.inspecting) ...[
           const SizedBox(height: 8),
@@ -708,6 +679,78 @@ class _InviteFieldState extends State<InviteField> {
           const SizedBox(height: 8),
           _RejectionText(rejection),
         ],
+      ],
+    );
+  }
+}
+
+/// Where an invitation is pasted or typed, kept from the keyboard's
+/// suggestions and memory, with Paste at its corner.
+class InvitePasteField extends StatelessWidget {
+  const InvitePasteField({
+    super.key,
+    required this.fieldKey,
+    required this.pasteKey,
+    required this.controller,
+    required this.onChanged,
+    required this.onPaste,
+    this.autofocus = false,
+  });
+
+  final Key fieldKey, pasteKey;
+  final TextEditingController controller;
+  final ValueChanged<String> onChanged;
+  final VoidCallback onPaste;
+  final bool autofocus;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Stack(
+      children: [
+        TextField(
+          key: fieldKey,
+          controller: controller,
+          autofocus: autofocus,
+          minLines: 3,
+          maxLines: 3,
+          autocorrect: false,
+          enableSuggestions: false,
+          enableIMEPersonalizedLearning: false,
+          smartDashesType: SmartDashesType.disabled,
+          smartQuotesType: SmartQuotesType.disabled,
+          keyboardType: TextInputType.visiblePassword,
+          style: mono(fontSize: 13, height: 1.6),
+          decoration: InputDecoration(
+            fillColor: cardFieldFill(scheme),
+            contentPadding: const EdgeInsetsDirectional.fromSTEB(
+              14,
+              12,
+              96,
+              12,
+            ),
+          ),
+          onChanged: onChanged,
+        ),
+        PositionedDirectional(
+          top: 10,
+          end: 10,
+          child: OutlinedButton.icon(
+            key: pasteKey,
+            style: OutlinedButton.styleFrom(
+              minimumSize: const Size(0, 30),
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(9),
+              ),
+              textStyle: buttonLabel(context, 12.5, weight: FontWeight.w400),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            onPressed: onPaste,
+            icon: const Icon(AppIcons.paste, size: AppIconSize.inline),
+            label: Text(context.l10n.paste),
+          ),
+        ),
       ],
     );
   }

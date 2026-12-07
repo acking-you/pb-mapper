@@ -7,8 +7,10 @@ import 'package:pb_mapper_ui/src/common/l10n_extension.dart';
 import 'package:pb_mapper_ui/src/ffi/desktop_api.dart';
 import 'package:pb_mapper_ui/src/pages/remote/agents/add_agent_computer.dart';
 import 'package:pb_mapper_ui/src/pages/remote/agents/agent_widgets.dart';
+import 'package:pb_mapper_ui/src/pages/remote/add_computer.dart'
+    show PanelHeader;
 import 'package:pb_mapper_ui/src/pages/remote/remote_actions.dart'
-    show computerNameLimit;
+    show askComputerName;
 import 'package:pb_mapper_ui/src/pages/remote/remote_format.dart';
 import 'package:pb_mapper_ui/src/shell/app_scope.dart';
 import 'package:pb_mapper_ui/src/state/computer_use_store.dart';
@@ -37,9 +39,10 @@ class AgentComputersCard extends StatelessWidget {
         final scheme = Theme.of(context).colorScheme;
         final computers = store.computers;
         final offer = _sessionOffer(session.value, store);
-        return AgentCard(
+        return GroupCard(
           title: l10n.agentsComputersTitle,
           icon: AppIcons.remote,
+          padding: const EdgeInsets.fromLTRB(20, 18, 20, 18),
           trailing: TextButton.icon(
             key: const Key('agents-add'),
             style: TextButton.styleFrom(
@@ -225,7 +228,7 @@ class _SessionOffer extends StatelessWidget {
 /// Where [c] comes from, in words; nothing for a source this build does
 /// not know.
 String? _source(AppLocalizations l10n, AgentComputer c) => switch (c.source) {
-  AgentComputerSource.thisComputer => l10n.agentsSourceThis,
+  AgentComputerSource.thisComputer => l10n.hostThisComputer,
   AgentComputerSource.remembered => l10n.agentsSourceRemembered,
   AgentComputerSource.added => l10n.agentsSourceAdded,
   AgentComputerSource.other => null,
@@ -508,10 +511,7 @@ class _RowMenu extends StatelessWidget {
   Future<void> _rename(BuildContext context) async {
     final l10n = context.l10n;
     final c = computer;
-    final name = await showDialog<String>(
-      context: context,
-      builder: (_) => _RenameDialog(initial: c.name),
-    );
+    final name = await askComputerName(context, c.name);
     if (name == null || name == c.name || !context.mounted) return;
     try {
       await store.rename(c.id, name);
@@ -577,64 +577,6 @@ class _RowMenu extends StatelessWidget {
   }
 }
 
-class _RenameDialog extends StatefulWidget {
-  const _RenameDialog({required this.initial});
-  final String initial;
-
-  @override
-  State<_RenameDialog> createState() => _RenameDialogState();
-}
-
-class _RenameDialogState extends State<_RenameDialog> {
-  late final _name = TextEditingController(text: widget.initial)
-    ..selection = TextSelection(
-      baseOffset: 0,
-      extentOffset: widget.initial.length,
-    );
-
-  @override
-  void dispose() {
-    _name.dispose();
-    super.dispose();
-  }
-
-  void _save() {
-    final name = _name.text.trim();
-    if (name.isNotEmpty) Navigator.of(context).pop(name);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    return AlertDialog(
-      title: Text(l10n.remoteRename),
-      content: TextField(
-        key: const Key('agents-rename-field'),
-        controller: _name,
-        autofocus: true,
-        // Names are shown in clear: an invitation pasted in is refused.
-        inputFormatters: [computerNameLimit],
-        decoration: InputDecoration(labelText: l10n.addName),
-        onSubmitted: (_) => _save(),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: Text(l10n.cancel),
-        ),
-        ListenableBuilder(
-          listenable: _name,
-          builder: (context, _) => FilledButton(
-            key: const Key('agents-rename-save'),
-            onPressed: _name.text.trim().isEmpty ? null : _save,
-            child: Text(l10n.save),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
 /// A screenshot of a computer, as an agent would get it.
 class _PreviewPanel extends StatelessWidget {
   const _PreviewPanel({required this.name, required this.picture});
@@ -654,24 +596,7 @@ class _PreviewPanel extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  l10n.agentsPreviewTitle(name),
-                  style: const TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-              IconButton(
-                tooltip: l10n.close,
-                onPressed: () => Navigator.of(context).pop(),
-                icon: const Icon(AppIcons.close, size: AppIconSize.button),
-              ),
-            ],
-          ),
+          PanelHeader(title: l10n.agentsPreviewTitle(name), size: 17),
           const SizedBox(height: 12),
           ClipRRect(
             borderRadius: BorderRadius.circular(kRowRadius),
@@ -707,8 +632,8 @@ class _PreviewPanel extends StatelessWidget {
               w,
               h,
               picture.tier == ComputerUsePath.native
-                  ? l10n.agentsTierNative
-                  : l10n.agentsTierDesktop,
+                  ? l10n.agentsPathNative
+                  : l10n.agentsPathDesktop,
             ),
             style: TextStyle(fontSize: 12.5, color: quietText(scheme)),
           ),

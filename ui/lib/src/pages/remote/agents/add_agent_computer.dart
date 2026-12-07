@@ -1,9 +1,10 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:pb_mapper_ui/src/common/app_toast.dart';
 import 'package:pb_mapper_ui/src/common/l10n_extension.dart';
+import 'package:pb_mapper_ui/src/pages/remote/add_computer.dart'
+    show InvitePasteField, PanelHeader, readClipboard;
 import 'package:pb_mapper_ui/src/pages/remote/agents/agent_widgets.dart';
 import 'package:pb_mapper_ui/src/pages/remote/remote_actions.dart'
     show computerNameLimit;
@@ -13,8 +14,6 @@ import 'package:pb_mapper_ui/src/state/computer_use_store.dart';
 import 'package:pb_mapper_ui/src/state/desktop_store.dart';
 import 'package:pb_mapper_ui/src/theme/app_icons.dart';
 import 'package:pb_mapper_ui/src/theme/app_theme.dart';
-import 'package:pb_mapper_ui/src/theme/fonts.dart';
-import 'package:pb_mapper_ui/src/theme/metrics.dart';
 import 'package:pb_mapper_ui/src/widgets/surfaces.dart';
 
 /// Adds a computer for agents by its invitation: an agent's `pbc1`, or a
@@ -84,10 +83,7 @@ class _AddAgentComputerPanelState extends State<AddAgentComputerPanel> {
   }
 
   Future<void> _paste() async {
-    String? text;
-    try {
-      text = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
-    } catch (_) {}
+    final text = await readClipboard();
     if (text == null || !mounted) return;
     // A pasted secret is recognised, never written into the field.
     _field.clear();
@@ -194,24 +190,10 @@ class _AddAgentComputerPanelState extends State<AddAgentComputerPanel> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      l10n.agentsAddTitle,
-                      style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    key: const Key('agents-add-close'),
-                    tooltip: l10n.close,
-                    onPressed: () => Navigator.of(context).pop(),
-                    icon: const Icon(AppIcons.close, size: AppIconSize.button),
-                  ),
-                ],
+              PanelHeader(
+                title: l10n.agentsAddTitle,
+                size: 18,
+                closeKey: const Key('agents-add-close'),
               ),
               const SizedBox(height: 6),
               Text(
@@ -244,8 +226,11 @@ class _AddAgentComputerPanelState extends State<AddAgentComputerPanel> {
                   ],
                 )
               else
-                _InviteField(
+                InvitePasteField(
+                  fieldKey: const Key('agents-add-invite'),
+                  pasteKey: const Key('agents-add-paste'),
                   controller: _field,
+                  autofocus: true,
                   onChanged: _edit,
                   onPaste: () => unawaited(_paste()),
                 ),
@@ -318,71 +303,6 @@ class _AddAgentComputerPanelState extends State<AddAgentComputerPanel> {
           ),
         );
       },
-    );
-  }
-}
-
-/// Where an invitation is pasted or typed, with Paste at its corner.
-class _InviteField extends StatelessWidget {
-  const _InviteField({
-    required this.controller,
-    required this.onChanged,
-    required this.onPaste,
-  });
-
-  final TextEditingController controller;
-  final ValueChanged<String> onChanged;
-  final VoidCallback onPaste;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Stack(
-      children: [
-        TextField(
-          key: const Key('agents-add-invite'),
-          controller: controller,
-          autofocus: true,
-          minLines: 3,
-          maxLines: 3,
-          autocorrect: false,
-          enableSuggestions: false,
-          enableIMEPersonalizedLearning: false,
-          smartDashesType: SmartDashesType.disabled,
-          smartQuotesType: SmartQuotesType.disabled,
-          keyboardType: TextInputType.visiblePassword,
-          style: mono(fontSize: 13, height: 1.6),
-          decoration: InputDecoration(
-            fillColor: cardFieldFill(scheme),
-            contentPadding: const EdgeInsetsDirectional.fromSTEB(
-              14,
-              12,
-              96,
-              12,
-            ),
-          ),
-          onChanged: onChanged,
-        ),
-        PositionedDirectional(
-          top: 10,
-          end: 10,
-          child: OutlinedButton.icon(
-            key: const Key('agents-add-paste'),
-            style: OutlinedButton.styleFrom(
-              minimumSize: const Size(0, 30),
-              padding: const EdgeInsets.symmetric(horizontal: 10),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(kControlRadius),
-              ),
-              textStyle: buttonLabel(context, 12.5, weight: FontWeight.w400),
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            ),
-            onPressed: onPaste,
-            icon: const Icon(AppIcons.paste, size: AppIconSize.inline),
-            label: Text(context.l10n.paste),
-          ),
-        ),
-      ],
     );
   }
 }

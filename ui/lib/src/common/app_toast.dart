@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:pb_mapper_ui/src/theme/app_icons.dart';
 import 'package:pb_mapper_ui/src/theme/app_theme.dart';
 import 'package:pb_mapper_ui/src/theme/glass.dart';
@@ -41,6 +42,18 @@ void showToast(
     // No app to show it in: an outcome that arrived while the window was
     // closing. There is nobody left to tell.
   }
+}
+
+/// Copies [value], a secret or an address, and says so with [message],
+/// without showing it again in the toast as `copyText` would.
+Future<void> copySecret(
+  BuildContext context,
+  String value,
+  String message,
+) async {
+  await Clipboard.setData(ClipboardData(text: value));
+  if (!context.mounted) return;
+  showToast(context, message, kind: ToastKind.success);
 }
 
 class _Toast extends StatelessWidget {

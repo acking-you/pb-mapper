@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:pb_mapper_ui/l10n/app_localizations.dart';
 import 'package:pb_mapper_ui/src/common/app_toast.dart';
 import 'package:pb_mapper_ui/src/common/l10n_extension.dart';
@@ -10,11 +9,11 @@ import 'package:pb_mapper_ui/src/theme/app_theme.dart';
 import 'package:pb_mapper_ui/src/theme/fonts.dart';
 import 'package:pb_mapper_ui/src/theme/metrics.dart';
 import 'package:pb_mapper_ui/src/theme/motion.dart';
-import 'package:pb_mapper_ui/src/widgets/surfaces.dart';
+import 'package:pb_mapper_ui/src/widgets/status.dart';
 
 /// What the AI agents section's cards share: the words for a refusal, a
-/// switch that waits, advanced settings folded away, a notice with its
-/// action, and a well for an address or a secret.
+/// state chip, a switch that waits, advanced settings folded away, a notice
+/// with its action, and a well for an address or a secret.
 
 /// What [error] means, in the section's words: the FFI's code where this
 /// page knows it, else its message. [port] names the port an
@@ -57,17 +56,14 @@ String agentStartError(
     ? message
     : agentErrorText(l10n, DesktopCallException(code, message), port: port);
 
-/// Why one way to a computer did not answer.
-String agentProbeReason(AppLocalizations l10n, ComputerUseProbe probe) {
-  final code = probe.code;
-  final message = probe.message;
-  if (code == null) return message ?? l10n.agentsErrorUnreachable;
-  return agentErrorText(l10n, DesktopCallException(code, message ?? ''));
-}
-
-/// What one way to a computer answered, in a line.
+/// What one way to a computer answered, in a line, and why it did not.
 String agentProbeResult(AppLocalizations l10n, ComputerUseProbe probe) {
-  if (!probe.ok) return agentProbeReason(l10n, probe);
+  if (!probe.ok) {
+    final code = probe.code;
+    final message = probe.message;
+    if (code == null) return message ?? l10n.agentsErrorUnreachable;
+    return agentErrorText(l10n, DesktopCallException(code, message ?? ''));
+  }
   final detail = [?_osName(probe.os), ?probe.hostname].join(' · ');
   return detail.isEmpty ? l10n.agentsProbeOk : l10n.agentsProbeOkOn(detail);
 }
@@ -108,15 +104,34 @@ String maskToken(String token) {
       : '$bullets${token.substring(token.length - 4)}';
 }
 
-/// Copies [value], a secret or an address, and says so without showing it
-/// again.
-Future<void> copyForAgents(
-  BuildContext context,
-  String value,
-  String message,
-) async {
-  await Clipboard.setData(ClipboardData(text: value));
-  if (context.mounted) showToast(context, message, kind: ToastKind.success);
+/// The chip by a card's title for what its switch turns on: On while it
+/// runs, Failed when it is on and did not start, [pending] while it is on
+/// and waits, and Off.
+Widget agentStateChip(
+  BuildContext context, {
+  required Key key,
+  required bool enabled,
+  required bool running,
+  required bool failed,
+  required String pending,
+  bool pulsing = false,
+}) {
+  final l10n = context.l10n;
+  final scheme = Theme.of(context).colorScheme;
+  final (color, label) = running
+      ? (successColor(scheme), l10n.agentsStateOn)
+      : enabled && failed
+      ? (scheme.error, l10n.agentsStateFailed)
+      : enabled
+      ? (cautionColor(scheme), pending)
+      : (onSurfaceMuted(scheme), l10n.agentsStateOff);
+  return StatusChip(
+    key: key,
+    color: color,
+    label: label,
+    inkLabel: running,
+    pulsing: pulsing,
+  );
 }
 
 /// A setting that is on or off: its name, what it does under it, and while
@@ -478,67 +493,6 @@ class AgentWell extends StatelessWidget {
           ),
         );
       },
-    );
-  }
-}
-
-/// The card every part of the section sits on: a title with its icon and
-/// state, then its body.
-class AgentCard extends StatelessWidget {
-  const AgentCard({
-    super.key,
-    required this.title,
-    required this.icon,
-    required this.child,
-    this.trailing,
-  });
-
-  final String title;
-  final IconData icon;
-  final Widget? trailing;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return RaisedSurface(
-      radius: kCardRadius,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 18, 20, 18),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
-              children: [
-                Icon(
-                  icon,
-                  size: AppIconSize.button,
-                  color: scheme.onSurfaceVariant,
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    title,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-                if (trailing case final trailing?) ...[
-                  const SizedBox(width: 10),
-                  trailing,
-                ],
-              ],
-            ),
-            const SizedBox(height: 12),
-            child,
-          ],
-        ),
-      ),
     );
   }
 }

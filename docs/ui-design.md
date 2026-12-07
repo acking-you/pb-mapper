@@ -738,14 +738,20 @@ CPU and memory without starting tunnels or reading settings.
   `remote_text_input_test.dart`, `remote_surface_test.dart`.
 - AI agents, against the desktop fake's computer use
   (`test/fake_computer_use.dart`), which rides on its desktop host as Rust's
-  does: `computer_use_store_test.dart` (one restore at start, nothing asked
-  on a phone, writes that keep each other's changes, a read that began
-  before a change dropped, a port in use, Rust's events, reading on a clock
-  only while watched) and `agents_page_test.dart` (agent access and its
-  snippets with the token, a blocked host and the action that clears it,
-  adding by invitation, testing, previewing and removing a computer, the
-  open session offered to agents, nothing overflowing at 320 px in Chinese).
-  Their previews are the `ai agents` group of `preview_test.dart`.
+  does, and refuses what Rust refuses: `computer_use_store_test.dart` (one
+  restore at start, nothing asked on a phone, what the ops send and read
+  in Rust's own shapes, writes that keep each other's changes, a read that
+  began before a change dropped, a check dropped with its computer, a
+  session offered until its computer is listed and again once it is
+  removed, Rust's events, reading on a clock only while watched) and
+  `agents_page_test.dart` (agent access, its token reset and its snippets
+  with the token, a port in use, a blocked host and the action that clears
+  each block, a share that fails, a computer that cannot share, adding by
+  invitation, testing, previewing and removing a computer, added computers
+  the secure storage will not unlock, the open session offered to agents,
+  what a platform without a host shows, nothing overflowing in the
+  narrowest window in Chinese). Their previews are the `ai agents` group
+  of `preview_test.dart`.
 
 To look at the design without a device, render the pages with their real
 typefaces to PNGs:

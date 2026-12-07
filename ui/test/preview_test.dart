@@ -774,19 +774,6 @@ void main() {
       await _capture(tester, 'remote_agents_blocked');
       await finish(tester);
     });
-
-    _preview('phone agents zh', (tester) async {
-      await pumpApp(
-        tester,
-        agentsApi(),
-        page: AppPage.remote,
-        size: const Size(390, 3000),
-        locale: const Locale('zh'),
-        vault: previewComputers(),
-      );
-      await _capture(tester, 'phone_agents_zh');
-      await finish(tester);
-    });
   });
 
   group('remote desktop', () {

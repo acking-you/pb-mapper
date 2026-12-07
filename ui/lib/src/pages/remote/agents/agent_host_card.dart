@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
-import 'package:pb_mapper_ui/l10n/app_localizations.dart';
 import 'package:pb_mapper_ui/src/common/app_toast.dart';
 import 'package:pb_mapper_ui/src/common/l10n_extension.dart';
 import 'package:pb_mapper_ui/src/ffi/desktop_api.dart';
@@ -16,7 +15,6 @@ import 'package:pb_mapper_ui/src/state/desktop_store.dart';
 import 'package:pb_mapper_ui/src/theme/app_icons.dart';
 import 'package:pb_mapper_ui/src/theme/app_theme.dart';
 import 'package:pb_mapper_ui/src/theme/fonts.dart';
-import 'package:pb_mapper_ui/src/widgets/status.dart';
 import 'package:pb_mapper_ui/src/widgets/surfaces.dart';
 
 /// Whether agents may use this computer: the switch, why it cannot run when
@@ -56,10 +54,18 @@ class _AgentHostCardState extends State<AgentHostCard> {
         final host = computerUse.host;
         final blocked = host.blocked;
         final invitation = host.invitation;
-        return AgentCard(
+        return GroupCard(
           title: l10n.hostThisComputer,
           icon: AppIcons.computer,
-          trailing: _stateChip(l10n, scheme, host),
+          padding: const EdgeInsets.fromLTRB(20, 18, 20, 18),
+          trailing: agentStateChip(
+            context,
+            key: const Key('agents-host-state'),
+            enabled: host.enabled,
+            running: host.running,
+            failed: host.error != null,
+            pending: l10n.agentsStateWaiting,
+          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -103,26 +109,6 @@ class _AgentHostCardState extends State<AgentHostCard> {
           ),
         );
       },
-    );
-  }
-
-  static Widget _stateChip(
-    AppLocalizations l10n,
-    ColorScheme scheme,
-    ComputerUseHost host,
-  ) {
-    final (color, label) = host.running
-        ? (successColor(scheme), l10n.agentsStateOn)
-        : host.enabled && host.error != null
-        ? (scheme.error, l10n.agentsStateFailed)
-        : host.enabled
-        ? (cautionColor(scheme), l10n.agentsStateWaiting)
-        : (onSurfaceMuted(scheme), l10n.agentsStateOff);
-    return StatusChip(
-      key: const Key('agents-host-state'),
-      color: color,
-      label: label,
-      inkLabel: host.running,
     );
   }
 }
@@ -239,7 +225,7 @@ class _Invitation extends StatelessWidget {
               icon: AppIcons.copy,
               label: l10n.copy,
               onPressed: () => unawaited(
-                copyForAgents(context, invitation, l10n.agentsInviteCopied),
+                copySecret(context, invitation, l10n.agentsInviteCopied),
               ),
             ),
           ],
@@ -385,7 +371,6 @@ class _BlockedNoticeState extends State<_BlockedNotice> {
           onPressed: () => unawaited(_shareFromApp(desktop)),
         ),
       ),
-      ComputerUseBlock.unsupported => (l10n.agentsBlockedUnsupported, null),
       ComputerUseBlock.other => (l10n.agentsBlockedOther, null),
     };
     return AgentNotice(

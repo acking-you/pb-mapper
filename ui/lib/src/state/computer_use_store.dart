@@ -31,7 +31,7 @@ class ComputerUseStore extends ChangeNotifier {
   ComputerUseStore({
     required this.api,
     required Stream<StateChange> changes,
-    ValueListenable<DesktopHostView>? hostView,
+    required ValueListenable<DesktopHostView> hostView,
     this.interval = const Duration(seconds: 10),
     bool? platformSupported,
   }) : _changes = changes,
@@ -43,7 +43,7 @@ class ComputerUseStore extends ChangeNotifier {
 
   final ComputerUseApi api;
   final Stream<StateChange> _changes;
-  final ValueListenable<DesktopHostView>? _hostView;
+  final ValueListenable<DesktopHostView> _hostView;
 
   /// How often the status is read while something shows it.
   final Duration interval;
@@ -59,15 +59,6 @@ class ComputerUseStore extends ChangeNotifier {
   ComputerUseHost get host => _status.host;
   ComputerUseGateway get gateway => _status.gateway;
   List<AgentComputer> get computers => _status.computers;
-
-  /// The status has been read, or this platform has none.
-  bool loaded = false;
-
-  /// The AI agents section shows: this computer can do something for them.
-  bool get available => _status.supported.any;
-
-  /// Why the status could not be read, last time; the last one read stays.
-  String? readError;
 
   final _busy = <Object, int>{};
   final _checks = <String, ComputerUseCheck>{};
@@ -112,35 +103,25 @@ class ComputerUseStore extends ChangeNotifier {
   Future<void> start() async {
     if (_started || _disposed) return;
     _started = true;
-    if (!platformSupported) {
-      loaded = true;
-      _notify();
-      return;
-    }
+    if (!platformSupported) return;
     _subscription = ChangeSubscription.listen(_changes, {
       StateChangeKind.computerUse,
       StateChangeKind.desktopHost,
     }, (_) => unawaited(refresh()));
-    final hostView = _hostView;
-    if (hostView != null) {
-      _hostKey = _keyOf(hostView.value);
-      hostView.addListener(_onHostView);
-    }
+    _hostKey = _keyOf(_hostView.value);
+    _hostView.addListener(_onHostView);
     try {
       final restored = await api.computerUseRestore();
       if (_disposed) return;
       _generation++;
       _apply(restored);
       _notify();
-    } on DesktopCallException catch (error) {
+    } catch (error) {
       if (_disposed) return;
-      if (error.code == 'UNSUPPORTED') {
+      if (_isUnsupported(error)) {
         _unsupported();
         return;
       }
-      debugPrint('Restoring computer use failed: $error');
-      await refresh();
-    } catch (error) {
       debugPrint('Restoring computer use failed: $error');
       await refresh();
     }
@@ -162,14 +143,14 @@ class ComputerUseStore extends ChangeNotifier {
   /// What the host view says of sharing changed: agents' use of this
   /// computer starts or stops with it.
   void _onHostView() {
-    final key = _keyOf(_hostView?.value);
+    final key = _keyOf(_hostView.value);
     if (key == _hostKey) return;
     _hostKey = key;
     unawaited(refresh());
   }
 
-  static Object? _keyOf(DesktopHostView? v) =>
-      v == null ? null : (v.sharing, v.controlAllowed, v.background, v.service);
+  static Object _keyOf(DesktopHostView v) =>
+      (v.sharing, v.controlAllowed, v.background, v.service);
 
   /// Read the status again. One read at a time; one asked for meanwhile
   /// runs after it.
@@ -184,16 +165,11 @@ class ComputerUseStore extends ChangeNotifier {
     try {
       final read = await api.computerUseStatus();
       if (!_disposed && generation == _generation) _apply(read);
-    } on DesktopCallException catch (error) {
-      if (!_disposed && generation == _generation) {
-        if (error.code == 'UNSUPPORTED') {
-          _unsupported();
-        } else {
-          readError = error.message.isEmpty ? error.code : error.message;
-        }
-      }
     } catch (error) {
-      if (!_disposed && generation == _generation) readError = '$error';
+      // Any other refusal leaves what was read last.
+      if (!_disposed && generation == _generation && _isUnsupported(error)) {
+        _unsupported();
+      }
     } finally {
       _reading = false;
       _notify();
@@ -204,6 +180,9 @@ class ComputerUseStore extends ChangeNotifier {
     }
   }
 
+  static bool _isUnsupported(Object error) =>
+      error is DesktopCallException && error.code == 'UNSUPPORTED';
+
   void _unsupported() {
     _generation++;
     _apply(ComputerUseStatus.none);
@@ -211,8 +190,6 @@ class ComputerUseStore extends ChangeNotifier {
   }
 
   void _apply(ComputerUseStatus next) {
-    loaded = true;
-    readError = null;
     _status = next;
     _checks.removeWhere((id, _) => next.computer(id) == null);
     // A computer removed since is offered again while its session shows.
@@ -267,16 +244,17 @@ class ComputerUseStore extends ChangeNotifier {
   /// Adds the computer the remote-desktop viewer shows now, the viewer
   /// session [session] as the page tells sessions apart.
   Future<void> addSession({required String session, String? name}) async {
-    var before = const <String>{};
+    String? added;
     try {
-      await _write('computers', ComputerUseAction.session, () {
-        before = {for (final c in _status.computers) c.id};
-        return api.computerUseAddSession(name: name);
+      await _write('computers', ComputerUseAction.session, () async {
+        final next = await api.computerUseAddSession(name: name);
+        // Rust lists the added computers last, the new one after the rest:
+        // read from its own answer, which no other read can have replaced.
+        final last = next.computers.lastOrNull;
+        if (last?.source == AgentComputerSource.added) added = last?.id;
+        return next;
       });
-      _sessionsAdded[session] = _status.computers
-          .where((c) => !before.contains(c.id))
-          .firstOrNull
-          ?.id;
+      _sessionsAdded[session] = added;
     } on DesktopCallException catch (error) {
       // Listed already: there is nothing left to offer.
       if (error.code == 'ALREADY_EXISTS') _sessionsAdded[session] = null;
@@ -306,9 +284,9 @@ class ComputerUseStore extends ChangeNotifier {
       });
 
   /// A screenshot of the computer [id], as an agent would get it.
-  Future<ComputerUsePreview> preview(String id, {int maxSize = 960}) {
+  Future<ComputerUsePreview> preview(String id) {
     final key = ('preview', id);
-    return _busyWhile(key, () => api.computerUsePreview(id, maxSize: maxSize));
+    return _busyWhile(key, () => api.computerUsePreview(id, maxSize: 960));
   }
 
   Future<void> _write(
@@ -359,7 +337,7 @@ class ComputerUseStore extends ChangeNotifier {
     _disposed = true;
     _timer?.cancel();
     _subscription?.cancel();
-    _hostView?.removeListener(_onHostView);
+    _hostView.removeListener(_onHostView);
     super.dispose();
   }
 }

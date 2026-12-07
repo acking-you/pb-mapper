@@ -48,15 +48,6 @@ class ComputerUseSupport {
   bool get any => host || gateway;
 
   static const none = ComputerUseSupport();
-
-  @override
-  bool operator ==(Object other) =>
-      other is ComputerUseSupport &&
-      other.host == host &&
-      other.gateway == gateway &&
-      other.remember == remember;
-  @override
-  int get hashCode => Object.hash(host, gateway, remember);
 }
 
 /// Why agents cannot use this computer now.
@@ -71,10 +62,9 @@ enum ComputerUseBlock {
   /// The background service shares it, where agents cannot reach it.
   backgroundService,
 
-  /// This computer cannot do it at all.
-  unsupported,
-
-  /// A reason this build does not know.
+  /// A reason this build does not know; also `unsupported`, which Rust says
+  /// only where this computer cannot serve agents and the page shows no
+  /// host card.
   other;
 
   static ComputerUseBlock? parse(Object? raw) => switch (raw) {
@@ -82,7 +72,6 @@ enum ComputerUseBlock {
     'no_desktop_host' => noDesktopHost,
     'view_only' => viewOnly,
     'background_service' => backgroundService,
-    'unsupported' => unsupported,
     _ => other,
   };
 }
@@ -137,36 +126,6 @@ class ComputerUseHost {
   /// Why it did not start, in Rust's words, and the FFI code the page
   /// words it by.
   final String? error, errorCode;
-
-  @override
-  bool operator ==(Object other) =>
-      other is ComputerUseHost &&
-      other.enabled == enabled &&
-      other.running == running &&
-      other.service == service &&
-      other.invitation == invitation &&
-      other.shell == shell &&
-      other.files == files &&
-      other.blocked == blocked &&
-      other.error == error &&
-      other.errorCode == errorCode;
-  @override
-  int get hashCode => Object.hash(
-    enabled,
-    running,
-    service,
-    invitation,
-    shell,
-    files,
-    blocked,
-    error,
-    errorCode,
-  );
-
-  @override
-  String toString() =>
-      'ComputerUseHost(enabled: $enabled, running: $running, '
-      'invitation: ${invitation == null ? 'none' : 'redacted'})';
 }
 
 /// The endpoint agents on this computer connect to: MCP and REST on
@@ -216,26 +175,6 @@ class ComputerUseGateway {
 
   /// REST lives under `/v1` of [url].
   String? get restUrl => url == null ? null : '$url/v1';
-
-  @override
-  bool operator ==(Object other) =>
-      other is ComputerUseGateway &&
-      other.enabled == enabled &&
-      other.running == running &&
-      other.port == port &&
-      other.url == url &&
-      other.mcpUrl == mcpUrl &&
-      other.token == token &&
-      other.error == error &&
-      other.errorCode == errorCode;
-  @override
-  int get hashCode =>
-      Object.hash(enabled, running, port, url, mcpUrl, token, error, errorCode);
-
-  @override
-  String toString() =>
-      'ComputerUseGateway(enabled: $enabled, running: $running, '
-      'port: $port, token: ${token == null ? 'none' : 'redacted'})';
 }
 
 /// Where a computer agents can use comes from.
@@ -302,18 +241,6 @@ class AgentComputer {
 
   /// Only what was added here is renamed or removed here.
   bool get editable => source == AgentComputerSource.added;
-
-  @override
-  bool operator ==(Object other) =>
-      other is AgentComputer &&
-      other.id == id &&
-      other.name == name &&
-      other.source == source &&
-      other.native == native &&
-      other.desktop == desktop &&
-      other.connected == connected;
-  @override
-  int get hashCode => Object.hash(id, name, source, native, desktop, connected);
 }
 
 /// `computer_use_status`, which every change answers too.
@@ -363,23 +290,6 @@ class ComputerUseStatus {
     }
     return null;
   }
-
-  @override
-  bool operator ==(Object other) =>
-      other is ComputerUseStatus &&
-      other.supported == supported &&
-      other.host == host &&
-      other.gateway == gateway &&
-      listEquals(other.computers, computers) &&
-      other.addedUnavailable == addedUnavailable;
-  @override
-  int get hashCode => Object.hash(
-    supported,
-    host,
-    gateway,
-    Object.hashAll(computers),
-    addedUnavailable,
-  );
 }
 
 /// Which way agents reach a computer, as a check found it.
@@ -452,7 +362,6 @@ class ComputerUseCheck {
 class ComputerUsePreview {
   const ComputerUsePreview({
     required this.bytes,
-    this.format = 'png',
     this.width = 0,
     this.height = 0,
     this.tier = ComputerUsePath.native,
@@ -462,15 +371,13 @@ class ComputerUsePreview {
   factory ComputerUsePreview.fromJson(Map<String, dynamic> json) =>
       ComputerUsePreview(
         bytes: base64Decode(_text(json['data']) ?? ''),
-        format: _text(json['format']) ?? 'png',
         width: _int(json['width']) ?? 0,
         height: _int(json['height']) ?? 0,
         tier: ComputerUsePath.parse(json['tier']),
       );
 
-  /// The encoded picture, `jpeg` or `png` as [format] says.
+  /// The encoded picture, JPEG or PNG.
   final Uint8List bytes;
-  final String format;
   final int width, height;
 
   /// The way it was taken: [ComputerUsePath.native] or the remote desktop.

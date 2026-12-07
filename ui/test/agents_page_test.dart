@@ -64,9 +64,16 @@ void main() {
     ]);
     expect(_text(tester, _key('agents-mcp-url')), 'http://127.0.0.1:47391/mcp');
     expect(_text(tester, _key('agents-rest-url')), 'http://127.0.0.1:47391/v1');
-    final token = api.desktop.computerUse.token;
-    expect(find.textContaining(token), findsNothing);
+    final first = api.desktop.computerUse.token;
+    expect(find.textContaining(first), findsNothing);
     await _tap(tester, 'agents-token-show');
+    expect(_text(tester, _key('agents-token')), first);
+    // A new token, after asking: the one shown is the new one.
+    await _tap(tester, 'agents-token-reset');
+    await _tap(tester, 'confirm-destructive');
+    expect(api.desktop.ops, contains('computer_use_reset_token'));
+    final token = api.desktop.computerUse.token;
+    expect(token, isNot(first));
     expect(_text(tester, _key('agents-token')), token);
     await _tap(tester, 'agents-token-show');
     expect(find.textContaining(token), findsNothing);

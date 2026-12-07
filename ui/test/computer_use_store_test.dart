@@ -1,16 +1,13 @@
 import 'dart:async';
-import 'dart:io' show Directory;
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pb_mapper_ui/src/common/state_change.dart';
 import 'package:pb_mapper_ui/src/ffi/desktop_api.dart';
-import 'package:pb_mapper_ui/src/state/app_store.dart';
 import 'package:pb_mapper_ui/src/state/computer_use_store.dart';
 
 import 'fake_desktop_api.dart';
-import 'fake_pb_mapper_api.dart';
-import 'fake_remote_computer_vault.dart';
 
 /// A desktop fake whose status reads can be held, answering what the state
 /// was when they were asked, as a read Rust answered before a change landed.
@@ -23,6 +20,57 @@ class _HeldReads extends FakeDesktopApi {
     calls.add(('computer_use_status', const {}));
     await hold?.future;
     return asked;
+  }
+}
+
+/// The ops as Rust answers them, recording what was sent: the wire that the
+/// desktop fake, which answers in Dart types, never crosses.
+class _Wire with ComputerUseCalls {
+  final ops = <String>[];
+  final args = <Map<String, Object?>>[];
+
+  static final picture = Uint8List.fromList([0xff, 0xd8, 0xff, 0xe0, 0x00]);
+
+  static const status = '''
+{"supported":{"host":true,"gateway":true,"remember":true},
+ "host":{"enabled":true,"running":false,"service":null,"invitation":null,
+   "shell":true,"files":false,"blocked":"background_service","error":"x",
+   "error_code":"TIMEOUT"},
+ "gateway":{"enabled":true,"running":true,"port":47400,
+   "url":"http://127.0.0.1:47400","mcp_url":"http://127.0.0.1:47400/mcp",
+   "token":"tok","error":null,"error_code":null},
+ "computers":[
+   {"id":"this","name":"studio","source":"this","native":true,
+    "desktop":true,"connected":true},
+   {"id":"0123456789abcdef0123456789abcdef","name":"Office",
+    "source":"remembered","native":false,"desktop":true,"connected":false}],
+ "added":"unavailable"}''';
+
+  static const check = '''
+{"path":"desktop",
+ "native":{"ok":false,"code":"TIMEOUT","message":"no answer within 30 s",
+   "os":null,"hostname":null},
+ "desktop":{"ok":true,"code":null,"message":null}}''';
+
+  @override
+  Future<Map<String, dynamic>> computerUseCall(
+    String op, [
+    Map<String, Object?> args = const {},
+  ]) async {
+    ops.add(op);
+    this.args.add(args);
+    final answer = switch (op) {
+      'computer_use_check' => check,
+      'computer_use_preview' => jsonEncode({
+        'format': 'jpeg',
+        'data': base64Encode(picture),
+        'width': 640,
+        'height': 360,
+        'tier': 'native',
+      }),
+      _ => status,
+    };
+    return jsonDecode(answer) as Map<String, dynamic>;
   }
 }
 
@@ -62,32 +110,108 @@ void main() {
   int count(FakeDesktopApi api, String op) =>
       api.ops.where((o) => o == op).length;
 
-  test(
-    'restores what was saved once, at start, and shows what it answers',
-    () async {
-      final api = FakeDesktopApi();
-      api.computerUse
-        ..supportAll()
-        ..gatewayEnabled = true;
-      final s = store(api);
-      expect(s.loaded, isFalse);
-      await s.start();
-      await s.start();
-      expect(count(api, 'computer_use_restore'), 1);
-      expect(s.loaded, isTrue);
-      expect(s.available, isTrue);
-      expect(s.gateway.running, isTrue);
-      expect(s.gateway.mcpUrl, 'http://127.0.0.1:47391/mcp');
-    },
-  );
+  test('start restores once; a library without computer use hides the '
+      'section', () async {
+    final api = FakeDesktopApi();
+    api.computerUse.supportAll();
+    final s = store(api);
+    await s.start();
+    await s.start();
+    expect(count(api, 'computer_use_restore'), 1);
+    expect(s.status.supported.any, isTrue);
 
-  test('status says when the added computers cannot be read', () {
-    final read = ComputerUseStatus.fromJson(const {'added': 'available'});
-    final refused = ComputerUseStatus.fromJson(const {'added': 'unavailable'});
-    expect(read.addedUnavailable, isFalse);
-    expect(refused.addedUnavailable, isTrue);
-    expect(refused, isNot(read));
-    expect(ComputerUseStatus.fromJson(const {}).addedUnavailable, isFalse);
+    final without = FakeDesktopApi();
+    without.computerUse.supportAll();
+    without.failNext('computer_use_restore', 'UNSUPPORTED');
+    final t = store(without);
+    await t.start();
+    expect(t.status.supported.any, isFalse);
+  });
+
+  test('the ops send and read what Rust does', () async {
+    final wire = _Wire();
+    final status = await wire.computerUseStatus();
+    expect(wire.ops.single, 'computer_use_status');
+    expect(status.supported.host, isTrue);
+    expect(status.supported.gateway, isTrue);
+    expect(status.supported.remember, isTrue);
+    final host = status.host;
+    expect(host.enabled, isTrue);
+    expect(host.running, isFalse);
+    expect(host.service, isNull);
+    expect(host.invitation, isNull);
+    expect(host.shell, isTrue);
+    expect(host.files, isFalse);
+    expect(host.blocked, ComputerUseBlock.backgroundService);
+    expect(host.error, 'x');
+    expect(host.errorCode, 'TIMEOUT');
+    final gateway = status.gateway;
+    expect(gateway.running, isTrue);
+    expect(gateway.port, 47400);
+    expect(gateway.url, 'http://127.0.0.1:47400');
+    expect(gateway.mcpUrl, 'http://127.0.0.1:47400/mcp');
+    expect(gateway.restUrl, 'http://127.0.0.1:47400/v1');
+    expect(gateway.token, 'tok');
+    expect(gateway.errorCode, isNull);
+    expect(status.computers.map((c) => c.source), [
+      AgentComputerSource.thisComputer,
+      AgentComputerSource.remembered,
+    ]);
+    expect(status.computers.first.connected, isTrue);
+    final office = status.computers.last;
+    expect(office.name, 'Office');
+    expect(office.native, isFalse);
+    expect(office.desktop, isTrue);
+    expect(office.connected, isFalse);
+    expect(status.addedUnavailable, isTrue);
+    // Said only where no host card shows.
+    expect(ComputerUseBlock.parse('unsupported'), ComputerUseBlock.other);
+
+    final check = await wire.computerUseCheck(office.id);
+    expect(wire.args.last, {'id': office.id});
+    expect(check.path, ComputerUsePath.desktop);
+    expect(check.native.ok, isFalse);
+    expect(check.native.code, 'TIMEOUT');
+    expect(check.native.message, 'no answer within 30 s');
+    expect(check.desktop.ok, isTrue);
+
+    final preview = await wire.computerUsePreview(office.id, maxSize: 320);
+    expect(wire.args.last, {'id': office.id, 'max_size': 320});
+    expect(preview.bytes, _Wire.picture);
+    expect((preview.width, preview.height), (640, 360));
+    expect(preview.tier, ComputerUsePath.native);
+
+    Future<void> sends(
+      Future<void> call,
+      String op,
+      Map<String, Object?> args,
+    ) async {
+      await call;
+      expect(wire.ops.last, op);
+      expect(wire.args.last, args);
+    }
+
+    // No port unless one is given.
+    await sends(
+      wire.computerUseSetGateway(enabled: true),
+      'computer_use_set_gateway',
+      {'enabled': true},
+    );
+    await sends(
+      wire.computerUseSetGateway(enabled: true, port: 47400),
+      'computer_use_set_gateway',
+      {'enabled': true, 'port': 47400},
+    );
+    await sends(
+      wire.computerUseAdd('pbc1.x', name: 'Lab'),
+      'computer_use_add',
+      {'invitation': 'pbc1.x', 'name': 'Lab'},
+    );
+    await sends(
+      wire.computerUseSetHost(enabled: true, shell: false, files: true),
+      'computer_use_set_host',
+      {'enabled': true, 'shell': false, 'files': true},
+    );
   });
 
   test('a phone asks Rust nothing and shows nothing', () async {
@@ -98,19 +222,8 @@ void main() {
     s.watch();
     await s.refresh();
     expect(api.ops, isEmpty);
-    expect(s.loaded, isTrue);
-    expect(s.available, isFalse);
+    expect(s.status.supported.any, isFalse);
     s.unwatch();
-  });
-
-  test('a library without computer use hides the section', () async {
-    final api = FakeDesktopApi();
-    api.computerUse.supportAll();
-    api.failNext('computer_use_restore', 'UNSUPPORTED');
-    final s = store(api);
-    await s.start();
-    expect(s.loaded, isTrue);
-    expect(s.available, isFalse);
   });
 
   test(
@@ -133,76 +246,6 @@ void main() {
     },
   );
 
-  test(
-    'agents use this computer only while it is shared with control',
-    () async {
-      final api = FakeDesktopApi();
-      api.computerUse.supportAll();
-      final s = store(api);
-      await s.start();
-      await s.setHost(enabled: true);
-      expect(s.host.running, isFalse);
-      expect(s.host.blocked, ComputerUseBlock.noDesktopHost);
-
-      // Shared view-only, then with control: the host view says so, and the
-      // store reads again without waiting for an event.
-      api.hostSnapshot = const DesktopHostSnapshot(
-        host: DesktopHostStatus(service: 'desktop:studio'),
-      );
-      hostView.value = const DesktopHostView(loaded: true, sharing: true);
-      await pumpEventQueue();
-      expect(s.host.blocked, ComputerUseBlock.viewOnly);
-      api.hostSnapshot = const DesktopHostSnapshot(
-        host: DesktopHostStatus(
-          service: 'desktop:studio',
-          controlAllowed: true,
-        ),
-      );
-      hostView.value = const DesktopHostView(
-        loaded: true,
-        sharing: true,
-        controlAllowed: true,
-      );
-      await pumpEventQueue();
-      expect(s.host.running, isTrue);
-      expect(s.host.service, 'computer:studio');
-      expect(s.computers.single.source, AgentComputerSource.thisComputer);
-    },
-  );
-
-  test(
-    'a port another program holds is refused and leaves access off',
-    () async {
-      final api = FakeDesktopApi();
-      api.computerUse
-        ..supportAll()
-        ..portsInUse.add(47391);
-      final s = store(api);
-      await s.start();
-      await expectLater(
-        s.setGateway(enabled: true),
-        throwsA(
-          isA<DesktopCallException>().having(
-            (e) => e.code,
-            'code',
-            'ADDRESS_IN_USE',
-          ),
-        ),
-      );
-      await pumpEventQueue();
-      expect(s.gateway.enabled, isFalse);
-      expect(s.isBusy(ComputerUseAction.gateway), isFalse);
-
-      await s.setGateway(port: 47400);
-      await s.setGateway(enabled: true);
-      expect(api.argsOf('computer_use_set_gateway').last, {'enabled': true});
-      expect(s.gateway.url, 'http://127.0.0.1:47400');
-      final token = s.gateway.token;
-      await s.resetToken();
-      expect(s.gateway.token, isNot(token));
-    },
-  );
-
   test('a read that began before a change cannot undo it', () async {
     final api = _HeldReads();
     api.computerUse.supportAll();
@@ -217,74 +260,50 @@ void main() {
     expect(s.host.enabled, isTrue);
   });
 
-  test('a refused add says why and lists nothing; checks are kept while a '
-      'computer is listed', () async {
+  test("a computer's last check is dropped once it leaves the list", () async {
     final api = FakeDesktopApi();
     api.computerUse.supportAll();
+    final studio = api.computerUse.addComputer('Studio');
     final s = store(api);
     await s.start();
-    api.failNext('computer_use_add', 'INVALID_INVITATION');
-    await expectLater(
-      s.add('pbc1.studio.SECRET-TOKEN-0001'),
-      throwsA(
-        isA<DesktopCallException>().having(
-          (e) => e.code,
-          'code',
-          'INVALID_INVITATION',
-        ),
-      ),
-    );
-    expect(s.computers, isEmpty);
-
-    await s.add('pbc1.studio.SECRET-TOKEN-0001', name: 'Studio');
-    final studio = s.computers.single;
-    expect(studio.name, 'Studio');
-    expect(studio.native, isTrue);
-    await expectLater(
-      s.add('pbd1.studio.SECRET-TOKEN-0002'),
-      throwsA(
-        isA<DesktopCallException>().having(
-          (e) => e.code,
-          'code',
-          'ALREADY_EXISTS',
-        ),
-      ),
-    );
-
-    final found = await s.check(studio.id);
-    expect(found.path, ComputerUsePath.native);
-    expect(s.lastCheck(studio.id)?.native.ok, isTrue);
-    final picture = await s.preview(studio.id);
-    expect(picture.bytes, isNotEmpty);
-    expect(api.argsOf('computer_use_preview').single['max_size'], 960);
-
-    await s.rename(studio.id, 'Studio Mac');
-    expect(s.computers.single.name, 'Studio Mac');
+    await s.check(studio.id);
+    expect(s.lastCheck(studio.id), isNotNull);
     await s.remove(studio.id);
     expect(s.computers, isEmpty);
     expect(s.lastCheck(studio.id), isNull);
   });
 
-  test("a viewer session's computer is offered once it is added", () async {
+  test("a viewer session's computer is offered until it is listed, and again "
+      'once it is removed', () async {
     final api = FakeDesktopApi();
     api.computerUse.supportAll();
     final s = store(api);
     await s.start();
+    Matcher refused(String code) => throwsA(
+      isA<DesktopCallException>().having((e) => e.code, 'code', code),
+    );
+    // No viewer: the offer stays.
     await expectLater(
       s.addSession(session: 'office', name: 'Office PC'),
-      throwsA(
-        isA<DesktopCallException>().having((e) => e.code, 'code', 'NOT_FOUND'),
-      ),
+      refused('NOT_FOUND'),
     );
     expect(s.sessionAdded('office'), isFalse);
+
+    // Listed already: nothing is left to offer.
     api.viewerStatusValue = liveStatus();
-    await s.addSession(session: 'office', name: 'Office PC');
+    api.computerUse.addComputer('Office PC');
+    await s.refresh();
+    await expectLater(
+      s.addSession(session: 'office', name: 'Office PC'),
+      refused('ALREADY_EXISTS'),
+    );
     expect(s.sessionAdded('office'), isTrue);
-    expect(api.argsOf('computer_use_add_session'), [
-      {'name': 'Office PC'},
-      {'name': 'Office PC'},
-    ]);
-    expect(s.computers.single.desktop, isTrue);
+
+    // Added from its session, then removed: offered again.
+    await s.addSession(session: 'lab', name: 'Lab');
+    expect(s.sessionAdded('lab'), isTrue);
+    await s.remove(s.computers.singleWhere((c) => c.name == 'Lab').id);
+    expect(s.sessionAdded('lab'), isFalse);
   });
 
   test("Rust's change events read it again; a burst reads it once", () async {
@@ -305,28 +324,6 @@ void main() {
     changes.add(_change(StateChangeKind.services, 3));
     await Future<void>.delayed(const Duration(milliseconds: 250));
     expect(count(api, 'computer_use_status'), before + 1);
-  });
-
-  test("the computer-use event is no reason for the app's lists", () async {
-    final api = FakePbMapperApi();
-    final app = AppStore(
-      api: api,
-      changes: changes.stream,
-      vault: FakeRemoteComputerVault(),
-      thumbnailDir: () async => Directory.systemTemp,
-    );
-    addTearDown(app.dispose);
-    await app.start();
-    final change = StateChange.fromMap({
-      'kind': 'computerUse',
-      'origin': 'internal',
-      'seq': 1,
-    });
-    expect(change.kind, StateChangeKind.computerUse);
-    api.calls.clear();
-    changes.add(change);
-    await Future<void>.delayed(const Duration(milliseconds: 250));
-    expect(api.calls, isEmpty);
   });
 
   testWidgets('reads on a clock only while something shows it', (tester) async {
@@ -357,6 +354,7 @@ void main() {
     final s = ComputerUseStore(
       api: api,
       changes: changes.stream,
+      hostView: hostView,
       platformSupported: true,
     );
     await s.start();

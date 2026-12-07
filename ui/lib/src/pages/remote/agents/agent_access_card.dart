@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:pb_mapper_ui/l10n/app_localizations.dart';
 import 'package:pb_mapper_ui/src/common/app_toast.dart';
 import 'package:pb_mapper_ui/src/common/l10n_extension.dart';
 import 'package:pb_mapper_ui/src/ffi/desktop_api.dart';
@@ -14,7 +13,6 @@ import 'package:pb_mapper_ui/src/state/computer_use_store.dart';
 import 'package:pb_mapper_ui/src/theme/app_icons.dart';
 import 'package:pb_mapper_ui/src/theme/app_theme.dart';
 import 'package:pb_mapper_ui/src/theme/fonts.dart';
-import 'package:pb_mapper_ui/src/widgets/status.dart';
 import 'package:pb_mapper_ui/src/widgets/surfaces.dart';
 
 /// The endpoint on this computer that agents connect to: the switch, its
@@ -88,7 +86,7 @@ class _AgentAccessCardState extends State<AgentAccessCard> {
     final l10n = context.l10n;
     final port = int.tryParse(_port.text.trim());
     if (port == null || port < 1 || port > 65535) {
-      setState(() => _portError = l10n.agentsPortInvalid);
+      setState(() => _portError = l10n.localPortInvalid);
       return;
     }
     setState(() => _portError = null);
@@ -146,10 +144,20 @@ class _AgentAccessCardState extends State<AgentAccessCard> {
         final mcpUrl = gateway.mcpUrl, restUrl = gateway.restUrl;
         final token = gateway.token;
         final live = gateway.running && mcpUrl != null && restUrl != null;
-        return AgentCard(
+        return GroupCard(
           title: l10n.agentsAccessTitle,
           icon: AppIcons.agentEndpoint,
-          trailing: _stateChip(l10n, scheme, gateway),
+          padding: const EdgeInsets.fromLTRB(20, 18, 20, 18),
+          trailing: agentStateChip(
+            context,
+            key: const Key('agents-access-state'),
+            enabled: gateway.enabled,
+            running: gateway.running,
+            failed: gateway.error != null,
+            pending: l10n.agentsStateStarting,
+            pulsing:
+                gateway.enabled && !gateway.running && gateway.error == null,
+          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -240,7 +248,7 @@ class _AgentAccessCardState extends State<AgentAccessCard> {
             icon: AppIcons.copy,
             label: context.l10n.copy,
             onPressed: () => unawaited(
-              copyForAgents(context, url, context.l10n.agentsAddressCopied),
+              copySecret(context, url, context.l10n.agentsAddressCopied),
             ),
           ),
         ],
@@ -257,7 +265,7 @@ class _AgentAccessCardState extends State<AgentAccessCard> {
         AgentWellButton(
           key: const Key('agents-token-show'),
           icon: _showToken ? AppIcons.hide : AppIcons.show,
-          label: _showToken ? l10n.agentsTokenHide : l10n.agentsTokenShow,
+          label: _showToken ? l10n.hideSecret : l10n.showSecret,
           onPressed: () => setState(() => _showToken = !_showToken),
         ),
         AgentWellButton(
@@ -265,7 +273,7 @@ class _AgentAccessCardState extends State<AgentAccessCard> {
           icon: AppIcons.copy,
           label: l10n.copy,
           onPressed: () =>
-              unawaited(copyForAgents(context, token, l10n.agentsTokenCopied)),
+              unawaited(copySecret(context, token, l10n.agentsTokenCopied)),
         ),
         AgentWellButton(
           key: const Key('agents-token-reset'),
@@ -303,7 +311,7 @@ class _AgentAccessCardState extends State<AgentAccessCard> {
                   ],
                   style: mono(fontSize: 13.5),
                   decoration: InputDecoration(
-                    labelText: l10n.agentsPort,
+                    labelText: l10n.localPort,
                     errorText: _portError,
                     isDense: true,
                   ),
@@ -341,29 +349,6 @@ class _AgentAccessCardState extends State<AgentAccessCard> {
           ),
         ],
       ),
-    );
-  }
-
-  static Widget _stateChip(
-    AppLocalizations l10n,
-    ColorScheme scheme,
-    ComputerUseGateway gateway,
-  ) {
-    final starting =
-        gateway.enabled && !gateway.running && gateway.error == null;
-    final (color, label) = gateway.running
-        ? (successColor(scheme), l10n.agentsStateOn)
-        : gateway.enabled && gateway.error != null
-        ? (scheme.error, l10n.agentsStateFailed)
-        : starting
-        ? (cautionColor(scheme), l10n.agentsStateStarting)
-        : (onSurfaceMuted(scheme), l10n.agentsStateOff);
-    return StatusChip(
-      key: const Key('agents-access-state'),
-      color: color,
-      label: label,
-      inkLabel: gateway.running,
-      pulsing: starting,
     );
   }
 }
