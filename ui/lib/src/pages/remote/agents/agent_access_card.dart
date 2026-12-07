@@ -30,7 +30,7 @@ class _AgentAccessCardState extends State<AgentAccessCard> {
   ComputerUseStore? _store;
   int? _shownPort;
   String? _portError;
-  bool _more = false, _showToken = false;
+  bool _more = false, _showToken = false, _portTaken = false;
 
   @override
   void didChangeDependencies() {
@@ -43,7 +43,12 @@ class _AgentAccessCardState extends State<AgentAccessCard> {
   }
 
   /// The field follows the port Rust listens on, unless it is being edited.
+  /// A port another program holds is changed under More options: they open
+  /// once when that is found, and stay the owner's to fold.
   void _onStore() {
+    final taken = _store?.gateway.errorCode == 'ADDRESS_IN_USE';
+    if (taken && !_portTaken) _more = true;
+    _portTaken = taken;
     final port = _store?.gateway.port;
     if (port == null || port == _shownPort) return;
     final editing = _shownPort != null && _port.text.trim() != '$_shownPort';
@@ -192,6 +197,20 @@ class _AgentAccessCardState extends State<AgentAccessCard> {
                   key: const Key('agents-access-error'),
                   style: TextStyle(fontSize: 12.5, color: scheme.error),
                 ),
+                // Found taken at start, agents set up for this port may
+                // have sent the token to whatever holds it.
+                if (gateway.errorCode == 'ADDRESS_IN_USE') ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    l10n.agentsPortInUseHint,
+                    key: const Key('agents-access-error-hint'),
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      height: 1.5,
+                      color: quietText(scheme),
+                    ),
+                  ),
+                ],
               ],
               if (live) ...[
                 const SizedBox(height: 10),
@@ -225,8 +244,7 @@ class _AgentAccessCardState extends State<AgentAccessCard> {
               const SizedBox(height: 4),
               AgentMoreOptions(
                 toggleKey: const Key('agents-access-more'),
-                // A port another program holds is changed here.
-                open: _more || gateway.errorCode == 'ADDRESS_IN_USE',
+                open: _more,
                 onToggle: () => setState(() => _more = !_more),
                 child: _portEditor(context, store),
               ),

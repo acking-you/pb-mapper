@@ -44,8 +44,11 @@ pub enum CallError {
     Denied(DenyReason),
     /// The host answered with a failure.
     Remote(Failure),
-    /// The host broke the protocol.
+    /// The host broke the protocol before any request reached it.
     Protocol(&'static str),
+    /// The host took a request and answered what this agent cannot read:
+    /// it may have carried the request out.
+    Unreadable,
 }
 
 impl CallError {
@@ -88,6 +91,9 @@ impl CallError {
             Self::Protocol(what) => {
                 Failure::failed(format!("the computer broke the protocol: {what}"))
             }
+            Self::Unreadable => Failure::failed(
+                "the computer's answer cannot be read, so whether the request was carried out is unknown: look before repeating it",
+            ),
         }
     }
 }
@@ -100,6 +106,7 @@ impl std::fmt::Display for CallError {
             Self::Denied(reason) => write!(f, "the computer refused: {reason:?}"),
             Self::Remote(failure) => failure.fmt(f),
             Self::Protocol(what) => write!(f, "protocol error: {what}"),
+            Self::Unreadable => f.write_str("the computer's answer cannot be read"),
         }
     }
 }
@@ -346,7 +353,7 @@ impl Remote {
             }
             let mut conn = match slot.take() {
                 Some(conn) if read_only || conn.used.elapsed() <= STALE => conn,
-                _ => self.open().await?,
+                _ => self.opened().await?,
             };
             match exchange(&mut conn, json, data, wait).await {
                 Ok((json, binary)) => {
@@ -355,7 +362,7 @@ impl Remote {
                     return match serde_json::from_slice::<Outcome<T>>(&json) {
                         Ok(Outcome::Ok(value)) => Ok((value, binary)),
                         Ok(Outcome::Error(failure)) => Err(CallError::Remote(failure)),
-                        Err(_) => Err(CallError::Protocol("an unreadable reply")),
+                        Err(_) => Err(CallError::Unreadable),
                     };
                 }
                 Err(Broken { sent, error }) => {
@@ -373,9 +380,19 @@ impl Remote {
         })
     }
 
+    /// A new connection, for a request about to be sent on it: none when
+    /// the computer was let go of while it connected.
+    async fn opened(&self) -> Result<Conn, CallError> {
+        let conn = self.open().await?;
+        if self.closed.load(Ordering::Relaxed) {
+            return Err(CallError::Remote(let_go()));
+        }
+        Ok(conn)
+    }
+
     /// A connection of its own, spliced to local port `port` on the host.
     pub async fn forward(&self, port: u16) -> Result<Forwarded, CallError> {
-        let mut conn = self.open().await?;
+        let mut conn = self.opened().await?;
         let json = serde_json::to_vec(&Request::Forward(ForwardRequest { port }))
             .map_err(|_| CallError::Protocol("the request does not encode"))?;
         let (json, _) = exchange(&mut conn, &json, &[], HANDSHAKE)
@@ -390,7 +407,7 @@ impl Remote {
                 tunnel: conn._tunnel,
             }),
             Ok(Outcome::Error(failure)) => Err(CallError::Remote(failure)),
-            Err(_) => Err(CallError::Protocol("an unreadable reply")),
+            Err(_) => Err(CallError::Unreadable),
         }
     }
 }

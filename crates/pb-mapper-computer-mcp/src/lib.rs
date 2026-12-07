@@ -16,7 +16,7 @@ mod tools;
 pub use call::call;
 pub use reply::{Image, Part, Reply, mcp_result};
 pub use rpc::{INVALID_REQUEST, PARSE_ERROR, Scope, handle, rpc_error, version_supported};
-pub use tools::{LIST_COMPUTERS, catalogue, is_tool, shared_capture};
+pub use tools::{Catalogue, LIST_COMPUTERS, catalogue, is_tool, shared_capture};
 
 use pb_mapper_computer_agent::Driver;
 use serde_json::Value;
@@ -151,6 +151,7 @@ async fn next_line<R: AsyncBufRead + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[tokio::test]
     async fn an_oversized_line_is_skipped_to_its_end_and_no_further() {
@@ -169,10 +170,11 @@ mod tests {
     }
 
     /// One computer's tools, and a fleet's: the same tools, each naming
-    /// the computer it works, and the fleet's listing.
+    /// the computer it works, and the fleet's listing. Where captures are
+    /// shared, the schema asks for the capture a call is refused without.
     #[test]
     fn every_tool_has_a_schema_and_a_fleet_names_the_computer() {
-        let tools = catalogue(false);
+        let tools = catalogue(Catalogue::Own);
         assert!(tools.len() >= 15);
         for tool in &tools {
             assert!(tool["name"].as_str().is_some_and(|n| !n.is_empty()));
@@ -184,7 +186,7 @@ mod tests {
         names.dedup();
         assert_eq!(names.len(), tools.len());
 
-        let fleet = catalogue(true);
+        let fleet = catalogue(Catalogue::Fleet);
         assert_eq!(fleet.len(), tools.len() + 1);
         assert_eq!(fleet[0]["name"], LIST_COMPUTERS);
         assert!(!is_tool(LIST_COMPUTERS));
@@ -192,6 +194,33 @@ mod tests {
             let schema = &tool["inputSchema"];
             assert_eq!(schema["required"][0], "computer", "{tool}");
             assert_eq!(schema["properties"]["computer"]["type"], "string");
+        }
+
+        // What the schema requires is what a call is refused without.
+        let required = |listed: &[Value], name: &str| -> Vec<String> {
+            let tool = listed.iter().find(|tool| tool["name"] == name).unwrap();
+            let required = tool["inputSchema"]["required"].as_array().unwrap();
+            required
+                .iter()
+                .map(|key| key.as_str().unwrap().to_string())
+                .collect()
+        };
+        let shared = catalogue(Catalogue::Shared);
+        assert_eq!(shared.len(), tools.len());
+        for name in ["move_pointer", "drag"] {
+            assert!(!required(&tools, name).contains(&"capture".into()));
+            for listed in [&shared, &fleet] {
+                let required = required(listed, name);
+                assert!(required.contains(&"capture".into()), "{name}");
+                let mut arguments = serde_json::Map::new();
+                for key in required.iter().filter(|key| *key != "capture") {
+                    arguments.insert(key.clone(), json!(1));
+                }
+                assert!(shared_capture(name, &Value::Object(arguments.clone())).is_err());
+                arguments.insert("capture".into(), json!(1));
+                assert!(shared_capture(name, &Value::Object(arguments)).is_ok());
+            }
+            assert!(!required(&shared, name).contains(&"computer".into()));
         }
     }
 }

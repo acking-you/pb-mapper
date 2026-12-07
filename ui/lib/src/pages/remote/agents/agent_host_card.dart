@@ -260,12 +260,13 @@ class _BlockedNoticeState extends State<_BlockedNotice> {
   bool _busy = false;
 
   /// [action] on its button, which spins meanwhile; one that did not do it
-  /// says why here, where it was asked, not only in the host card above.
+  /// says why here under [failed], where it was asked, not only in the host
+  /// card above.
   Future<void> _run(
     DesktopStore desktop,
+    String failed,
     Future<bool> Function() action,
   ) async {
-    final l10n = context.l10n;
     setState(() => _busy = true);
     try {
       final done = await action();
@@ -273,7 +274,7 @@ class _BlockedNoticeState extends State<_BlockedNotice> {
       if (!done && error != null && mounted) {
         showToast(
           context,
-          l10n.agentsShareFailed,
+          failed,
           kind: ToastKind.error,
           description: '$error',
         );
@@ -313,7 +314,7 @@ class _BlockedNoticeState extends State<_BlockedNotice> {
       action: l10n.agentsShareFromAppAction,
     );
     if (!yes || !mounted) return;
-    await _run(desktop, () async {
+    await _run(desktop, l10n.agentsShareFailed, () async {
       await desktop.revokeTrust();
       return _share(desktop);
     });
@@ -342,8 +343,9 @@ class _BlockedNoticeState extends State<_BlockedNotice> {
                     ? l10n.hostStart
                     : l10n.hostShareNow,
                 busy: busy,
-                onPressed: () =>
-                    unawaited(_run(desktop, () => _share(desktop))),
+                onPressed: () => unawaited(
+                  _run(desktop, l10n.agentsShareFailed, () => _share(desktop)),
+                ),
               )
             : null,
       ),
@@ -358,8 +360,13 @@ class _BlockedNoticeState extends State<_BlockedNotice> {
           busy: busy,
           onPressed: v.permissions?.input == false
               ? null
-              : () =>
-                    unawaited(_run(desktop, () => desktop.allowControl(true))),
+              : () => unawaited(
+                  _run(
+                    desktop,
+                    l10n.agentsAllowControlFailed,
+                    () => desktop.allowControl(true),
+                  ),
+                ),
         ),
       ),
       ComputerUseBlock.backgroundService => (

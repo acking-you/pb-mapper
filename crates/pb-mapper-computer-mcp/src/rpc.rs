@@ -3,7 +3,7 @@
 
 use crate::call::call;
 use crate::reply::{Reply, mcp_result};
-use crate::tools::{COMPUTER, LIST_COMPUTERS, catalogue, is_tool, shared_capture};
+use crate::tools::{COMPUTER, Catalogue, LIST_COMPUTERS, catalogue, is_tool, shared_capture};
 use pb_mapper_computer_agent::Driver;
 use pb_mapper_computer_fleet::Fleet;
 use pb_mapper_computer_proto::Failure;
@@ -124,8 +124,11 @@ pub async fn handle(scope: Scope<'_>, message: Value) -> Option<Value> {
         }
         "ping" => rpc_result(id, json!({})),
         "tools/list" => {
-            let fleet = matches!(scope, Scope::Fleet(_));
-            rpc_result(id, json!({ "tools": catalogue(fleet) }))
+            let whose = match scope {
+                Scope::Fleet(_) => Catalogue::Fleet,
+                Scope::Computer(_) => Catalogue::Own,
+            };
+            rpc_result(id, json!({ "tools": catalogue(whose) }))
         }
         "tools/call" => {
             let name = params

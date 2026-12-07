@@ -38,15 +38,21 @@ impl Driver {
             }
         }
         let link = Arc::new(DesktopLink::connect(&self.client, invitation, self.connect).await?);
-        if self.closed() {
+        // Asked under the lock `close` takes the session under, after it
+        // said closed: a session kept here is one `close` then finds.
+        let replaced = {
+            let mut state = self.state();
+            if self.closed() {
+                None
+            } else {
+                state.link_used = Some(Instant::now());
+                Some(state.link.replace(Arc::clone(&link)))
+            }
+        };
+        let Some(replaced) = replaced else {
             // Let go of while it connected: nothing keeps the session.
             link.close().await;
             return Err(let_go());
-        }
-        let replaced = {
-            let mut state = self.state();
-            state.link_used = Some(Instant::now());
-            state.link.replace(Arc::clone(&link))
         };
         if let Some(stopped) = replaced {
             stopped.close().await;

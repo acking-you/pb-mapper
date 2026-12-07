@@ -118,7 +118,10 @@ mixin FakeComputerUse implements ComputerUseApi {
     final name = service.startsWith('desktop:')
         ? service.substring('desktop:'.length)
         : service;
-    final listening = s.supported.gateway && s.gatewayEnabled;
+    // As Rust at start: saved on, on a port another program holds, the
+    // endpoint does not run and status says why.
+    final taken = s.gatewayEnabled && s.portsInUse.contains(s.port);
+    final listening = s.supported.gateway && s.gatewayEnabled && !taken;
     final url = 'http://127.0.0.1:${s.port}';
     return ComputerUseStatus(
       supported: s.supported,
@@ -138,6 +141,8 @@ mixin FakeComputerUse implements ComputerUseApi {
         url: listening ? url : null,
         mcpUrl: listening ? '$url/mcp' : null,
         token: listening ? s.token : null,
+        error: taken ? '127.0.0.1:${s.port} is in use' : null,
+        errorCode: taken ? 'ADDRESS_IN_USE' : null,
       ),
       computers: [
         if (running)

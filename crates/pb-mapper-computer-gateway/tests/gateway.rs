@@ -373,6 +373,17 @@ async fn agents_holding_the_token_work_computers_over_rest_and_mcp() {
             .get("computer")
             .is_none()
     );
+    // The schema says what a call is refused without.
+    let pointer = tools["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "move_pointer")
+        .unwrap();
+    assert_eq!(
+        pointer["inputSchema"]["required"],
+        json!(["x", "y", "capture"])
+    );
     let shot = agent
         .post(
             "/v1/computers/box/tools/screenshot",

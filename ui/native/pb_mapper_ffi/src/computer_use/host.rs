@@ -152,13 +152,15 @@ async fn apply(handle: &PbMapperHandle) -> (bool, Option<CtlError>) {
     let settings = handle.state.lock().await.computer_use();
     let blocked = blocked(&share);
     let followed = follow(&mut lane, &cu.withdrawals, &share, blocked, &settings).await;
+    // Said before this computer leaves the fleet: a list being read
+    // meanwhile then sees it gone, and does not put it back.
+    *cu.this.lock() = followed.this;
     if followed.stopped {
         // The host agents were connected to is gone: so is their driver of
         // this computer, with connections that lead nowhere now. The list
         // read after this gives the host that serves now a new one.
         cu.fleet.remove(THIS).await;
     }
-    *cu.this.lock() = followed.this;
     (
         cu.update(|shown| shown.host = followed.view),
         followed.failure,

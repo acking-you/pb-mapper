@@ -19,9 +19,24 @@ struct Tool {
 
 static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(tools);
 
-/// The tools as `tools/list` shows them: one computer's, or with `fleet`,
-/// each taking the computer it works, and `list_computers` first.
-pub fn catalogue(fleet: bool) -> Vec<Value> {
+/// Whom a catalogue is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Catalogue {
+    /// One computer's own agent (stdio): pixels may leave their capture out.
+    Own,
+    /// Programs that name the computer in the address and share its
+    /// captures with other agents (REST).
+    Shared,
+    /// A fleet's agents (MCP): each tool takes the computer it works, and
+    /// `list_computers` comes first.
+    Fleet,
+}
+
+/// The tools as `tools/list` and `GET /v1/tools` show them. Where captures
+/// are shared, the schema asks for what `shared_capture` refuses a call
+/// without.
+pub fn catalogue(whose: Catalogue) -> Vec<Value> {
+    let fleet = whose == Catalogue::Fleet;
     let mut listed = Vec::with_capacity(TOOLS.len() + 1);
     if fleet {
         listed.push(json!({
@@ -32,26 +47,28 @@ pub fn catalogue(fleet: bool) -> Vec<Value> {
     }
     for tool in TOOLS.iter() {
         let mut input = tool.input.clone();
-        if fleet {
-            let pixels = PIXEL_TOOLS.contains(&tool.name);
-            if let Some(properties) = input.get_mut("properties").and_then(Value::as_object_mut) {
+        let pixels = whose != Catalogue::Own && PIXEL_TOOLS.contains(&tool.name);
+        if let Some(properties) = input.get_mut("properties").and_then(Value::as_object_mut) {
+            if fleet {
                 properties.insert(
                     COMPUTER.into(),
                     json!({ "type": "string", "description": "The computer to work: an id or name from list_computers" }),
                 );
-                if pixels {
-                    properties.insert(
-                        CAPTURE.into(),
-                        json!({ "type": "integer", "description": "The capture x and y belong to: required with them, since other agents share this computer's captures" }),
-                    );
-                }
             }
-            if let Some(required) = input.get_mut("required").and_then(Value::as_array_mut) {
+            if pixels {
+                properties.insert(
+                    CAPTURE.into(),
+                    json!({ "type": "integer", "description": "The capture x and y belong to: required with them, since other agents share this computer's captures" }),
+                );
+            }
+        }
+        if let Some(required) = input.get_mut("required").and_then(Value::as_array_mut) {
+            // Where x and y are required, so is their capture.
+            if pixels && !required.is_empty() {
+                required.push(json!(CAPTURE));
+            }
+            if fleet {
                 required.insert(0, json!(COMPUTER));
-                // Where x and y are required, so is their capture.
-                if pixels && required.len() > 1 {
-                    required.push(json!(CAPTURE));
-                }
             }
         }
         listed.push(

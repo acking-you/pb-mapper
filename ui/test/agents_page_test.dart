@@ -129,6 +129,35 @@ void main() {
     await finish(tester);
   });
 
+  testWidgets('a port found taken at start says to reset the token, and its '
+      'options fold', (tester) async {
+    final api = FakePbMapperApi();
+    api.desktop.computerUse
+      ..supportAll()
+      ..gatewayEnabled = true
+      ..portsInUse.add(47391);
+    await pumpApp(tester, api, page: AppPage.remote, size: _tall);
+    expect(
+      _text(tester, _key('agents-access-error')),
+      "Couldn't start: Port 47391 is in use",
+    );
+    // Agents set up for this port may have sent the token to that program.
+    expect(
+      _text(tester, _key('agents-access-error-hint')),
+      contains('reset the token'),
+    );
+    // The port is shown, and stays the owner's to fold away.
+    expect(_key('agents-port'), findsOneWidget);
+    await _tap(tester, 'agents-access-more');
+    expect(_key('agents-port'), findsNothing);
+    await _tap(tester, 'agents-access-more');
+    await tester.enterText(_key('agents-port'), '47400');
+    await _tap(tester, 'agents-port-apply');
+    expect(_key('agents-access-error'), findsNothing);
+    expect(_text(tester, _key('agents-mcp-url')), 'http://127.0.0.1:47400/mcp');
+    await finish(tester);
+  });
+
   testWidgets('agents wait for this computer to be shared with control, and '
       'the card offers what lets them in', (tester) async {
     // Not shared: this app shares the desktop itself, with control.

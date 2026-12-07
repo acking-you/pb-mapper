@@ -332,9 +332,10 @@ impl Driver {
     /// Whether the desktop may do what the native path failed with. A
     /// request that may have reached the host before its connection broke
     /// is done again only when doing it twice changes nothing (`repeatable`):
-    /// keys or text sent twice would be typed twice. A service that turns
-    /// the connection down is final when its owner named it, and only not
-    /// this desktop's when it is `implied`.
+    /// keys or text sent twice would be typed twice; an answer that cannot
+    /// be read came after the request, so it counts as one. A service that
+    /// turns the connection down is final when its owner named it, and only
+    /// not this desktop's when it is `implied`.
     fn falls_back(error: &CallError, repeatable: bool, implied: bool) -> bool {
         match error {
             CallError::Transport { sent, .. } => !sent || repeatable,
@@ -347,6 +348,7 @@ impl Driver {
                     | FailureKind::Busy
             ),
             CallError::IdentityChanged | CallError::Denied(_) | CallError::Protocol(_) => implied,
+            CallError::Unreadable => implied && repeatable,
         }
     }
 
@@ -936,6 +938,11 @@ mod tests {
             false,
             true
         ));
+        // An answer that cannot be read came after the request: keys are
+        // not typed again, by an implied service's desktop either.
+        assert!(!Driver::falls_back(&CallError::Unreadable, false, true));
+        assert!(Driver::falls_back(&CallError::Unreadable, true, true));
+        assert!(!Driver::falls_back(&CallError::Unreadable, true, false));
     }
 
     /// A capture's id is never given twice, by any driver: the one that

@@ -6,7 +6,8 @@
 //! GET  /health                                  no token needed
 //! POST /mcp, DELETE /mcp                        MCP Streamable HTTP (mcp_http.rs)
 //! GET  /v1/computers                            the fleet
-//! GET  /v1/tools                                every tool's schema, no computer argument
+//! GET  /v1/tools                                every tool's schema, no computer argument;
+//!                                               pixels require their capture
 //! POST /v1/computers/{id or name}/tools/{tool}  the tool's arguments as a JSON object
 //! POST /v1/computers/{id or name}/check         which path works
 //! ```
@@ -22,6 +23,7 @@ use hyper::header::{
 };
 use hyper::{Method, Request, Response, StatusCode};
 use pb_mapper_computer_fleet::{Check, Tier};
+use pb_mapper_computer_mcp::{Catalogue, catalogue};
 use pb_mapper_computer_proto::{Failure, FailureKind};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -204,7 +206,7 @@ pub(crate) async fn answer(shared: &Shared, request: Request<Incoming>) -> Respo
         ),
         (["v1", "tools"], Method::GET) => json(
             StatusCode::OK,
-            &json!({ "ok": true, "tools": pb_mapper_computer_mcp::catalogue(false) }),
+            &json!({ "ok": true, "tools": catalogue(Catalogue::Shared) }),
         ),
         (["v1", "computers"] | ["v1", "tools"], _) => not_allowed("GET"),
         (["v1", "computers", computer, "tools", tool], Method::POST) => {

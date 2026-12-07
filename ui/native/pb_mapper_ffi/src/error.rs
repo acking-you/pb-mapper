@@ -109,8 +109,7 @@ pub enum ErrorCode {
     /// (macOS Screen Recording, or Accessibility for control): the
     /// `capabilities` op says which.
     PermissionMissing,
-    /// This computer cannot do that: its platform has no such feature, or
-    /// the Windows background service shares its desktop.
+    /// This computer cannot do that: its platform has no such feature.
     Unsupported,
     /// Anything with no more specific answer.
     ///

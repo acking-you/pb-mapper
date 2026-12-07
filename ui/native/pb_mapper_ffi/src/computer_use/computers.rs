@@ -25,8 +25,9 @@ pub(super) async fn refresh(handle: &PbMapperHandle) -> bool {
     let was = added.state();
     // Unread for now, the added ones are left out until they are.
     let _ = added::load(handle, &mut added, Attempt::WhenDue).await;
+    let remembered = crate::desktop_computers::remembered(handle).await;
     let mut computers: Vec<Computer> = cu.this.lock().clone().into_iter().collect();
-    for remembered in crate::desktop_computers::remembered(handle).await {
+    for remembered in remembered {
         computers.push(Computer {
             id: remembered.id,
             name: remembered.name,
@@ -38,6 +39,13 @@ pub(super) async fn refresh(handle: &PbMapperHandle) -> bool {
     computers.extend(added.listed());
     let before = cu.fleet.list();
     cu.fleet.replace(computers).await;
+    // A host stopped while this list was being read takes this computer
+    // out without waiting for it (`host::withdrawing`): the list must not
+    // put back what agents may no longer use.
+    let withdrawn = cu.this.lock().is_none();
+    if withdrawn {
+        cu.fleet.remove(super::host::THIS).await;
+    }
     cu.fleet.list() != before || added.state() != was
 }
 

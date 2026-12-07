@@ -25,7 +25,10 @@ publish() {
     if cargo publish --locked --registry crates-io --manifest-path "$1" 2>&1 | tee "$log"; then
       return 0
     fi
-    grep -qiE '429|too many (new )?crates|try again after' "$log" || return 1
+    # Cargo's own words for it, not a bare 429: the log also holds file
+    # sizes and build output.
+    grep -qiE 'status 429|too many requests|too many (new )?crates|try again after' "$log" || return 1
+    [ "$attempt" -lt 8 ] || break
     echo "crates.io asks to wait before another new crate ($attempt/8)"
     sleep 610
   done

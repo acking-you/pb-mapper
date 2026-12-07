@@ -149,7 +149,7 @@ ssh -o ProxyCommand='pb-mapper-computer proxy --port 22' user@win-dev
 | 路径 | 作用 |
 | --- | --- |
 | `POST /mcp` | MCP Streamable HTTP：每个 POST 一条 JSON-RPC 消息，JSON 应答（通知回 202）；`initialize` 发 `Mcp-Session-Id`，`DELETE /mcp` 结束会话；没有事件流，`GET /mcp` 回 405。每个工具多一个必填的 `computer`（id 或名字），另有 `list_computers`；按像素的点击、移动、拖拽、滚动必须带 `capture` |
-| `GET /v1/computers`、`GET /v1/tools` | 电脑列表；工具的 schema（不含 `computer`） |
+| `GET /v1/computers`、`GET /v1/tools` | 电脑列表；工具的 schema（不含 `computer`，按像素操作的工具要求 `capture`） |
 | `POST /v1/computers/{id}/tools/{tool}` | 请求体就是该 MCP 工具的参数；成功 `{"ok":true,"result","text","images":[{"mime","data"}]}`，失败 `{"ok":false,"error":{"kind","message"}}`，HTTP 状态随 kind（`invalid_request` 400、`not_found` 404、`stale` 409、`unreachable` 502……） |
 | `POST /v1/computers/{id}/check` | 两条路径各自是否可用 |
 | `GET /health` | 不需要令牌 |

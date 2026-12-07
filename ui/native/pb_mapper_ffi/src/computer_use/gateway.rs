@@ -77,9 +77,18 @@ fn gateway_error(error: GatewayError, port: u16) -> CtlError {
     let message = error.to_string();
     match error {
         GatewayError::Bind(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-            CtlError::invalid_argument(format!(
-                "this computer lets only an administrator's programs listen on port {port}: choose one from 1024 up"
-            ))
+            // Below 1024 on Unix that is the rule for every program but
+            // root's; elsewhere (Windows) the system keeps the port for
+            // itself, above 1024 too, and an administrator gets no further.
+            CtlError::invalid_argument(if cfg!(unix) && port < 1024 {
+                format!(
+                    "this computer lets only an administrator's programs listen on port {port}: choose one from 1024 up"
+                )
+            } else {
+                format!(
+                    "this computer keeps port {port} for itself and lets no program listen on it: choose another port"
+                )
+            })
         }
         GatewayError::Bind(_) => CtlError::io(message),
         GatewayError::WeakToken | GatewayError::Random => CtlError::internal(message),
