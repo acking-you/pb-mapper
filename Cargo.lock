@@ -3086,7 +3086,7 @@ checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
 
 [[package]]
 name = "pb-mapper"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "pb-mapper-auth",
  "pb-mapper-client",
@@ -3099,7 +3099,7 @@ dependencies = [
 
 [[package]]
 name = "pb-mapper-auth"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "parking_lot",
  "pb-mapper-core",
@@ -3116,7 +3116,7 @@ dependencies = [
 
 [[package]]
 name = "pb-mapper-cli"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "better_mimalloc_rs",
  "clap",
@@ -3137,7 +3137,7 @@ dependencies = [
 
 [[package]]
 name = "pb-mapper-client"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "if-addrs",
  "if-watch",
@@ -3166,7 +3166,7 @@ dependencies = [
 
 [[package]]
 name = "pb-mapper-computer-agent"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -3190,7 +3190,7 @@ dependencies = [
 
 [[package]]
 name = "pb-mapper-computer-backend"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "pb-mapper-computer-proto",
  "pb-mapper-desktop-transport",
@@ -3198,7 +3198,7 @@ dependencies = [
 
 [[package]]
 name = "pb-mapper-computer-cli"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "clap",
  "dirs",
@@ -3220,7 +3220,7 @@ dependencies = [
 
 [[package]]
 name = "pb-mapper-computer-fleet"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bytes",
  "pb-mapper-client",
@@ -3234,7 +3234,7 @@ dependencies = [
 
 [[package]]
 name = "pb-mapper-computer-gateway"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -3260,7 +3260,7 @@ dependencies = [
 
 [[package]]
 name = "pb-mapper-computer-host"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "pb-mapper-client",
  "pb-mapper-computer-backend",
@@ -3279,7 +3279,7 @@ dependencies = [
 
 [[package]]
 name = "pb-mapper-computer-mac"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "block2",
  "dirs",
@@ -3297,7 +3297,7 @@ dependencies = [
 
 [[package]]
 name = "pb-mapper-computer-mcp"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -3311,7 +3311,7 @@ dependencies = [
 
 [[package]]
 name = "pb-mapper-computer-ocr"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "objc2",
  "objc2-core-foundation",
@@ -3325,7 +3325,7 @@ dependencies = [
 
 [[package]]
 name = "pb-mapper-computer-proto"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "base64 0.23.1",
  "serde",
@@ -3334,7 +3334,7 @@ dependencies = [
 
 [[package]]
 name = "pb-mapper-computer-shell"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "base64 0.23.1",
  "dirs",
@@ -3346,7 +3346,7 @@ dependencies = [
 
 [[package]]
 name = "pb-mapper-computer-win"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "dirs",
  "image",
@@ -3358,7 +3358,7 @@ dependencies = [
 
 [[package]]
 name = "pb-mapper-core"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "base64 0.23.1",
  "hickory-resolver",
@@ -3376,7 +3376,7 @@ dependencies = [
 
 [[package]]
 name = "pb-mapper-desktop"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "base64 0.23.1",
  "image",
@@ -3403,14 +3403,14 @@ dependencies = [
 
 [[package]]
 name = "pb-mapper-desktop-codec"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "pb-mapper-desktop-proto",
 ]
 
 [[package]]
 name = "pb-mapper-desktop-host"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "base64 0.23.1",
  "block2",
@@ -3458,7 +3458,7 @@ dependencies = [
 
 [[package]]
 name = "pb-mapper-desktop-proto"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "base64 0.23.1",
  "ring",
@@ -3469,7 +3469,7 @@ dependencies = [
 
 [[package]]
 name = "pb-mapper-desktop-qos"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "pb-mapper-core",
  "pb-mapper-desktop-proto",
@@ -3478,7 +3478,7 @@ dependencies = [
 
 [[package]]
 name = "pb-mapper-desktop-transport"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -3495,7 +3495,7 @@ dependencies = [
 
 [[package]]
 name = "pb-mapper-desktop-viewer"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bytes",
  "parking_lot",
@@ -3552,11 +3552,11 @@ dependencies = [
 
 [[package]]
 name = "pb-mapper-galaxy"
-version = "0.16.0"
+version = "0.17.0"
 
 [[package]]
 name = "pb-mapper-node"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "napi",
  "napi-build",
@@ -3569,7 +3569,7 @@ dependencies = [
 
 [[package]]
 name = "pb-mapper-protocol"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bytes",
  "parking_lot",
@@ -3590,7 +3590,7 @@ dependencies = [
 
 [[package]]
 name = "pb-mapper-server"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "hashbrown 0.17.1",
  "kanal-plus",
@@ -3609,7 +3609,7 @@ dependencies = [
 
 [[package]]
 name = "pb-mapper-testkit"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "pb-mapper-auth",
  "pb-mapper-client",
@@ -3629,7 +3629,7 @@ dependencies = [
 
 [[package]]
 name = "pb-mapper-timing-wheel"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "parking_lot",
 ]
