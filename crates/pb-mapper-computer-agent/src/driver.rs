@@ -16,7 +16,7 @@ mod session;
 
 use crate::desktop::{DesktopLink, Shown};
 use crate::ocr::{self, TextBox};
-use crate::remote::{CallError, Remote};
+use crate::remote::{CallError, Remote, let_go};
 use bytes::Bytes;
 use pb_mapper_client::sdk::{Client, ConnectOptions};
 use pb_mapper_computer_proto::{
@@ -28,7 +28,7 @@ use pb_mapper_desktop_proto::Invitation;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -182,9 +182,13 @@ impl Source {
     }
 }
 
+/// The last capture id given, by any driver of this process: one made later
+/// (another relay, the computer added again) hands out none an earlier one
+/// gave, so an id from before is stale there, never another picture.
+static CAPTURE: AtomicU32 = AtomicU32::new(0);
+
 #[derive(Default)]
 struct State {
-    next: u32,
     captures: VecDeque<(u32, Capture)>,
     /// Element bounds of the trees the host still keeps (its last
     /// `SNAPSHOTS`), for a click when accessibility cannot act.
@@ -209,14 +213,6 @@ pub struct Driver {
     /// Let go of for good ([`Driver::close`]): it connects nothing more.
     closed: AtomicBool,
     state: Mutex<State>,
-}
-
-/// What a call answers once its driver was let go of.
-fn let_go() -> Failure {
-    Failure::new(
-        FailureKind::Unreachable,
-        "this computer was let go of while the call ran: call again",
-    )
 }
 
 fn joined(native: &str, desktop: Failure) -> Failure {
@@ -403,9 +399,8 @@ impl Driver {
         fallback: Option<String>,
     ) -> Shot {
         let tier = source.tier();
+        let capture = CAPTURE.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         let mut state = self.state();
-        state.next += 1;
-        let capture = state.next;
         state.captures.push_back((
             capture,
             Capture {
@@ -941,5 +936,43 @@ mod tests {
             false,
             true
         ));
+    }
+
+    /// A capture's id is never given twice, by any driver: the one that
+    /// replaces another after a relay change takes none of its ids, so an
+    /// agent's id from before is stale there, not the new driver's picture.
+    #[test]
+    fn a_capture_id_is_never_another_drivers() {
+        let driver = || {
+            let client = Client::from_credential(
+                "127.0.0.1:9".to_string(),
+                pb_mapper_testkit::admin_credential(),
+                false,
+                None,
+            );
+            let desktop = Invitation::new("desktop:office".into(), b"certificate", [7; 32]);
+            Driver::new(client, ConnectOptions::default(), None, desktop.ok()).unwrap()
+        };
+        let meta = CaptureMeta {
+            width: 100,
+            height: 50,
+            origin: Point::new(0.0, 0.0),
+            scale: 1.0,
+            display: None,
+        };
+        let keep = |driver: &Driver| {
+            driver
+                .keep(Source::Native, meta, ImageFormat::Png, Bytes::new(), None)
+                .capture
+        };
+        let (before, after) = (driver(), driver());
+        let first = keep(&before);
+        let second = keep(&after);
+        assert_ne!(first, second);
+        assert!(before.capture(Some(first)).is_ok());
+        assert_eq!(
+            after.capture(Some(first)).err().map(|failure| failure.kind),
+            Some(FailureKind::Stale)
+        );
     }
 }

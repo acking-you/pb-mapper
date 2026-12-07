@@ -26,7 +26,8 @@ abstract final class AgentSnippets {
 
   /// curl against the REST endpoint, as bash and zsh take it: the
   /// computers, a screenshot of [computerId], and a click on it, in the
-  /// pixels of the capture it names (the first screenshot's is 1). Every
+  /// pixels of the capture it names: the id the screenshot answered, 1
+  /// here for the example. Every
   /// tool is `/v1/computers/{id}/tools/{tool}`, with the MCP tool's
   /// arguments as JSON. [comments] say what each does, in the reader's
   /// language.

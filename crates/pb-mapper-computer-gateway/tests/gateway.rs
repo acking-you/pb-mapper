@@ -382,17 +382,21 @@ async fn agents_holding_the_token_work_computers_over_rest_and_mcp() {
     assert_eq!(shot.status, 200, "{}", String::from_utf8_lossy(&shot.body));
     let shot = shot.json();
     assert_eq!(shot["ok"], true);
-    assert_eq!(
-        (&shot["result"]["tier"], &shot["result"]["capture"]),
-        (&json!("native"), &json!(1))
-    );
+    assert_eq!(shot["result"]["tier"], "native");
+    // Ids are the process's, not this computer's: read, never assumed.
+    let capture = shot["result"]["capture"].as_u64().unwrap();
     assert_eq!(shot["images"][0]["mime"], "image/png");
     assert_eq!(image_bytes(&shot["images"][0]), PNG);
-    assert!(shot["text"].as_str().unwrap().contains("capture 1"));
+    assert!(
+        shot["text"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("capture {capture}"))
+    );
     let click = agent
         .post(
             "/v1/computers/Build%20box/tools/click",
-            json!({"x": 10, "y": 4, "capture": 1}),
+            json!({"x": 10, "y": 4, "capture": capture}),
         )
         .await;
     assert_eq!(
@@ -405,7 +409,7 @@ async fn agents_holding_the_token_work_computers_over_rest_and_mcp() {
     // Failures say their kind, under a status that matches it. Pixels that
     // name no capture are one: another agent's may be this computer's latest.
     for pixels in [
-        json!({"x": 5000, "y": 1, "capture": 1}),
+        json!({"x": 5000, "y": 1, "capture": capture}),
         json!({"x": 10, "y": 4}),
     ] {
         let refused = agent.post("/v1/computers/box/tools/click", pixels).await;
@@ -501,7 +505,7 @@ async fn agents_holding_the_token_work_computers_over_rest_and_mcp() {
         shot["result"]["content"][1]["text"]
             .as_str()
             .unwrap()
-            .contains("capture 2")
+            .contains("capture ")
     );
     let unnamed = agent
         .mcp(
@@ -611,11 +615,12 @@ async fn a_desktop_invitation_alone_is_worked_through_the_remote_desktop() {
         (&json!(1600), &json!(900))
     );
     assert_eq!(shot["images"][0]["mime"], "image/jpeg");
+    let capture = shot["result"]["capture"].as_u64().unwrap();
     // Input in the picture's pixels goes through the desktop too.
     let click = agent
         .post(
             "/v1/computers/desk/tools/click",
-            json!({"x": 800, "y": 450, "capture": 1}),
+            json!({"x": 800, "y": 450, "capture": capture}),
         )
         .await;
     assert_eq!(

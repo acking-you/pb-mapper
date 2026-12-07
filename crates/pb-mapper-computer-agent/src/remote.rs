@@ -17,7 +17,7 @@ use quinn::rustls::pki_types::ServerName;
 use serde::de::DeserializeOwned;
 use std::io;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 use tokio::sync::{Mutex, Semaphore};
@@ -155,6 +155,16 @@ pub struct Remote {
     working: Semaphore,
     /// The connections open to the host, idle or in a call.
     open: Arc<AtomicUsize>,
+    /// Let go of for good ([`Remote::close`]): no call is sent any more.
+    closed: AtomicBool,
+}
+
+/// What a call answers once its computer was let go of.
+pub(crate) fn let_go() -> Failure {
+    Failure::new(
+        FailureKind::Unreachable,
+        "this computer was let go of while the call ran: call again",
+    )
 }
 
 struct Broken {
@@ -180,7 +190,17 @@ impl Remote {
             work: std::sync::Mutex::new(Vec::new()),
             working: Semaphore::new(WORK_CONNECTIONS),
             open: Arc::default(),
+            closed: AtomicBool::new(false),
         }
+    }
+
+    /// Lets go of the computer for good: idle connections close, and a
+    /// call that waited for its turn, or would connect again, is refused
+    /// when that turn comes instead of reaching a computer no longer its
+    /// caller's to use.
+    pub(crate) fn close(&self) {
+        self.closed.store(true, Ordering::Relaxed);
+        self.release_idle(Duration::ZERO);
     }
 
     /// Whether a connection to the computer service is open: one a call
@@ -319,6 +339,11 @@ impl Remote {
         read_only: bool,
     ) -> Result<(T, Bytes), CallError> {
         for attempt in 1..=2 {
+            // Asked here, its turn come: a call may have waited behind
+            // others while the computer was let go of.
+            if self.closed.load(Ordering::Relaxed) {
+                return Err(CallError::Remote(let_go()));
+            }
             let mut conn = match slot.take() {
                 Some(conn) if read_only || conn.used.elapsed() <= STALE => conn,
                 _ => self.open().await?,
@@ -421,4 +446,47 @@ async fn exchange(
         payload.slice(..json as usize),
         payload.slice(json as usize..),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pb_mapper_computer_proto::Empty;
+
+    /// A call that waited for its turn behind another while the computer
+    /// was let go of is refused when the turn comes: it opens no connection
+    /// and sends nothing to a computer no longer its caller's to use.
+    #[tokio::test]
+    async fn a_call_waiting_when_the_computer_is_let_go_of_sends_nothing() {
+        let client = Client::from_credential(
+            "127.0.0.1:9".to_string(),
+            pb_mapper_testkit::admin_credential(),
+            false,
+            None,
+        );
+        let invitation = ComputerInvitation {
+            service: "computer:office".into(),
+            fingerprint: [7; 32],
+            token: "token".into(),
+            desktop: None,
+        };
+        let remote = Arc::new(Remote::new(client, invitation, ConnectOptions::default()));
+        let turn = remote.gui.lock().await;
+        let waiting = tokio::spawn({
+            let remote = Arc::clone(&remote);
+            async move {
+                remote
+                    .call::<Empty>(&Request::Info, &[], Duration::from_secs(5))
+                    .await
+            }
+        });
+        tokio::task::yield_now().await;
+        remote.close();
+        drop(turn);
+        let refused = waiting.await.unwrap().map(drop);
+        assert!(
+            matches!(&refused, Err(CallError::Remote(failure)) if failure.kind == FailureKind::Unreachable),
+            "{refused:?}"
+        );
+    }
 }

@@ -2,9 +2,9 @@
 //! opens when it needs the fallback, kept while calls use it, let go of
 //! when none has for a while, and closed for good with the driver.
 
-use super::{Driver, let_go};
+use super::Driver;
 use crate::desktop::DesktopLink;
-use crate::remote::Remote;
+use crate::remote::{Remote, let_go};
 use pb_mapper_computer_proto::Failure;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -102,13 +102,13 @@ impl Driver {
     }
 
     /// Lets go of the computer for good: its remote desktop session ends,
-    /// its idle connections close, and a call still running, or begun
-    /// after, connects nothing more and says the computer was let go of.
+    /// its idle connections close, and a call still waiting for its turn,
+    /// or begun after, sends nothing and says the computer was let go of.
     /// It never waits for a session being connected: that one closes itself.
     pub async fn close(&self) {
         self.closed.store(true, Ordering::Relaxed);
         if let Some(remote) = &self.remote {
-            remote.release_idle(Duration::ZERO);
+            remote.close();
         }
         let link = self.state().link.take();
         if let Some(link) = link {
