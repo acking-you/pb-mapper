@@ -305,6 +305,15 @@ class FakeDesktopApi with FakeComputerUse implements DesktopApiClient {
       );
       return backgroundInvitation;
     }
+    // As Rust: while the service holds a grant, stopped or not, this app
+    // may not share the desktop itself.
+    if (_background.configured) {
+      throw const DesktopCallException(
+        'INVALID_ARGUMENT',
+        'this desktop belongs to the background service; enable it to reuse '
+            'its invitation',
+      );
+    }
     _startLocal(service, displayId, allowControl);
     if (remember) {
       trust = DesktopTrust(

@@ -38,6 +38,11 @@ fn computer(text: &str) -> Outcome<Computer> {
         (name, None, Some(desktop))
     } else {
         let computer = ComputerInvitation::decode(text)?;
+        // Refused at start, not by every call once an agent works it.
+        if let Some(desktop) = computer.desktop.as_deref() {
+            Invitation::decode(desktop)
+                .map_err(|e| format!("the desktop invitation inside a computer invitation: {e}"))?;
+        }
         let name = computer.service.trim_start_matches("computer:").to_string();
         (name, Some(computer), None)
     };

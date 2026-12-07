@@ -76,19 +76,24 @@ fn gateway_error(error: GatewayError, port: u16) -> CtlError {
     }
     let message = error.to_string();
     match error {
+        GatewayError::Bind(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            CtlError::invalid_argument(format!(
+                "this computer lets only an administrator's programs listen on port {port}: choose one from 1024 up"
+            ))
+        }
         GatewayError::Bind(_) => CtlError::io(message),
         GatewayError::WeakToken | GatewayError::Random => CtlError::internal(message),
     }
 }
 
 /// Shows `gateway`, or none running and why.
-fn show(cu: &ComputerUse, gateway: Option<&Gateway>, error: Option<String>) -> bool {
+fn show(cu: &ComputerUse, gateway: Option<&Gateway>, error: Option<&CtlError>) -> bool {
     cu.update(|view| {
         view.gateway = GatewayView {
             port: gateway.map(|gateway| gateway.addr().port()),
             url: gateway.map(Gateway::url),
             mcp_url: gateway.map(Gateway::mcp_url),
-            error,
+            error: error.map(Into::into),
         }
     })
 }
@@ -200,7 +205,7 @@ pub(super) async fn restore(handle: &PbMapperHandle) {
         }
         Err(failure) => {
             tracing::warn!(event = "computer_use_gateway_not_restored", %failure);
-            show(cu, None, Some(failure.to_string()));
+            show(cu, None, Some(&failure));
         }
     }
 }

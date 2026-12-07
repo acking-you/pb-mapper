@@ -32,6 +32,7 @@ tracing.workspace = true
 pb-mapper-computer-host.workspace = true
 pb-mapper-desktop-host.workspace = true
 pb-mapper-testkit.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

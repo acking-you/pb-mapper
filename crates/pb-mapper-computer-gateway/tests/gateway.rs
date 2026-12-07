@@ -5,6 +5,7 @@
 
 use base64::Engine;
 use pb_mapper_client::sdk::{Client, ConnectOptions, PathPolicy, RegisterOptions};
+use pb_mapper_computer_agent::Via;
 use pb_mapper_computer_gateway::{
     Computer, Fleet, Gateway, GatewayOptions, Source, generate_token,
 };
@@ -12,15 +13,16 @@ use pb_mapper_computer_host::{
     BackendInfo, ComputerBackend, ComputerHost, ComputerOptions, Picture,
 };
 use pb_mapper_computer_proto::{
-    CaptureMeta, DisplayInfo, Failure, FocusRequest, ImageFormat, InputRequest, LaunchReply,
-    LaunchRequest, Permissions, Point, Rect, ScreenshotRequest, UiActReply, UiActRequest, UiTree,
-    UiTreeRequest, WindowInfo, WindowsRequest,
+    CaptureMeta, DisplayInfo, Failure, FailureKind, FocusRequest, ImageFormat, InputRequest,
+    LaunchReply, LaunchRequest, Permissions, Point, Rect, ScreenshotRequest, UiActReply,
+    UiActRequest, UiTree, UiTreeRequest, WindowInfo, WindowsRequest,
 };
 use pb_mapper_desktop_host::{Backend, Display, Host, HostIdentity, HostOptions, Input};
 use pb_mapper_testkit::{Relay, admin_credential};
 use serde_json::{Value, json};
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const PNG: &[u8] = b"not really a png";
@@ -403,7 +405,7 @@ async fn agents_holding_the_token_work_computers_over_rest_and_mcp() {
     let click = agent
         .post(
             "/v1/computers/Build%20box/tools/click",
-            json!({"x": 10, "y": 4}),
+            json!({"x": 10, "y": 4, "capture": 1}),
         )
         .await;
     assert_eq!(
@@ -413,12 +415,16 @@ async fn agents_holding_the_token_work_computers_over_rest_and_mcp() {
         String::from_utf8_lossy(&click.body)
     );
     assert_eq!(click.json()["result"]["tier"], "native");
-    // Failures say their kind, under a status that matches it.
-    let outside = agent
-        .post("/v1/computers/box/tools/click", json!({"x": 5000, "y": 1}))
-        .await;
-    assert_eq!(outside.status, 400);
-    assert_eq!(outside.json()["error"]["kind"], "invalid_request");
+    // Failures say their kind, under a status that matches it. Pixels that
+    // name no capture are one: another agent's may be this computer's latest.
+    for pixels in [
+        json!({"x": 5000, "y": 1, "capture": 1}),
+        json!({"x": 10, "y": 4}),
+    ] {
+        let refused = agent.post("/v1/computers/box/tools/click", pixels).await;
+        assert_eq!(refused.status, 400);
+        assert_eq!(refused.json()["error"]["kind"], "invalid_request");
+    }
     let nobody = agent
         .post("/v1/computers/nobody/tools/screenshot", json!({}))
         .await;
@@ -591,7 +597,7 @@ async fn a_desktop_invitation_alone_is_worked_through_the_remote_desktop() {
     let client = Client::from_credential(relay.addr().to_string(), admin_credential(), true, None);
     let machine = Machine::start(&client, "gw-desk", false).await;
     let fleet = fleet_of(
-        client,
+        client.clone(),
         vec![Computer {
             id: "desk".into(),
             name: "Desk".into(),
@@ -644,7 +650,7 @@ async fn a_desktop_invitation_alone_is_worked_through_the_remote_desktop() {
     let click = agent
         .post(
             "/v1/computers/desk/tools/click",
-            json!({"x": 800, "y": 450}),
+            json!({"x": 800, "y": 450, "capture": 1}),
         )
         .await;
     assert_eq!(
@@ -670,6 +676,57 @@ async fn a_desktop_invitation_alone_is_worked_through_the_remote_desktop() {
         (&json!(false), &json!(true))
     );
     assert_eq!(check["native"]["error"]["kind"], "unreachable");
+
+    // What no call used for a while is let go of, the session with the
+    // control it held; the next call connects again.
+    fleet.release_idle(Duration::ZERO).await;
+    assert_eq!(
+        agent.get("/v1/computers").await.json()["computers"][0]["connected"],
+        false
+    );
+    let again = agent
+        .post("/v1/computers/desk/tools/screenshot", json!({}))
+        .await
+        .json();
+    assert_eq!(again["result"]["tier"], "desktop", "{again}");
+
+    // Another machine's computer service under the name this desktop
+    // implies is not this desktop's: it refuses, and the desktop serves.
+    let stranger = ComputerHost::start_with(
+        &client,
+        &HostIdentity::generate().unwrap(),
+        ComputerOptions::new("computer:gw-desk"),
+        || Ok(Scripted),
+    )
+    .await
+    .unwrap();
+    let desk = |id: &str| Computer {
+        id: id.into(),
+        name: "Desk".into(),
+        source: Source::Added,
+        computer: None,
+        desktop: Some(machine.desktop.invitation().clone()),
+    };
+    fleet.replace(vec![desk("desk-again")]).await;
+    let shot = agent
+        .post("/v1/computers/desk-again/tools/screenshot", json!({}))
+        .await;
+    assert_eq!(shot.status, 200, "{}", String::from_utf8_lossy(&shot.body));
+    assert_eq!(shot.json()["result"]["tier"], "desktop");
+    stranger.stop().await.unwrap();
+
+    // A call still holding the driver of a computer taken out of the fleet
+    // reaches it no more, by either path, though the machine still serves.
+    let held = fleet.driver("desk-again").unwrap();
+    fleet.replace(Vec::new()).await;
+    let let_go = held
+        .screenshot(ScreenshotRequest::default(), Via::Auto)
+        .await;
+    assert_eq!(
+        let_go.err().map(|failure| failure.kind),
+        Some(FailureKind::Unreachable)
+    );
+    assert!(!held.connected());
 
     gateway.stop().await;
     fleet.close().await;

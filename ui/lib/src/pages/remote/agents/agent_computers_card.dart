@@ -83,7 +83,13 @@ class AgentComputersCard extends StatelessWidget {
                 const SizedBox(height: 10),
               ],
               if (computers.isEmpty)
-                EmptyNote(icon: AppIcons.agent, text: l10n.agentsComputersEmpty)
+                EmptyNote(
+                  icon: AppIcons.agent,
+                  // Only where agents may use this computer is it one to add.
+                  text: store.status.supported.host
+                      ? l10n.agentsComputersEmpty
+                      : l10n.agentsComputersEmptyRemote,
+                )
               else
                 for (final (i, c) in computers.indexed) ...[
                   if (i > 0) Divider(height: 17, color: scheme.outlineVariant),
@@ -242,20 +248,13 @@ class _ComputerRow extends StatelessWidget {
   final AgentComputer computer;
   final ComputerUseStore store;
 
+  /// What it finds shows under the row, where it stays; only a test that
+  /// could not be made is a toast.
   Future<void> _test(BuildContext context) async {
     final l10n = context.l10n;
     final c = computer;
     try {
-      final found = await store.check(c.id);
-      if (!context.mounted) return;
-      showToast(
-        context,
-        _checkTitle(l10n, c, found),
-        kind: found.path == ComputerUsePath.none
-            ? ToastKind.error
-            : ToastKind.success,
-        description: _probeLines(l10n, found).join('\n'),
-      );
+      await store.check(c.id);
     } catch (error) {
       if (context.mounted) {
         showAgentFailure(context, l10n.agentsTestFailed(c.name), error);
@@ -427,12 +426,6 @@ String _checkTitle(
   ComputerUsePath.none => l10n.agentsCheckNone(c.name),
 };
 
-/// Both ways' answers, a line each.
-List<String> _probeLines(AppLocalizations l10n, ComputerUseCheck check) => [
-  l10n.agentsProbeNative(agentProbeResult(l10n, check.native)),
-  l10n.agentsProbeDesktop(agentProbeResult(l10n, check.desktop)),
-];
-
 /// What the last test of a computer found: which way works, and why the
 /// other does not.
 class _CheckResult extends StatelessWidget {
@@ -473,7 +466,6 @@ class _CheckResult extends StatelessWidget {
         ],
       ),
     );
-    final lines = _probeLines(l10n, check);
     return Container(
       key: Key('agents-check-${computer.id}'),
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
@@ -492,8 +484,14 @@ class _CheckResult extends StatelessWidget {
               color: color,
             ),
           ),
-          line(check.native.ok, lines[0]),
-          line(check.desktop.ok, lines[1]),
+          line(
+            check.native.ok,
+            l10n.agentsProbeNative(agentProbeResult(l10n, check.native)),
+          ),
+          line(
+            check.desktop.ok,
+            l10n.agentsProbeDesktop(agentProbeResult(l10n, check.desktop)),
+          ),
         ],
       ),
     );
@@ -681,8 +679,14 @@ class _PreviewPanel extends StatelessWidget {
               aspectRatio: w > 0 && h > 0 ? w / h : 16 / 9,
               child: ColoredBox(
                 color: Colors.black,
-                child: Image.memory(
-                  picture.bytes,
+                child: Image(
+                  // Decoded no larger than the panel shows it.
+                  image: ResizeImage(
+                    MemoryImage(picture.bytes),
+                    width: 1920,
+                    height: 1920,
+                    policy: ResizeImagePolicy.fit,
+                  ),
                   key: const Key('agents-preview-image'),
                   fit: BoxFit.contain,
                   gaplessPlayback: true,

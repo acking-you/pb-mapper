@@ -21,6 +21,21 @@ use std::time::Duration;
 const PROBE_WAIT: Duration = Duration::from_secs(30);
 /// The longest side of the picture a check asks the remote desktop for.
 const PROBE_SIZE: u32 = 320;
+/// The most pixels a preview's picture may hold: an 8K screen's, and some.
+const PREVIEW_PIXELS: u64 = 36_000_000;
+
+/// The size the encoded picture `bytes` decodes to, JPEG or PNG. It is read
+/// from the picture itself: a computer may say anything of what it sends,
+/// and a few kilobytes can claim more pixels than memory holds.
+fn picture_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+    if let Some(header) = bytes.strip_prefix(PNG) {
+        // The first chunk is IHDR: length, type, then width and height.
+        let side = |at: usize| Some(u32::from_be_bytes(header.get(at..at + 4)?.try_into().ok()?));
+        return Some((side(8)?, side(12)?)).filter(|(width, height)| *width > 0 && *height > 0);
+    }
+    pb_mapper_computer_agent::jpeg_size(bytes)
+}
 
 /// Where a computer of the fleet comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -82,19 +97,24 @@ impl Computer {
     }
 
     /// A driver that tries its computer service, the one its desktop
-    /// implies when only that is known, then its remote desktop.
+    /// implies when only that is known, then its remote desktop. An implied
+    /// service that refuses is not this desktop's, and the desktop serves.
     fn driver(&self, relay: &Relay) -> Result<Driver, Failure> {
-        let computer = self.computer.clone().or_else(|| {
-            self.desktop
-                .as_ref()
-                .and_then(|desktop| computer_from_desktop(desktop).ok())
-        });
-        Driver::new(
+        let implied = match (&self.computer, &self.desktop) {
+            (None, Some(desktop)) => computer_from_desktop(desktop).ok(),
+            _ => None,
+        };
+        let driver = Driver::new(
             relay.client.clone(),
             relay.connect,
-            computer,
+            self.computer.clone().or_else(|| implied.clone()),
             self.desktop.clone(),
-        )
+        )?;
+        Ok(if implied.is_some() {
+            driver.implied()
+        } else {
+            driver
+        })
     }
 }
 
@@ -232,8 +252,9 @@ fn take_drivers(slots: &mut [Slot]) -> Vec<Arc<Driver>> {
         .collect()
 }
 
-/// Close the remote desktop sessions of drivers no longer in the fleet; a
-/// call still running on one keeps it until it ends.
+/// Let go of drivers no longer in the fleet: their remote desktop sessions
+/// and idle connections close, and a call still running on one connects
+/// nothing more.
 async fn close(drivers: Vec<Arc<Driver>>) {
     for driver in drivers {
         driver.close().await;
@@ -308,6 +329,21 @@ impl Fleet {
             take_drivers(&mut old)
         };
         close(dropped).await;
+    }
+
+    /// Take the computer of `id` out, letting go of its driver; whether it
+    /// was in. The others keep theirs.
+    pub async fn remove(&self, id: &str) -> bool {
+        let removed = {
+            let mut state = self.state();
+            let at = state.slots.iter().position(|slot| slot.computer.id == id);
+            at.map(|at| state.slots.remove(at))
+        };
+        let Some(mut removed) = removed else {
+            return false;
+        };
+        close(removed.driver.take().into_iter().collect()).await;
+        true
     }
 
     pub fn list(&self) -> Vec<Summary> {
@@ -400,11 +436,14 @@ impl Fleet {
         let shot = bounded(driver.screenshot(request, Via::Auto)).await;
         driver.close().await;
         let shot = shot?;
+        let (width, height) = picture_size(&shot.bytes)
+            .filter(|(width, height)| u64::from(*width) * u64::from(*height) <= PREVIEW_PIXELS)
+            .ok_or_else(|| Failure::failed("the computer sent no picture a preview can show"))?;
         Ok(Preview {
             format: shot.format,
             bytes: shot.bytes,
-            width: shot.width,
-            height: shot.height,
+            width,
+            height,
             tier: shot.tier,
         })
     }
@@ -414,6 +453,23 @@ impl Fleet {
     pub async fn close(&self) {
         let dropped = take_drivers(&mut self.state().slots);
         close(dropped).await;
+    }
+
+    /// Let go of what no agent's call used for `idle`: a remote desktop
+    /// session streams, and holds input control once a call took it, for as
+    /// long as it is open, and an agent that left says nothing. The drivers
+    /// stay, with the captures an agent points into; the next call connects
+    /// again.
+    pub async fn release_idle(&self, idle: Duration) {
+        let drivers: Vec<Arc<Driver>> = self
+            .state()
+            .slots
+            .iter()
+            .filter_map(|slot| slot.driver.clone())
+            .collect();
+        for driver in drivers {
+            driver.release_idle(idle).await;
+        }
     }
 }
 
@@ -446,7 +502,7 @@ impl Roster for Fleet {
             );
         }
         if computers.is_empty() {
-            text = "no computers yet: add one on pb-mapper's Computer use page".into();
+            text = "no computers yet: in pb-mapper, open Remote desktop and, under AI agents, let agents use this computer or add one".into();
         }
         Reply::new(json!({ "computers": computers }), text)
     }
@@ -496,6 +552,23 @@ mod tests {
             computer_from_desktop(&long).unwrap_err().kind,
             FailureKind::InvalidRequest
         );
+    }
+
+    /// A preview is bounded by what its bytes decode to, read from the
+    /// picture's own header, never by what the computer says of it.
+    #[test]
+    fn a_pictures_size_is_read_from_the_picture() {
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        png.extend_from_slice(&30_000u32.to_be_bytes());
+        png.extend_from_slice(&20_000u32.to_be_bytes());
+        assert_eq!(picture_size(&png), Some((30_000, 20_000)));
+        // SOI, then a baseline frame header of 900 rows by 1600 columns.
+        let jpeg = [
+            0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x03, 0x84, 0x06, 0x40, 0x03,
+        ];
+        assert_eq!(picture_size(&jpeg), Some((1600, 900)));
+        assert_eq!(picture_size(&png[..20]), None);
+        assert_eq!(picture_size(b"not a picture"), None);
     }
 
     /// Replacing the list keeps the driver of a computer reached as before,
@@ -556,6 +629,22 @@ mod tests {
         assert!(
             !Arc::ptr_eq(&lab, &fleet.driver("b").unwrap()),
             "another invitation, another driver"
+        );
+
+        // Another relay, or a rotated key, is another client: every computer
+        // is reached through it from then on. No relay, no computer.
+        let moved = Client::from_credential(
+            "127.0.0.1:10".to_string(),
+            pb_mapper_testkit::admin_credential(),
+            false,
+            None,
+        );
+        fleet.set_relay(moved, connect).await;
+        assert!(!Arc::ptr_eq(&driver, &fleet.driver("a").unwrap()));
+        fleet.clear_relay().await;
+        assert_eq!(
+            fleet.driver("a").err().map(|failure| failure.kind),
+            Some(FailureKind::Unreachable)
         );
     }
 }

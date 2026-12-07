@@ -73,8 +73,10 @@ class ComputerUseStore extends ChangeNotifier {
   final _checks = <String, ComputerUseCheck>{};
 
   /// The viewer sessions whose computer was added here, by the key the page
-  /// gave: their offer is done, whatever id Rust listed the computer under.
-  final _sessionsAdded = <String>{};
+  /// gave, each with the id Rust listed the computer under: their offer is
+  /// done for as long as that computer stays listed. No id where it was
+  /// listed already.
+  final _sessionsAdded = <String, String?>{};
 
   /// The writes in flight, one queue for each thing they change, so a
   /// write takes what it does not change from what the write before it
@@ -103,7 +105,7 @@ class ComputerUseStore extends ChangeNotifier {
 
   /// The computer of the viewer session [session] was added, or was there
   /// already when asked.
-  bool sessionAdded(String session) => _sessionsAdded.contains(session);
+  bool sessionAdded(String session) => _sessionsAdded.containsKey(session);
 
   /// Starts what the saved settings say, once, and follows Rust's changes.
   /// Safe to call more than once.
@@ -213,6 +215,10 @@ class ComputerUseStore extends ChangeNotifier {
     readError = null;
     _status = next;
     _checks.removeWhere((id, _) => next.computer(id) == null);
+    // A computer removed since is offered again while its session shows.
+    _sessionsAdded.removeWhere(
+      (_, id) => id != null && next.computer(id) == null,
+    );
   }
 
   // --- Changes. Each throws a [DesktopCallException] for the caller to show,
@@ -261,16 +267,19 @@ class ComputerUseStore extends ChangeNotifier {
   /// Adds the computer the remote-desktop viewer shows now, the viewer
   /// session [session] as the page tells sessions apart.
   Future<void> addSession({required String session, String? name}) async {
+    var before = const <String>{};
     try {
-      await _write(
-        'computers',
-        ComputerUseAction.session,
-        () => api.computerUseAddSession(name: name),
-      );
-      _sessionsAdded.add(session);
+      await _write('computers', ComputerUseAction.session, () {
+        before = {for (final c in _status.computers) c.id};
+        return api.computerUseAddSession(name: name);
+      });
+      _sessionsAdded[session] = _status.computers
+          .where((c) => !before.contains(c.id))
+          .firstOrNull
+          ?.id;
     } on DesktopCallException catch (error) {
       // Listed already: there is nothing left to offer.
-      if (error.code == 'ALREADY_EXISTS') _sessionsAdded.add(session);
+      if (error.code == 'ALREADY_EXISTS') _sessionsAdded[session] = null;
       rethrow;
     } finally {
       _notify();

@@ -195,7 +195,7 @@ fn valid_id(id: &str) -> bool {
 fn unavailable() -> CtlError {
     CtlError::new(
         ErrorCode::AgentComputersUnavailable,
-        "the computers added for agents cannot be read now: this computer's keychain did not unlock them (locked, or access denied). Nothing was changed",
+        "the computers added for agents cannot be opened now: this computer's keychain refused (locked, or access denied). Nothing was changed",
     )
 }
 
@@ -332,9 +332,11 @@ async fn save(handle: &PbMapperHandle, computers: &[Entry]) -> Result<(), CtlErr
         let Some(sealer) = cu.sealer.as_deref() else {
             return Ok(());
         };
-        let sealed = sealer
-            .seal(&plain)
-            .map_err(|error| CtlError::io(error.to_string()))?;
+        // Refused now as it may be on a read: the same answer, nothing saved.
+        let sealed = sealer.seal(&plain).map_err(|error| {
+            tracing::warn!(event = "computer_use_computers_not_sealed", %error);
+            unavailable()
+        })?;
         crate::desktop::trust::write_private(&path, &sealed)
     })
     .await?
@@ -387,10 +389,20 @@ async fn insert(
 ) -> Result<(), CtlError> {
     let name = valid_name(name.as_deref().unwrap_or(reach.machine().0))?;
     let id = new_id()?;
+    // Listed already as this computer or a remembered one is listed too.
+    let mut listed: Vec<Reach> = Vec::new();
+    if let Some(this) = handle.computer_use.this.lock().clone() {
+        listed.extend(this.computer.map(Reach::Computer));
+    }
+    for remembered in crate::desktop_computers::remembered(handle).await {
+        listed.push(Reach::Desktop(remembered.invitation));
+    }
     change(handle, |computers| {
         if computers
             .iter()
-            .any(|entry| entry.reach.machine() == reach.machine())
+            .map(|entry| &entry.reach)
+            .chain(&listed)
+            .any(|known| known.machine() == reach.machine())
         {
             return Err(CtlError::already_exists(
                 "agents may already use this computer",

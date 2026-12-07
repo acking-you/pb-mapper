@@ -8,6 +8,7 @@ import 'package:pb_mapper_ui/src/pages/remote/remote_page.dart';
 import 'package:pb_mapper_ui/src/shell/app_scope.dart';
 import 'package:pb_mapper_ui/src/state/remote_computers.dart';
 import 'package:pb_mapper_ui/src/state/viewer_prefs.dart';
+import 'package:toastification/toastification.dart' show toastification;
 
 import 'fake_computer_use.dart';
 import 'fake_desktop_api.dart';
@@ -74,15 +75,12 @@ void main() {
     expect(_key('agents-connect-panel'), findsOneWidget);
     const mcp = 'http://127.0.0.1:47391/mcp';
     final claude = _text(tester, _key('agents-snippet-claude-text'));
-    expect(
-      claude,
-      startsWith('claude mcp add --transport http pb-mapper $mcp'),
-    );
     expect(claude, isNot(contains(token)));
     await _tap(tester, 'agents-snippet-claude-copy');
+    // For every project of this user, not only the terminal's folder.
     expect(
       copied.last,
-      'claude mcp add --transport http pb-mapper $mcp '
+      'claude mcp add --transport http --scope user pb-mapper $mcp '
       '--header "Authorization: Bearer $token"',
     );
     await _tap(tester, 'agents-snippet-mcp-copy');
@@ -95,8 +93,6 @@ void main() {
     });
     await _tap(tester, 'agents-snippet-rest-copy');
     expect(copied.last, contains('http://127.0.0.1:47391/v1/computers'));
-    expect(copied.last, contains('/tools/screenshot'));
-    expect(copied.last, contains('/tools/click'));
     expect(copied.last, contains('Bearer $token'));
     // Shown only on request.
     await _tap(tester, 'agents-snippets-reveal');
@@ -139,8 +135,13 @@ void main() {
         find.descendant(of: _key(key), matching: find.textContaining(text));
     expect(within('agents-host-blocked', "isn't shared"), findsOneWidget);
     expect(within('agents-host-state', 'Waiting'), findsOneWidget);
+    // A share that fails says so where it was asked, and stays to be tried.
+    api.desktop.failNext('host_start', 'TIMEOUT');
     await _tap(tester, 'agents-share');
-    final start = api.desktop.argsOf('host_start').single;
+    expect(find.text("Couldn't share this computer"), findsOneWidget);
+    expect(_key('agents-host-blocked'), findsOneWidget);
+    await _tap(tester, 'agents-share');
+    final start = api.desktop.argsOf('host_start').last;
     expect(start['background'], isFalse);
     expect(start['allow_control'], isTrue);
     expect(_key('agents-host-blocked'), findsNothing);
@@ -171,8 +172,25 @@ void main() {
     expect(within('agents-host-state', 'On'), findsOneWidget);
     await finish(tester);
 
-    // Shared by the background service: after asking, this app shares it
-    // instead.
+    // A computer that cannot share at all says why in the host's own
+    // words: there is no permission to grant, and nothing to press.
+    api = FakePbMapperApi();
+    api.desktop
+      ..available = const DesktopCapabilities(
+        host: false,
+        reason: 'media_foundation_missing',
+      )
+      ..computerUse.supportAll()
+      ..computerUse.hostEnabled = true;
+    await pumpApp(tester, api, page: AppPage.remote, size: _tall);
+    expect(within('agents-host-blocked', 'Media Foundation'), findsOneWidget);
+    expect(within('agents-host-blocked', 'permissions'), findsNothing);
+    expect(_key('agents-share'), findsNothing);
+    await finish(tester);
+
+    // Shared by the background service, which holds the desktop while it
+    // has a grant: after asking, that grant is revoked and this app shares
+    // it instead.
     api = FakePbMapperApi();
     api.desktop
       ..hostSnapshot = const DesktopHostSnapshot(
@@ -192,13 +210,14 @@ void main() {
     expect(within('agents-host-blocked', 'background service'), findsOneWidget);
     await _tap(tester, 'agents-share-from-app');
     await _tap(tester, 'confirm-destructive');
-    expect(api.desktop.ops, contains('host_stop'));
+    final ops = api.desktop.ops;
+    expect(ops.indexOf('trust_revoke'), isNonNegative);
+    expect(ops.indexOf('trust_revoke'), lessThan(ops.indexOf('host_start')));
     expect(api.desktop.argsOf('host_start').single['background'], isFalse);
     expect(within('agents-host-state', 'On'), findsOneWidget);
 
-    // Commands and files are opt-ins of their own, with what they give.
+    // Commands and files are opt-ins of their own.
     await _tap(tester, 'agents-host-more');
-    expect(_key('agents-power-warning'), findsOneWidget);
     await _tap(tester, 'agents-shell');
     expect(api.desktop.argsOf('computer_use_set_host').last, {
       'enabled': true,
@@ -206,7 +225,6 @@ void main() {
       'files': false,
     });
     expect(tester.widget<Switch>(_key('agents-shell')).value, isTrue);
-    expect(tester.widget<Switch>(_key('agents-files')).value, isFalse);
     await finish(tester);
   });
 
@@ -227,6 +245,16 @@ void main() {
       tester.widget<FilledButton>(_key('agents-add-submit')).onPressed,
       isNull,
     );
+
+    // The wrong computer's invitation first: the name it filled in goes
+    // with it, and does not name the next one.
+    await tester.enterText(_key('agents-add-invite'), 'pbd1.office.WRONG-0009');
+    await tester.pump(const Duration(milliseconds: 300));
+    await settle(tester);
+    final name = tester.widget<TextField>(_key('agents-add-name')).controller!;
+    expect(name.text, isNotEmpty);
+    await _tap(tester, 'agents-add-clear');
+    expect(name.text, isEmpty);
 
     const invitation = 'pbc1.studio.SECRET-TOKEN-0001';
     await tester.enterText(_key('agents-add-invite'), invitation);
@@ -278,11 +306,12 @@ void main() {
 
     await _tap(tester, 'agents-preview-$id');
     expect(_key('agents-preview-image'), findsOneWidget);
-    expect(find.textContaining('1568 × 882'), findsOneWidget);
     Navigator.of(tester.element(_key('agents-preview-panel'))).pop();
     await settle(tester);
 
-    // Removing asks first.
+    // Removing asks first. The toasts so far lie over the page's corner.
+    toastification.dismissAll(delayForAnimation: false);
+    await tester.pump(const Duration(seconds: 1));
     await _tap(tester, 'agents-more-$id');
     await _tap(tester, 'agents-remove-$id');
     await _tap(tester, 'confirm-destructive');
@@ -401,7 +430,10 @@ void main() {
     await finish(tester);
   });
 
-  testWidgets('nothing overflows on a 320 px phone in Chinese', (tester) async {
+  // No phone shows the section; a window is never narrower than 720 px.
+  testWidgets('nothing overflows in the narrowest window, in Chinese', (
+    tester,
+  ) async {
     for (final shared in [true, false]) {
       final api = FakePbMapperApi();
       if (shared) {
@@ -428,7 +460,7 @@ void main() {
         tester,
         api,
         page: AppPage.remote,
-        size: const Size(320, 5200),
+        size: const Size(720, 5200),
         locale: const Locale('zh'),
       );
       expect(tester.takeException(), isNull);

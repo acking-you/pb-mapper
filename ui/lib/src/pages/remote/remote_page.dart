@@ -8,6 +8,7 @@ import 'package:pb_mapper_ui/src/pages/remote/agents/agents_section.dart';
 import 'package:pb_mapper_ui/src/pages/remote/computer_list.dart';
 import 'package:pb_mapper_ui/src/pages/remote/computer_list_compact.dart';
 import 'package:pb_mapper_ui/src/pages/remote/host_card.dart';
+import 'package:pb_mapper_ui/src/pages/remote/remote_format.dart';
 import 'package:pb_mapper_ui/src/shell/app_scope.dart';
 import 'package:pb_mapper_ui/src/shell/page_frame.dart';
 import 'package:pb_mapper_ui/src/state/app_store.dart';
@@ -211,12 +212,7 @@ class _HostUnsupportedNote extends StatelessWidget {
     final phone =
         defaultTargetPlatform == TargetPlatform.android ||
         defaultTargetPlatform == TargetPlatform.iOS;
-    final note = switch (reason) {
-      'media_foundation_missing' => l10n.hostNeedsMediaFoundation,
-      'no_display' => l10n.hostNoDisplay,
-      'permission_missing' => l10n.hostPermissionMissing,
-      _ => phone ? l10n.remoteMobileHostNote : l10n.hostUnsupported,
-    };
+    final note = hostUnsupportedText(l10n, reason, phone: phone);
     final style = TextStyle(fontSize: 12.5, color: quietText(scheme));
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 4),

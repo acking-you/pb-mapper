@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:pb_mapper_ui/src/ffi/desktop_api.dart';
 
@@ -18,8 +19,16 @@ class FakeComputerUseState {
   String token = 'pbcu-fake-token-1';
   int _tokens = 1;
 
-  /// Why the endpoint did not start, as `computer_use_restore` found it.
-  String? gatewayError;
+  /// The token exists: made when the endpoint is first turned on, or reset,
+  /// and said from then on, whether or not the endpoint runs.
+  bool _tokenMade = false;
+
+  /// Why the endpoint did not start, as `computer_use_restore` found it,
+  /// and its code.
+  String? gatewayError, gatewayErrorCode;
+
+  /// The picture a preview answers: a 1×1 PNG unless a test gives another.
+  Uint8List previewPicture = fakePreviewPng;
 
   /// Ports another program holds: the endpoint cannot listen there.
   final portsInUse = <int>{};
@@ -103,7 +112,9 @@ mixin FakeComputerUse implements ComputerUseApi {
     if (snapshot.host case final host?) {
       return host.controlAllowed ? null : ComputerUseBlock.viewOnly;
     }
-    if (snapshot.background?.enabled == true) {
+    // As Rust: the service shares the desktop, or holds it to.
+    final background = snapshot.background;
+    if (background != null && (background.enabled || background.configured)) {
       return ComputerUseBlock.backgroundService;
     }
     return ComputerUseBlock.noDesktopHost;
@@ -139,8 +150,9 @@ mixin FakeComputerUse implements ComputerUseApi {
         port: s.port,
         url: listening ? url : null,
         mcpUrl: listening ? '$url/mcp' : null,
-        token: listening ? s.token : null,
+        token: s._tokenMade || listening ? s.token : null,
         error: s.gatewayError,
+        errorCode: s.gatewayErrorCode,
       ),
       computers: [
         if (running)
@@ -207,7 +219,9 @@ mixin FakeComputerUse implements ComputerUseApi {
     logComputerUse('computer_use_restore');
     final s = computerUse;
     if (s.gatewayEnabled && s.portsInUse.contains(s.port)) {
-      s.gatewayError = 'address in use: 127.0.0.1:${s.port}';
+      s
+        ..gatewayError = 'another program listens on port ${s.port}'
+        ..gatewayErrorCode = 'ADDRESS_IN_USE';
     }
     return computerUseSnapshot;
   }
@@ -231,8 +245,8 @@ mixin FakeComputerUse implements ComputerUseApi {
     return computerUseSnapshot;
   }
 
-  /// As Rust: a port another program holds is refused, and leaves the
-  /// endpoint off on the port it had.
+  /// As Rust: a port another program holds is refused and changes nothing,
+  /// the endpoint staying as it was, on the port it had.
   @override
   Future<ComputerUseStatus> computerUseSetGateway({
     required bool enabled,
@@ -249,15 +263,14 @@ mixin FakeComputerUse implements ComputerUseApi {
       throw DesktopCallException('INVALID_ARGUMENT', 'no port $next');
     }
     if (enabled && s.portsInUse.contains(next)) {
-      s
-        ..gatewayEnabled = false
-        ..gatewayError = null;
       throw DesktopCallException('ADDRESS_IN_USE', '127.0.0.1:$next is in use');
     }
     s
       ..port = next
       ..gatewayEnabled = enabled
-      ..gatewayError = null;
+      .._tokenMade = s._tokenMade || enabled
+      ..gatewayError = null
+      ..gatewayErrorCode = null;
     return computerUseSnapshot;
   }
 
@@ -265,7 +278,9 @@ mixin FakeComputerUse implements ComputerUseApi {
   Future<ComputerUseStatus> computerUseResetToken() async {
     logComputerUse('computer_use_reset_token');
     _needGateway();
-    computerUse.token = 'pbcu-fake-token-${++computerUse._tokens}';
+    computerUse
+      ..token = 'pbcu-fake-token-${++computerUse._tokens}'
+      .._tokenMade = true;
     return computerUseSnapshot;
   }
 
@@ -389,7 +404,7 @@ mixin FakeComputerUse implements ComputerUseApi {
     _needGateway();
     _listed(id);
     return ComputerUsePreview(
-      bytes: fakePreviewPng,
+      bytes: computerUse.previewPicture,
       width: 1568,
       height: 882,
       tier: computerUse.previewTiers[id] ?? ComputerUsePath.native,

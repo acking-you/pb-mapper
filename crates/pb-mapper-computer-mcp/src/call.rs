@@ -250,6 +250,7 @@ pub async fn call(driver: &Driver, name: &str, arguments: Value) -> Result<Reply
             Ok(Reply {
                 result: shot_json(&shot),
                 parts: format::shot(&shot),
+                data: None,
             })
         }
         "click" => {
@@ -490,16 +491,10 @@ pub async fn call(driver: &Driver, name: &str, arguments: Value) -> Result<Reply
                 }
             };
             // Programs get every byte read, whatever it encodes.
-            let mut result = json_of(&reply);
-            if let Some(result) = result.as_object_mut() {
-                result.insert(
-                    "base64".into(),
-                    base64::engine::general_purpose::STANDARD
-                        .encode(&bytes)
-                        .into(),
-                );
-            }
-            Ok(Reply::new(result, format!("{header}\n{body}")))
+            Ok(Reply {
+                data: Some(bytes),
+                ..Reply::new(json_of(&reply), format!("{header}\n{body}"))
+            })
         }
         "write_file" => {
             let args: WriteArgs = parse(arguments)?;
@@ -559,5 +554,9 @@ async fn acted(driver: &Driver, report: ActionReport, screenshot: bool) -> Resul
         }
         parts.extend(format::shot(&shot));
     }
-    Ok(Reply { result, parts })
+    Ok(Reply {
+        result,
+        parts,
+        data: None,
+    })
 }

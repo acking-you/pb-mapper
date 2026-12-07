@@ -55,6 +55,10 @@ class _AddAgentComputerPanelState extends State<AddAgentComputerPanel> {
   final _field = TextEditingController();
   final _name = TextEditingController();
 
+  /// The name this panel filled in from an invitation: replaced by the
+  /// next one's, and cleared with it, unless the owner typed another.
+  String? _autoName;
+
   /// The invitation, kept here and shown only masked once recognised.
   String _raw = '';
   _Kind? _kind;
@@ -94,6 +98,8 @@ class _AddAgentComputerPanelState extends State<AddAgentComputerPanel> {
     _debounce?.cancel();
     _serial++;
     _field.clear();
+    if (_autoName != null && _name.text.trim() == _autoName) _name.clear();
+    _autoName = null;
     setState(() {
       _raw = '';
       _kind = null;
@@ -134,7 +140,9 @@ class _AddAgentComputerPanelState extends State<AddAgentComputerPanel> {
         _kind = _Kind.desktop;
         _info = info;
       });
-      if (_name.text.trim().isEmpty) _name.text = info.name;
+      final typed = _name.text.trim();
+      if (typed.isEmpty || typed == _autoName) _name.text = info.name;
+      _autoName = info.name;
     } catch (error) {
       if (!mounted || serial != _serial) return;
       final code = error is DesktopCallException ? error.code : null;

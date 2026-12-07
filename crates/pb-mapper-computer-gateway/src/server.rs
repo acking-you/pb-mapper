@@ -32,6 +32,14 @@ pub const DEFAULT_PORT: u16 = 47391;
 /// A request's head after a connection's first must arrive within this,
 /// idle keep-alive time included.
 const HEADER_WAIT: Duration = Duration::from_secs(30);
+/// A client may take nothing of an answer this long before it is closed.
+const SEND_WAIT: Duration = Duration::from_secs(60);
+/// A computer no agent's call used for this long is let go of: its remote
+/// desktop session, which streams and may hold input control, and its idle
+/// connections. The next call connects again.
+const IDLE: Duration = Duration::from_secs(180);
+/// How often what is idle is looked for.
+const IDLE_SWEEP: Duration = Duration::from_secs(30);
 /// The MCP sessions remembered at once; the oldest goes first.
 const SESSIONS: usize = 256;
 /// Ports tried for any free one: one free on 127.0.0.1 may be taken on
@@ -131,6 +139,13 @@ pub(crate) struct Shared {
 impl Shared {
     pub(crate) fn token(&self) -> Arc<str> {
         Arc::clone(&self.token.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Whether `token`, which let a request in, is still the gateway's: a
+    /// request that waited (for its body, for a call slot) works no computer
+    /// under a token replaced meanwhile.
+    pub(crate) fn holds(&self, token: &Arc<str>) -> bool {
+        Arc::ptr_eq(token, &self.token())
     }
 
     fn sessions(&self) -> MutexGuard<'_, VecDeque<String>> {
@@ -334,10 +349,48 @@ impl hyper::body::Body for Answer {
 
 /// A connection's socket, telling its place when a flush completes: hyper
 /// flushes only once all it buffered was written, so everything answered
-/// so far has gone out.
+/// so far has gone out. A client that takes nothing of an answer for
+/// `SEND_WAIT` is closed: its place is not idle while an answer waits to go
+/// out, so one that asked and then stopped reading would hold it for ever.
 struct Sending<S> {
     io: TokioIo<S>,
     place: Arc<Place>,
+    /// While a write or a flush waits on the client: when it is given up.
+    stalled: Option<Pin<Box<tokio::time::Sleep>>>,
+}
+
+impl<S> Sending<S> {
+    fn new(stream: S, place: Arc<Place>) -> Self {
+        Self {
+            io: TokioIo::new(stream),
+            place,
+            stalled: None,
+        }
+    }
+
+    /// `sent`, a write's or a flush's outcome, with its wait for the client
+    /// bounded: the wait starts when the socket first takes nothing and
+    /// ends whenever it takes something again.
+    fn bounded<T>(
+        &mut self,
+        cx: &mut Context<'_>,
+        sent: Poll<std::io::Result<T>>,
+    ) -> Poll<std::io::Result<T>> {
+        if sent.is_ready() {
+            self.stalled = None;
+            return sent;
+        }
+        let stalled = self
+            .stalled
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(SEND_WAIT)));
+        match stalled.as_mut().poll(cx) {
+            Poll::Ready(()) => Poll::Ready(Err(std::io::Error::new(
+                ErrorKind::TimedOut,
+                "the client took nothing of the answer",
+            ))),
+            Poll::Pending => Poll::Pending,
+        }
+    }
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Read for Sending<S> {
@@ -356,7 +409,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Write for Sending<S> {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<std::io::Result<usize>> {
-        Pin::new(&mut self.get_mut().io).poll_write(cx, buf)
+        let this = self.get_mut();
+        let written = Pin::new(&mut this.io).poll_write(cx, buf);
+        this.bounded(cx, written)
     }
 
     fn poll_write_vectored(
@@ -364,7 +419,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Write for Sending<S> {
         cx: &mut Context<'_>,
         bufs: &[IoSlice<'_>],
     ) -> Poll<std::io::Result<usize>> {
-        Pin::new(&mut self.get_mut().io).poll_write_vectored(cx, bufs)
+        let this = self.get_mut();
+        let written = Pin::new(&mut this.io).poll_write_vectored(cx, bufs);
+        this.bounded(cx, written)
     }
 
     fn is_write_vectored(&self) -> bool {
@@ -377,7 +434,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Write for Sending<S> {
         if matches!(flushed, Poll::Ready(Ok(()))) {
             this.place.sent();
         }
-        flushed
+        this.bounded(cx, flushed)
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
@@ -420,10 +477,7 @@ async fn connection<S, A, F>(
             }
         })
     };
-    let io = Sending {
-        io: TokioIo::new(stream),
-        place: Arc::clone(&place),
-    };
+    let io = Sending::new(stream, Arc::clone(&place));
     let connection = http.serve_connection(io, service);
     tokio::pin!(connection);
     let silent = async {
@@ -456,6 +510,8 @@ async fn serve(
     let places = Places::new(max_connections);
     let http = builder();
     let mut connections = JoinSet::new();
+    // Beside the connections, so that it never delays or drops one.
+    let idle = tokio::spawn(release_idle(Arc::clone(&shared.fleet), cancel.clone()));
     loop {
         let next = async {
             let stream = listeners.accept().await?;
@@ -480,6 +536,19 @@ async fn serve(
     }
     // Dropping the set ends every connection.
     connections.shutdown().await;
+    idle.abort();
+}
+
+/// While the gateway serves: what no agent used for `IDLE` is let go of.
+async fn release_idle(fleet: Arc<Fleet>, cancel: CancellationToken) {
+    let mut sweep = tokio::time::interval(IDLE_SWEEP);
+    sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            () = cancel.cancelled() => return,
+            _ = sweep.tick() => fleet.release_idle(IDLE).await,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -665,6 +734,157 @@ mod tests {
         assert_eq!(body, SIZE);
         tokio::time::timeout(WAIT, waiting).await.unwrap().unwrap();
         assert!(closed(&mut client).await, "idle once sent, it gave way");
+    }
+
+    /// A client that asked and then takes nothing of the answer keeps its
+    /// place for `SEND_WAIT` and no longer: an answer waiting to go out
+    /// keeps a place from being idle, so unbounded it would never be free,
+    /// and as many such clients as there are places would lock out everyone.
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_stops_reading_loses_its_place() {
+        let places = Places::new(1);
+        let (mut client, stream) = tokio::io::duplex(64 << 10);
+        let picture = Bytes::from(vec![b'x'; 1 << 20]);
+        let answer = move |_| {
+            let picture = picture.clone();
+            async move { Response::new(Body::new(picture)) }
+        };
+        let place = places.admit().await;
+        let serving = tokio::spawn(connection(builder(), stream, place, WAIT, answer));
+        client
+            .write_all(b"GET /screenshot HTTP/1.1\r\nhost: x\r\n\r\n")
+            .await
+            .unwrap();
+        // The answer has begun: from here the client takes no more of it.
+        client.read_exact(&mut [0; 16]).await.unwrap();
+        let asked = tokio::time::Instant::now();
+        let _next = tokio::time::timeout(SEND_WAIT * 2, places.admit())
+            .await
+            .expect("the place never came back");
+        let waited = asked.elapsed();
+        assert!(
+            waited >= SEND_WAIT && waited < SEND_WAIT + WAIT,
+            "the place came back after {waited:?}"
+        );
+        serving.await.unwrap();
+    }
+
+    /// A request let in under a token that is reset while it still waits
+    /// (here for its body, as it would for a call slot) works no computer:
+    /// it is refused as the old token is. The gateway asks for a body only
+    /// once the token passed, so `100 Continue` shows the request was let in.
+    #[tokio::test]
+    async fn a_request_still_waiting_when_the_token_is_reset_is_refused() {
+        let gateway = start(|_| {}).await;
+        let addr = gateway.addr();
+        let call = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "screenshot", "arguments": { "computer": "x" } },
+        })
+        .to_string();
+        for (path, body) in [
+            ("/v1/computers/x/tools/screenshot", "{}".to_string()),
+            ("/mcp", call),
+        ] {
+            let mut stream = TcpStream::connect(addr).await.unwrap();
+            let head = format!(
+                "POST {path} HTTP/1.1\r\nhost: {addr}\r\nauthorization: Bearer {TOKEN}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nexpect: 100-continue\r\nconnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(head.as_bytes()).await.unwrap();
+            let mut interim = Vec::new();
+            while !interim.ends_with(b"\r\n\r\n") {
+                let byte = tokio::time::timeout(WAIT, stream.read_u8()).await;
+                interim.push(byte.unwrap().unwrap());
+            }
+            assert!(interim.starts_with(b"HTTP/1.1 100"), "{path} was let in");
+            gateway
+                .set_token("another-token-of-the-test".into())
+                .unwrap();
+            stream.write_all(body.as_bytes()).await.unwrap();
+            let mut answer = Vec::new();
+            tokio::time::timeout(WAIT, stream.read_to_end(&mut answer))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(answer.starts_with(b"HTTP/1.1 401"), "{path}");
+            gateway.set_token(TOKEN.into()).unwrap();
+        }
+        gateway.stop().await;
+    }
+
+    /// A connection kept open is asked for the token with every request,
+    /// and ends with the gateway: an agent that connected before the owner
+    /// reset the token, or turned agent access off, gets no further.
+    #[tokio::test]
+    async fn a_connection_kept_open_follows_the_token_and_ends_with_the_gateway() {
+        /// One request on `stream`, left open, and its answer's status.
+        async fn ask(stream: &mut TcpStream, addr: SocketAddr) -> u16 {
+            let request = format!(
+                "GET /v1/computers HTTP/1.1\r\nhost: {addr}\r\nauthorization: Bearer {TOKEN}\r\n\r\n"
+            );
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut answer = Vec::new();
+            while !answer.ends_with(b"\r\n\r\n") {
+                answer.push(stream.read_u8().await.unwrap());
+            }
+            let head = String::from_utf8_lossy(&answer).to_ascii_lowercase();
+            let length = head
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length:"))
+                .and_then(|length| length.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            stream.read_exact(&mut vec![0; length]).await.unwrap();
+            head.split_whitespace()
+                .nth(1)
+                .and_then(|status| status.parse().ok())
+                .unwrap_or(0)
+        }
+        let gateway = start(|_| {}).await;
+        let addr = gateway.addr();
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        assert_eq!(ask(&mut stream, addr).await, 200);
+        gateway
+            .set_token("another-token-of-the-test".into())
+            .unwrap();
+        assert_eq!(ask(&mut stream, addr).await, 401);
+        gateway.stop().await;
+        assert!(closed(&mut stream).await);
+    }
+
+    /// A request that names another host in its target, or carries two
+    /// Hosts or two tokens, is refused though one of them is right; and a
+    /// body that declares no length is cut off at the limit like one that
+    /// does.
+    #[tokio::test]
+    async fn a_request_saying_two_things_is_refused_and_no_body_is_unbounded() {
+        let gateway = start(|options| options.max_body = 1024).await;
+        let addr = gateway.addr();
+        let token = format!("authorization: Bearer {TOKEN}\r\n");
+        let get = |target: &str, headers: &str| {
+            format!("GET {target} HTTP/1.1\r\n{headers}connection: close\r\n\r\n")
+        };
+        let host = format!("host: {addr}\r\n");
+        let elsewhere = format!("http://evil.example:{}/v1/computers", addr.port());
+        for (request, refused) in [
+            (get(&elsewhere, &format!("{host}{token}")), 403),
+            (get("/v1/computers", &format!("{host}{host}{token}")), 400),
+            (
+                get(
+                    "/v1/computers",
+                    &format!("{host}{token}authorization: Bearer no\r\n"),
+                ),
+                401,
+            ),
+        ] {
+            assert_eq!(answered(addr, request.clone()).await, refused, "{request}");
+        }
+        let chunked = format!(
+            "POST /mcp HTTP/1.1\r\n{host}{token}transfer-encoding: chunked\r\nconnection: close\r\n\r\n1000\r\n{}\r\n0\r\n\r\n",
+            "x".repeat(0x1000)
+        );
+        assert_eq!(answered(addr, chunked).await, 413);
+        gateway.stop().await;
     }
 
     /// Connections that send nothing take no place from one that asks: a

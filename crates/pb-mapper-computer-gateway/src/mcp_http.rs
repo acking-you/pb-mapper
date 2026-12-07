@@ -5,7 +5,7 @@
 //! works a computer waits for one of the gateway's call slots: a
 //! handshake, a ping or a list is answered however busy the computers are.
 
-use crate::routes::{Body, empty, json, read_body, refusal};
+use crate::routes::{Body, empty, json, read_body, refusal, turn, unauthorized};
 use crate::server::Shared;
 use hyper::body::Incoming;
 use hyper::header::HeaderValue;
@@ -14,6 +14,7 @@ use pb_mapper_computer_mcp::{
     INVALID_REQUEST, PARSE_ERROR, Scope, handle, is_tool, rpc_error, version_supported,
 };
 use serde_json::Value;
+use std::sync::Arc;
 
 const SESSION: &str = "mcp-session-id";
 const VERSION: &str = "mcp-protocol-version";
@@ -35,7 +36,11 @@ fn header<'a, B>(request: &'a Request<B>, name: &str) -> Option<&'a str> {
         .and_then(|value| value.to_str().ok())
 }
 
-pub(crate) async fn post(shared: &Shared, request: Request<Incoming>) -> Response<Body> {
+pub(crate) async fn post(
+    shared: &Shared,
+    token: &Arc<str>,
+    request: Request<Incoming>,
+) -> Response<Body> {
     if header(&request, VERSION).is_some_and(|version| !version_supported(version)) {
         return json(
             StatusCode::BAD_REQUEST,
@@ -79,7 +84,10 @@ pub(crate) async fn post(shared: &Shared, request: Request<Incoming>) -> Respons
         );
     }
     let _turn = if works_a_computer(&message) {
-        Some(shared.calls.acquire().await)
+        let Some(turn) = turn(shared, token).await else {
+            return unauthorized();
+        };
+        Some(turn)
     } else {
         None
     };

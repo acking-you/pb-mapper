@@ -13,6 +13,11 @@ use crate::error::CtlError;
 use crate::handle::PbMapperHandle;
 use crate::state::ComputerUseConfig;
 use pb_mapper_computer_gateway::Computer;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio::sync::{Mutex, MutexGuard, Notify};
+
+/// This computer's id in the fleet, while its host runs.
+pub(super) const THIS: &str = "this";
 
 /// Why the host cannot run now; none when it can.
 pub(super) fn blocked(share: &DesktopShare) -> Option<&'static str> {
@@ -34,6 +39,46 @@ pub(crate) struct Lane {
     running: Option<serving::Running>,
 }
 
+/// Ops that take control away or end sharing, waiting for the host's lane.
+/// A host being started holds that lane for as long as the relay takes to
+/// confirm it, up to twenty seconds: one such op gives the start up, so the
+/// owner's Stop sharing or View only reaches a viewer in control at once.
+#[derive(Default)]
+pub(crate) struct Withdrawals {
+    waiting: AtomicUsize,
+    arrived: Notify,
+}
+
+impl Withdrawals {
+    /// The lane, for an op that withdraws: a start under way is given up.
+    async fn lane<'a>(&self, lane: &'a Mutex<Lane>) -> MutexGuard<'a, Lane> {
+        self.waiting.fetch_add(1, Ordering::SeqCst);
+        self.arrived.notify_waiters();
+        let lane = lane.lock().await;
+        self.waiting.fetch_sub(1, Ordering::SeqCst);
+        lane
+    }
+
+    /// `start`'s outcome, or none when an op that withdraws waits for the
+    /// lane or arrives meanwhile: the host is not started under it.
+    #[cfg_attr(
+        not(any(target_os = "macos", windows)),
+        expect(dead_code, reason = "no host starts where none runs")
+    )]
+    async fn unless_withdrawn<T>(&self, start: impl Future<Output = T>) -> Option<T> {
+        // Made first: it sees every arrival from here on.
+        let arrived = self.arrived.notified();
+        if self.waiting.load(Ordering::SeqCst) > 0 {
+            return None;
+        }
+        tokio::select! {
+            biased;
+            () = arrived => None,
+            started = start => Some(started),
+        }
+    }
+}
+
 /// `computer_use_set_host`: the settings, and the host as they say. A
 /// host that fails to start leaves the settings as they were.
 pub(super) async fn set(
@@ -47,11 +92,8 @@ pub(super) async fn set(
             "agents may use only a Mac or a Windows computer: this one cannot serve them",
         ));
     }
-    if enabled && live::background_shares(handle).await {
-        return Err(CtlError::unsupported(
-            "the background service shares this desktop: agents may use it only while the app shares it itself",
-        ));
-    }
+    // Saved on whatever shares the desktop now: while the background
+    // service does, the host waits, and status says so (`blocked`).
     let previous = {
         let mut state = handle.state.lock().await;
         let previous = state.computer_use();
@@ -100,9 +142,30 @@ async fn apply(handle: &PbMapperHandle) -> (bool, Option<CtlError>) {
     let share = handle.desktop.share().await;
     let settings = handle.state.lock().await.computer_use();
     let blocked = blocked(&share);
-    let (view, this, failure) = follow(&mut lane, &share, blocked, &settings).await;
-    *cu.this.lock() = this;
-    (cu.update(|shown| shown.host = view), failure)
+    let followed = follow(&mut lane, &cu.withdrawals, &share, blocked, &settings).await;
+    if followed.stopped {
+        // The host agents were connected to is gone: so is their driver of
+        // this computer, with connections that lead nowhere now. The list
+        // read after this gives the host that serves now a new one.
+        cu.fleet.remove(THIS).await;
+    }
+    *cu.this.lock() = followed.this;
+    (
+        cu.update(|shown| shown.host = followed.view),
+        followed.failure,
+    )
+}
+
+/// What following the desktop host came to.
+struct Followed {
+    /// What status shows of the host.
+    view: HostView,
+    /// This computer as the fleet lists it, while the host runs.
+    this: Option<Computer>,
+    /// Why a host it tried to start did not.
+    failure: Option<CtlError>,
+    /// A host that ran was stopped, whether or not another started.
+    stopped: bool,
 }
 
 /// `op`, a desktop op that withdraws control or stops sharing, run with
@@ -112,7 +175,7 @@ async fn apply(handle: &PbMapperHandle) -> (bool, Option<CtlError>) {
 /// stayed.
 pub(super) async fn withdrawing<T>(handle: &PbMapperHandle, op: impl Future<Output = T>) -> T {
     let cu = &handle.computer_use;
-    let mut lane = cu.host.lock().await;
+    let mut lane = cu.withdrawals.lane(&cu.host).await;
     if stop(&mut lane).await {
         *cu.this.lock() = None;
         cu.update(|shown| {
@@ -120,7 +183,10 @@ pub(super) async fn withdrawing<T>(handle: &PbMapperHandle, op: impl Future<Outp
             shown.host.service = None;
             shown.host.invitation = None;
         });
-        super::computers::refresh(handle).await;
+        // Only this computer leaves the fleet here: reading the added and
+        // the remembered ones again may wait on a Keychain prompt, and `op`
+        // must not. The reconcile after `op` reads them.
+        cu.fleet.remove(THIS).await;
         live::emit(Origin::Internal);
     }
     op.await
@@ -129,15 +195,20 @@ pub(super) async fn withdrawing<T>(handle: &PbMapperHandle, op: impl Future<Outp
 #[cfg(not(any(target_os = "macos", windows)))]
 async fn follow(
     _: &mut Lane,
+    _: &Withdrawals,
     _: &DesktopShare,
     blocked: Option<&'static str>,
     _: &ComputerUseConfig,
-) -> (HostView, Option<Computer>, Option<CtlError>) {
-    let view = HostView {
-        blocked,
-        ..HostView::default()
-    };
-    (view, None, None)
+) -> Followed {
+    Followed {
+        view: HostView {
+            blocked,
+            ..HostView::default()
+        },
+        this: None,
+        failure: None,
+        stopped: false,
+    }
 }
 
 /// No host runs here.
@@ -151,7 +222,10 @@ use serving::{follow, stop};
 
 #[cfg(any(target_os = "macos", windows))]
 mod serving {
-    use super::{Computer, ComputerUseConfig, CtlError, DesktopShare, HostView, Lane};
+    use super::{
+        Computer, ComputerUseConfig, CtlError, DesktopShare, Followed, HostView, Lane, THIS,
+        Withdrawals,
+    };
     use crate::desktop::{LocalShare, RelayIdentity};
     use crate::error::{ErrorCode, sdk_error};
     use pb_mapper_client::sdk::RegisterOptions;
@@ -239,10 +313,11 @@ mod serving {
     /// the fleet lists it, and why a start failed.
     pub(super) async fn follow(
         lane: &mut Lane,
+        withdrawals: &Withdrawals,
         share: &DesktopShare,
         blocked: Option<&'static str>,
         settings: &ComputerUseConfig,
-    ) -> (HostView, Option<Computer>, Option<CtlError>) {
+    ) -> Followed {
         let local = match share {
             DesktopShare::Local(local) if blocked.is_none() && settings.host => Some(local),
             _ => None,
@@ -256,25 +331,34 @@ mod serving {
             }
             None => None,
         };
+        let mut stopped = false;
         if lane.running.as_ref().map(|running| &running.desired) != wanted.as_ref() {
-            stop(lane).await;
+            stopped = stop(lane).await;
             if let (Some(wanted), Some(local)) = (wanted, local) {
-                match start(local, wanted).await {
-                    Ok(running) => lane.running = Some(running),
-                    Err(error) => {
+                match withdrawals.unless_withdrawn(start(local, wanted)).await {
+                    Some(Ok(running)) => lane.running = Some(running),
+                    Some(Err(error)) => {
                         tracing::warn!(event = "computer_use_host_not_started", %error);
                         failure = Some(error);
                     }
+                    // Given up for an op that withdraws: no failure, and
+                    // the reconcile after that op starts it where it may.
+                    None => tracing::debug!(event = "computer_use_host_start_given_up"),
                 }
             }
         }
         let (Some(running), Some(local)) = (lane.running.as_ref(), local) else {
             let view = HostView {
                 blocked,
-                error: failure.as_ref().map(ToString::to_string),
+                error: failure.as_ref().map(Into::into),
                 ..HostView::default()
             };
-            return (view, None, failure);
+            return Followed {
+                view,
+                this: None,
+                failure,
+                stopped,
+            };
         };
         let invitation = running.host.invitation();
         let view = HostView {
@@ -286,13 +370,18 @@ mod serving {
         };
         let name = local.invitation.service.trim_start_matches("desktop:");
         let this = Computer {
-            id: "this".into(),
+            id: THIS.into(),
             name: name.to_string(),
             source: Source::This,
             computer: Some(invitation.clone()),
             desktop: Some(local.invitation.clone()),
         };
-        (view, Some(this), None)
+        Followed {
+            view,
+            this: Some(this),
+            failure: None,
+            stopped,
+        }
     }
 
     /// Stops the running host; whether one ran.
@@ -353,5 +442,35 @@ mod serving {
                 assert_ne!(wanted(moved), shared);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A host being started holds the lane; an op that takes control away
+    /// arrives, and the start is given up for it. While one waits, none is
+    /// begun; with none about, a start runs to its end.
+    #[tokio::test]
+    async fn a_start_gives_way_to_an_op_that_withdraws() {
+        let withdrawals = Withdrawals::default();
+        let lane = Mutex::new(Lane::default());
+        assert_eq!(withdrawals.unless_withdrawn(async { 7 }).await, Some(7));
+
+        let held = lane.lock().await;
+        let starting = withdrawals.unless_withdrawn(std::future::pending::<()>());
+        let withdrawing = withdrawals.lane(&lane);
+        tokio::pin!(withdrawing);
+        tokio::select! {
+            biased;
+            given_up = starting => assert_eq!(given_up, None),
+            _ = &mut withdrawing => unreachable!("the lane is held"),
+        }
+        // The op still waits for the lane: nothing starts under it.
+        assert_eq!(withdrawals.unless_withdrawn(async { 7 }).await, None);
+        drop(held);
+        drop(withdrawing.await);
+        assert_eq!(withdrawals.unless_withdrawn(async { 7 }).await, Some(7));
     }
 }

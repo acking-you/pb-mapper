@@ -144,12 +144,13 @@ fn requests_are_strict_and_status_says_everything_once() {
     assert_eq!(
         status["host"],
         json!({"enabled": false, "running": false, "service": null, "invitation": null,
-            "shell": false, "files": false, "blocked": blocked, "error": null})
+            "shell": false, "files": false, "blocked": blocked, "error": null,
+            "error_code": null})
     );
     assert_eq!(
         status["gateway"],
         json!({"enabled": false, "running": false, "port": 47391, "url": null,
-            "mcp_url": null, "token": null, "error": null})
+            "mcp_url": null, "token": null, "error": null, "error_code": null})
     );
     assert_eq!(status["computers"], json!([]));
     assert_eq!(status["added"], "available");
@@ -301,6 +302,40 @@ fn added_computers_are_renamed_kept_sealed_and_removed() {
     );
 }
 
+/// Where nothing seals them (Linux), added computers are told to last for
+/// the session, and do: their invitations are bearer secrets, and none is
+/// written in the clear.
+#[test]
+fn where_nothing_seals_them_added_computers_are_never_written() {
+    let root = TempRoot::new("computer-use-unsealed");
+    let unsealed = |root: &TempRoot| {
+        let mut handle = {
+            let _credential = PROCESS_CREDENTIAL_TEST_LOCK.blocking_lock();
+            test_handle(root.path())
+        };
+        handle.computer_use = Arc::new(ComputerUse::with_sealer(None));
+        handle
+    };
+    let handle = unsealed(&root);
+    let added = ok(call(
+        &handle,
+        json!({"op": "computer_use_add", "invitation": desktop_invitation("office")}),
+    ));
+    assert_eq!(added["supported"]["remember"], false);
+    assert_eq!(added["computers"][0]["name"], "office");
+    let kept: Vec<_> = std::fs::read_dir(root.path().join("pb-mapper-ui"))
+        .map(|entries| entries.flatten().map(|entry| entry.file_name()).collect())
+        .unwrap_or_default();
+    assert!(
+        !kept
+            .iter()
+            .any(|name| name.to_string_lossy().contains("computers")),
+        "{kept:?}"
+    );
+    drop(handle);
+    assert_eq!(status(&unsealed(&root))["computers"], json!([]));
+}
+
 /// While what seals the added computers refuses (a locked or denied
 /// Keychain, DPAPI failing), they are left as they are: status says they
 /// are unavailable, a change is `AGENT_COMPUTERS_UNAVAILABLE` and saves
@@ -360,6 +395,17 @@ fn a_refusing_sealer_leaves_the_added_computers_as_they_were() {
         ),
         (&json!(id), &json!("Front office"))
     );
+    // Refusing again once they were read (a Keychain locked since), a change
+    // answers the same and saves nothing.
+    let kept = std::fs::read(&file).unwrap();
+    locked.store(true, Ordering::Relaxed);
+    let reply = call(
+        &handle,
+        json!({"op": "computer_use_add", "invitation": lab}),
+    );
+    assert_eq!(code(&reply), "AGENT_COMPUTERS_UNAVAILABLE");
+    assert_eq!(std::fs::read(&file).unwrap(), kept);
+    locked.store(false, Ordering::Relaxed);
     drop(handle);
 
     // Another key opens nothing: set aside, and replaced by the next add.
@@ -408,7 +454,16 @@ fn the_gateway_listens_before_it_is_saved_on_and_follows_its_token() {
     assert_eq!(gateway["mcp_url"], format!("http://127.0.0.1:{port}/mcp"));
     let token = gateway["token"].as_str().unwrap().to_string();
     assert_eq!(get(port, "/v1/computers", &token), 200);
-    assert_eq!(get(port, "/v1/computers", "not-the-token-at-all"), 401);
+    // The token is all that keeps another user of this computer out: its
+    // file is this user's alone.
+    #[cfg(unix)]
+    let private = || {
+        use std::os::unix::fs::PermissionsExt as _;
+        let file = root.path().join("pb-mapper-ui").join("computer-use-token");
+        std::fs::metadata(file).unwrap().permissions().mode() & 0o777 == 0o600
+    };
+    #[cfg(unix)]
+    assert!(private());
 
     let renewed = ok(call(&handle, json!({"op": "computer_use_reset_token"})))["gateway"]["token"]
         .as_str()
@@ -417,6 +472,8 @@ fn the_gateway_listens_before_it_is_saved_on_and_follows_its_token() {
     assert_ne!(renewed, token);
     assert_eq!(get(port, "/v1/computers", &token), 401);
     assert_eq!(get(port, "/v1/computers", &renewed), 200);
+    #[cfg(unix)]
+    assert!(private());
 
     // The next run listens again, with the same token.
     drop(handle);
@@ -435,7 +492,9 @@ fn the_gateway_listens_before_it_is_saved_on_and_follows_its_token() {
         (&gateway["enabled"], &gateway["running"]),
         (&json!(false), &json!(false))
     );
-    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+    // Free again: binding it cannot be mistaken for another program's
+    // answer, as a connection to a port handed on at once could be.
+    assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_ok());
 }
 
 /// Rotating the administrator key on the Relay page moves the computers

@@ -36,12 +36,26 @@ String agentErrorText(
     'ADDRESS_IN_USE' => l10n.agentsErrorAddressInUse,
     'SERVER_UNREACHABLE' => l10n.agentsErrorUnreachable,
     'TIMEOUT' => l10n.agentsErrorTimeout,
-    'ACCESS_DENIED' => l10n.agentsErrorDenied,
+    // A revoked invitation, a missing permission and a lock screen all
+    // refuse: Rust says which.
+    'ACCESS_DENIED' =>
+      error.message.isEmpty ? l10n.agentsErrorDenied : error.message,
     'PERMISSION_MISSING' => l10n.agentsErrorPermission,
     'UNSUPPORTED' => l10n.agentsErrorUnsupported,
     _ => error.message.isEmpty ? error.code : error.message,
   };
 }
+
+/// Why the host or the endpoint did not start, in the page's words where it
+/// has them: [code] is the FFI's, [message] Rust's own.
+String agentStartError(
+  AppLocalizations l10n,
+  String message, {
+  String? code,
+  int? port,
+}) => code == null
+    ? message
+    : agentErrorText(l10n, DesktopCallException(code, message), port: port);
 
 /// Why one way to a computer did not answer.
 String agentProbeReason(AppLocalizations l10n, ComputerUseProbe probe) {

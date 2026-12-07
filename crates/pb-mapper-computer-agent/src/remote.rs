@@ -190,6 +190,17 @@ impl Remote {
         self.open.load(Ordering::Relaxed) > 0
     }
 
+    /// Closes the connections no call used for `idle`; one in a call
+    /// stays. The next call opens another.
+    pub(crate) fn release_idle(&self, idle: Duration) {
+        if let Ok(mut gui) = self.gui.try_lock()
+            && gui.as_ref().is_some_and(|conn| conn.used.elapsed() >= idle)
+        {
+            *gui = None;
+        }
+        self.idle().retain(|conn| conn.used.elapsed() < idle);
+    }
+
     fn idle(&self) -> std::sync::MutexGuard<'_, Vec<Conn>> {
         self.work
             .lock()

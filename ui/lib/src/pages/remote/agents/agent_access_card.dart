@@ -173,7 +173,14 @@ class _AgentAccessCardState extends State<AgentAccessCard> {
               if (gateway.error case final error?) ...[
                 const SizedBox(height: 4),
                 Text(
-                  l10n.agentsAccessError(error),
+                  l10n.agentsAccessError(
+                    agentStartError(
+                      l10n,
+                      error,
+                      code: gateway.errorCode,
+                      port: gateway.port,
+                    ),
+                  ),
                   key: const Key('agents-access-error'),
                   style: TextStyle(fontSize: 12.5, color: scheme.error),
                 ),
@@ -210,7 +217,8 @@ class _AgentAccessCardState extends State<AgentAccessCard> {
               const SizedBox(height: 4),
               AgentMoreOptions(
                 toggleKey: const Key('agents-access-more'),
-                open: _more,
+                // A port another program holds is changed here.
+                open: _more || gateway.errorCode == 'ADDRESS_IN_USE',
                 onToggle: () => setState(() => _more = !_more),
                 child: _portEditor(context, store),
               ),

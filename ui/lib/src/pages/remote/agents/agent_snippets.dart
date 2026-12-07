@@ -5,13 +5,14 @@ import 'dart:convert';
 /// [token] as given: the page passes the real one to copy and a masked one
 /// to show.
 abstract final class AgentSnippets {
-  /// Claude Code's own command.
+  /// Claude Code's own command, for every project of this user: its
+  /// default scope is the folder the terminal happens to be in.
   static String claudeCode({required String mcpUrl, required String token}) =>
-      'claude mcp add --transport http pb-mapper $mcpUrl '
+      'claude mcp add --transport http --scope user pb-mapper $mcpUrl '
       '--header "Authorization: Bearer $token"';
 
-  /// An `mcpServers` entry, as Cursor, Claude Desktop and most MCP clients
-  /// read it.
+  /// An `mcpServers` entry, as Cursor and other clients that take a server
+  /// by its URL read it.
   static String mcpJson({required String mcpUrl, required String token}) =>
       const JsonEncoder.withIndent('  ').convert({
         'mcpServers': {
@@ -23,10 +24,12 @@ abstract final class AgentSnippets {
         },
       });
 
-  /// curl against the REST endpoint: the computers, a screenshot of
-  /// [computerId], and a click on it. Every tool is
-  /// `/v1/computers/{id}/tools/{tool}`, with the MCP tool's arguments as
-  /// JSON. [comments] say what each does, in the reader's language.
+  /// curl against the REST endpoint, as bash and zsh take it: the
+  /// computers, a screenshot of [computerId], and a click on it, in the
+  /// pixels of the capture it names (the first screenshot's is 1). Every
+  /// tool is `/v1/computers/{id}/tools/{tool}`, with the MCP tool's
+  /// arguments as JSON. [comments] say what each does, in the reader's
+  /// language.
   static String rest({
     required String url,
     required String token,
@@ -44,7 +47,7 @@ abstract final class AgentSnippets {
       "curl $auth $json -d '{\"max_size\": 1568}' $tools/screenshot",
       '',
       '# ${comments.click}',
-      "curl $auth $json -d '{\"x\": 640, \"y\": 360}' $tools/click",
+      "curl $auth $json -d '{\"capture\": 1, \"x\": 640, \"y\": 360}' $tools/click",
     ].join('\n');
   }
 }

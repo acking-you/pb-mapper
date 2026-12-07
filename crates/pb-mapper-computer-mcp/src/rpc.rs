@@ -3,14 +3,14 @@
 
 use crate::call::call;
 use crate::reply::{Reply, mcp_result};
-use crate::tools::{COMPUTER, LIST_COMPUTERS, catalogue, is_tool};
+use crate::tools::{COMPUTER, LIST_COMPUTERS, catalogue, is_tool, shared_capture};
 use pb_mapper_computer_agent::Driver;
 use pb_mapper_computer_proto::Failure;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-/// The protocol versions this server speaks, newest first; a newer one a
-/// client asks for is answered as it is.
+/// The protocol versions this server speaks, newest first; a later dated
+/// one a client asks for is answered as it is ([`version_supported`]).
 const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 /// The JSON-RPC codes a transport answers with itself.
 pub const PARSE_ERROR: i64 = -32700;
@@ -50,7 +50,7 @@ impl Scope<'_> {
                 "Drives a remote computer (macOS or Windows) through pb-mapper: GUI, shell and files.\n{HOW}"
             ),
             Self::Fleet(_) => format!(
-                "Drives the computers this pb-mapper gateway lists (macOS or Windows): GUI, shell and files.\n- Every tool but `list_computers` takes `computer`: an id or name that `list_computers` shows.\n{HOW}"
+                "Drives the computers this pb-mapper gateway lists (macOS or Windows): GUI, shell and files.\n- Every tool but `list_computers` takes `computer`: an id or name that `list_computers` shows.\n- Other agents may work the same computer, and its captures are shared: with x/y always pass the `capture` they belong to (a pixel click, move, drag or scroll without it is refused).\n{HOW}"
             ),
         }
     }
@@ -80,16 +80,34 @@ fn rpc_result(id: Value, result: Value) -> Value {
 /// The answer to one JSON-RPC message; none to a notification or a
 /// response, which ask nothing.
 pub async fn handle(scope: Scope<'_>, message: Value) -> Option<Value> {
-    let id = message.get("id").cloned();
-    let method = message
+    // A batch, or anything else that is no message, is told so: a client
+    // that sent one would otherwise wait for answers that never come.
+    let Some(fields) = message.as_object() else {
+        return Some(rpc_error(
+            Value::Null,
+            INVALID_REQUEST,
+            "send one JSON-RPC message at a time",
+        ));
+    };
+    let method = fields
         .get("method")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let params = message.get("params").cloned().unwrap_or(Value::Null);
-    let id = match id {
-        // A notification, or a response to nothing we asked: no answer.
-        None | Some(Value::Null) => return None,
-        Some(id) => id,
+    let params = fields.get("params").cloned().unwrap_or(Value::Null);
+    let id = match fields.get("id") {
+        // A notification: no answer.
+        None => return None,
+        // A request must be told apart from one: a null id cannot.
+        Some(Value::Null) => {
+            return fields.contains_key("method").then(|| {
+                rpc_error(
+                    Value::Null,
+                    INVALID_REQUEST,
+                    "a request's id is a string or a number",
+                )
+            });
+        }
+        Some(id) => id.clone(),
     };
     Some(match method {
         "initialize" => {
@@ -97,7 +115,8 @@ pub async fn handle(scope: Scope<'_>, message: Value) -> Option<Value> {
                 .get("protocolVersion")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            let version = if VERSIONS.contains(&asked) || asked > VERSIONS[0] {
+            // The rule a transport checks the version by afterwards.
+            let version = if version_supported(asked) {
                 asked
             } else {
                 VERSIONS[0]
@@ -137,8 +156,8 @@ pub async fn handle(scope: Scope<'_>, message: Value) -> Option<Value> {
 }
 
 /// Tool `name` on the fleet's computer its arguments name. A call that
-/// names no tool, or no computer, is refused before any computer's driver
-/// is made.
+/// names no tool, no computer, or pixels of no capture, is refused before
+/// any computer's driver is made.
 async fn call_in(roster: &dyn Roster, name: &str, mut arguments: Value) -> Result<Reply, Failure> {
     if name == LIST_COMPUTERS {
         return Ok(roster.listing());
@@ -159,6 +178,7 @@ async fn call_in(roster: &dyn Roster, name: &str, mut arguments: Value) -> Resul
             ));
         }
     };
+    shared_capture(name, &arguments)?;
     let driver = roster.driver(computer)?;
     call(&driver, name, arguments).await
 }
@@ -214,12 +234,89 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_later_dated_version_is_spoken_and_anything_else_is_not() {
+    /// A fleet's computer keeps one set of captures for every agent, so its
+    /// latest may be another agent's: pixels that name no capture are
+    /// refused before the computer is asked, and what names one, or needs
+    /// none, goes on to it.
+    #[tokio::test]
+    async fn in_a_fleet_pixels_name_the_capture_they_belong_to() {
+        let fleet = Asked::default();
+        for (name, arguments) in [
+            ("click", json!({ "computer": "office", "x": 1, "y": 2 })),
+            (
+                "move_pointer",
+                json!({ "computer": "office", "x": 1, "y": 2 }),
+            ),
+            (
+                "drag",
+                json!({ "computer": "office", "from_x": 0, "from_y": 0, "to_x": 1, "to_y": 1 }),
+            ),
+            (
+                "scroll",
+                json!({ "computer": "office", "x": 1, "y": 2, "dy": 3 }),
+            ),
+        ] {
+            let refused = call_in(&fleet, name, arguments).await;
+            assert_eq!(
+                refused.err().map(|failure| failure.kind),
+                Some(FailureKind::InvalidRequest),
+                "{name}"
+            );
+        }
+        assert_eq!(fleet.0.load(Ordering::Relaxed), 0);
+        for (name, arguments) in [
+            (
+                "click",
+                json!({ "computer": "office", "x": 1, "y": 2, "capture": 3 }),
+            ),
+            ("click", json!({ "computer": "office", "text": "OK" })),
+            ("scroll", json!({ "computer": "office", "dy": 3 })),
+        ] {
+            let asked = call_in(&fleet, name, arguments).await;
+            assert_eq!(
+                asked.err().map(|failure| failure.kind),
+                Some(FailureKind::NotFound),
+                "{name}"
+            );
+        }
+        assert_eq!(fleet.0.load(Ordering::Relaxed), 3);
+    }
+
+    /// `initialize` agrees only to a version a transport then takes in
+    /// `MCP-Protocol-Version`: a known one or a later date, else its newest.
+    /// A batch, or a request whose id is null, is told it is no request.
+    #[tokio::test]
+    async fn a_version_or_a_message_this_server_does_not_speak_is_told_so() {
         assert!(version_supported("2025-03-26"));
         assert!(version_supported("2026-01-15"));
         assert!(!version_supported("2024-01-01"));
         assert!(!version_supported("latest"));
         assert!(!version_supported("9999-99-99x"));
+        let fleet = Asked::default();
+        let agreed = |asked: &'static str| {
+            let fleet = &fleet;
+            async move {
+                let message = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                    "params": { "protocolVersion": asked } });
+                let reply = handle(Scope::Fleet(fleet), message).await.unwrap();
+                reply["result"]["protocolVersion"].clone()
+            }
+        };
+        assert_eq!(agreed("2026-01-15").await, "2026-01-15");
+        assert_eq!(agreed("2024-11-05").await, "2024-11-05");
+        assert_eq!(agreed("DRAFT-2026-v1").await, VERSIONS[0]);
+
+        let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+        for message in [
+            json!([ping]),
+            json!("ping"),
+            json!({ "jsonrpc": "2.0", "id": null, "method": "ping" }),
+        ] {
+            let reply = handle(Scope::Fleet(&fleet), message).await.unwrap();
+            assert_eq!(reply["error"]["code"], INVALID_REQUEST);
+            assert_eq!(reply["id"], Value::Null);
+        }
+        let notification = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+        assert!(handle(Scope::Fleet(&fleet), notification).await.is_none());
     }
 }

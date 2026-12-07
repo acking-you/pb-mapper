@@ -99,6 +99,7 @@ class ComputerUseHost {
     this.files = false,
     this.blocked,
     this.error,
+    this.errorCode,
   });
 
   factory ComputerUseHost.fromJson(Object? json) {
@@ -112,6 +113,7 @@ class ComputerUseHost {
       files: data['files'] == true,
       blocked: ComputerUseBlock.parse(data['blocked']),
       error: _text(data['error']),
+      errorCode: _text(data['error_code']),
     );
   }
 
@@ -131,7 +133,10 @@ class ComputerUseHost {
 
   /// Why it cannot run now; null when nothing stands in its way.
   final ComputerUseBlock? blocked;
-  final String? error;
+
+  /// Why it did not start, in Rust's words, and the FFI code the page
+  /// words it by.
+  final String? error, errorCode;
 
   @override
   bool operator ==(Object other) =>
@@ -143,7 +148,8 @@ class ComputerUseHost {
       other.shell == shell &&
       other.files == files &&
       other.blocked == blocked &&
-      other.error == error;
+      other.error == error &&
+      other.errorCode == errorCode;
   @override
   int get hashCode => Object.hash(
     enabled,
@@ -154,6 +160,7 @@ class ComputerUseHost {
     files,
     blocked,
     error,
+    errorCode,
   );
 
   @override
@@ -174,6 +181,7 @@ class ComputerUseGateway {
     this.mcpUrl,
     this.token,
     this.error,
+    this.errorCode,
   });
 
   factory ComputerUseGateway.fromJson(Object? json) {
@@ -187,6 +195,7 @@ class ComputerUseGateway {
       mcpUrl: _text(data['mcp_url']),
       token: _text(data['token']),
       error: _text(data['error']),
+      errorCode: _text(data['error_code']),
     );
   }
 
@@ -200,7 +209,10 @@ class ComputerUseGateway {
 
   /// The bearer token agents send: a secret, masked on screen.
   final String? token;
-  final String? error;
+
+  /// Why it did not start, in Rust's words, and the FFI code the page
+  /// words it by (`ADDRESS_IN_USE` for a port another program holds).
+  final String? error, errorCode;
 
   /// REST lives under `/v1` of [url].
   String? get restUrl => url == null ? null : '$url/v1';
@@ -214,10 +226,11 @@ class ComputerUseGateway {
       other.url == url &&
       other.mcpUrl == mcpUrl &&
       other.token == token &&
-      other.error == error;
+      other.error == error &&
+      other.errorCode == errorCode;
   @override
   int get hashCode =>
-      Object.hash(enabled, running, port, url, mcpUrl, token, error);
+      Object.hash(enabled, running, port, url, mcpUrl, token, error, errorCode);
 
   @override
   String toString() =>

@@ -11,23 +11,24 @@
 //! acted on by accessibility, and by a click on their centre when the app
 //! offers no such action.
 
+mod service;
+mod session;
+
 use crate::desktop::{DesktopLink, Shown};
 use crate::ocr::{self, TextBox};
 use crate::remote::{CallError, Remote};
 use bytes::Bytes;
 use pb_mapper_client::sdk::{Client, ConnectOptions};
 use pb_mapper_computer_proto::{
-    Action, CaptureMeta, ComputerInvitation, DenyReason, Empty, ExecReply, ExecRequest, Failure,
-    FailureKind, FocusRequest, HostInfo, ImageFormat, InputReply, InputRequest, JobOutputReply,
-    JobOutputRequest, JobRef, JobsReply, LaunchReply, LaunchRequest, ListDirReply, ListDirRequest,
-    MouseButton, Point, ReadFileReply, ReadFileRequest, Rect, Request, ScreenshotReply,
-    ScreenshotRequest, SpawnReply, SpawnRequest, UiActReply, UiActRequest, UiAction, UiTree,
-    UiTreeRequest, WindowInfo, WindowsReply, WindowsRequest, WriteFileReply, WriteFileRequest,
+    Action, CaptureMeta, ComputerInvitation, DenyReason, Failure, FailureKind, ImageFormat,
+    InputReply, InputRequest, MouseButton, Point, Rect, Request, ScreenshotReply,
+    ScreenshotRequest, UiActReply, UiActRequest, UiAction, UiTree, UiTreeRequest,
 };
 use pb_mapper_desktop_proto::Invitation;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -179,6 +180,10 @@ struct State {
     /// `SNAPSHOTS`), for a click when accessibility cannot act.
     elements: VecDeque<HashMap<String, Rect>>,
     native_paused: Option<Instant>,
+    /// The remote desktop session, once a call needed it, and when one
+    /// last did.
+    link: Option<Arc<DesktopLink>>,
+    link_used: Option<Instant>,
 }
 
 pub struct Driver {
@@ -186,8 +191,22 @@ pub struct Driver {
     connect: ConnectOptions,
     remote: Option<Remote>,
     desktop_invitation: Option<Invitation>,
-    desktop: tokio::sync::Mutex<Option<Arc<DesktopLink>>>,
+    /// One call connects the remote desktop at a time.
+    connecting: tokio::sync::Mutex<()>,
+    /// The computer service is the one a desktop invitation implies, never
+    /// named by the machine's owner: see [`Driver::implied`].
+    implied: bool,
+    /// Let go of for good ([`Driver::close`]): it connects nothing more.
+    closed: AtomicBool,
     state: Mutex<State>,
+}
+
+/// What a call answers once its driver was let go of.
+fn let_go() -> Failure {
+    Failure::new(
+        FailureKind::Unreachable,
+        "this computer was let go of while the call ran: call again",
+    )
 }
 
 fn joined(native: &str, desktop: Failure) -> Failure {
@@ -232,9 +251,22 @@ impl Driver {
             client,
             connect,
             desktop_invitation: desktop,
-            desktop: tokio::sync::Mutex::new(None),
+            connecting: tokio::sync::Mutex::new(()),
+            implied: false,
+            closed: AtomicBool::new(false),
             state: Mutex::new(State::default()),
         })
+    }
+
+    /// The computer service is only implied by the desktop's invitation
+    /// (the same name, certificate and token), not named by the machine's
+    /// owner. So a refusal from it (another identity, token or protocol
+    /// version under that name) says only that it is not this desktop's
+    /// service, and the remote desktop serves instead, as when nothing
+    /// answers there at all.
+    pub fn implied(mut self) -> Self {
+        self.implied = true;
+        self
     }
 
     pub fn remote(&self) -> Option<&Remote> {
@@ -245,15 +277,8 @@ impl Driver {
         self.desktop_invitation.is_some()
     }
 
-    /// Whether it holds a live connection now: to the computer service, or
-    /// a remote desktop session that has not stopped. Making a driver
-    /// connects nothing, and one being connected is not connected yet.
-    pub fn connected(&self) -> bool {
-        self.remote.as_ref().is_some_and(Remote::connected)
-            || self
-                .desktop
-                .try_lock()
-                .is_ok_and(|link| link.as_ref().is_some_and(|link| link.alive()))
+    fn closed(&self) -> bool {
+        self.closed.load(Ordering::Relaxed)
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -271,10 +296,16 @@ impl Driver {
                 "no computer service is configured, only the remote desktop: this needs the computer service",
             )));
         };
+        if self.closed() {
+            return Err(CallError::Remote(let_go()));
+        }
         let result = remote.call(&request, data, wait).await;
         let mut state = self.state();
         match &result {
             Err(CallError::Transport { .. }) => {
+                state.native_paused = Some(Instant::now() + NATIVE_PAUSE)
+            }
+            Err(error) if self.implied && Self::refused(error) => {
                 state.native_paused = Some(Instant::now() + NATIVE_PAUSE)
             }
             Ok(_) => state.native_paused = None,
@@ -283,11 +314,22 @@ impl Driver {
         result
     }
 
+    /// Whether the service itself turned the connection down: it is
+    /// another machine's, takes another token, or speaks another version.
+    fn refused(error: &CallError) -> bool {
+        matches!(
+            error,
+            CallError::IdentityChanged | CallError::Denied(_) | CallError::Protocol(_)
+        )
+    }
+
     /// Whether the desktop may do what the native path failed with. A
     /// request that may have reached the host before its connection broke
     /// is done again only when doing it twice changes nothing (`repeatable`):
-    /// keys or text sent twice would be typed twice.
-    fn falls_back(error: &CallError, repeatable: bool) -> bool {
+    /// keys or text sent twice would be typed twice. A service that turns
+    /// the connection down is final when its owner named it, and only not
+    /// this desktop's when it is `implied`.
+    fn falls_back(error: &CallError, repeatable: bool, implied: bool) -> bool {
         match error {
             CallError::Transport { sent, .. } => !sent || repeatable,
             CallError::Denied(DenyReason::Busy) => true,
@@ -298,7 +340,7 @@ impl Driver {
                     | FailureKind::Unsupported
                     | FailureKind::Busy
             ),
-            CallError::IdentityChanged | CallError::Denied(_) | CallError::Protocol(_) => false,
+            CallError::IdentityChanged | CallError::Denied(_) | CallError::Protocol(_) => implied,
         }
     }
 
@@ -331,26 +373,15 @@ impl Driver {
         }
         match self.native(request, &[], wait).await {
             Ok(answer) => Ok(Ok(answer)),
-            Err(error) if via == Via::Auto && desktop && Self::falls_back(&error, repeatable) => {
+            Err(error)
+                if via == Via::Auto
+                    && desktop
+                    && Self::falls_back(&error, repeatable, self.implied) =>
+            {
                 Ok(Err(error.into_failure().to_string()))
             }
             Err(error) => Err(error.into_failure()),
         }
-    }
-
-    async fn desktop(&self) -> Result<Arc<DesktopLink>, Failure> {
-        let invitation = self.desktop_invitation.as_ref().ok_or_else(|| {
-            Failure::unsupported("no remote desktop is configured for the fallback")
-        })?;
-        let mut slot = self.desktop.lock().await;
-        if let Some(link) = slot.as_ref()
-            && link.alive()
-        {
-            return Ok(Arc::clone(link));
-        }
-        let link = Arc::new(DesktopLink::connect(&self.client, invitation, self.connect).await?);
-        *slot = Some(Arc::clone(&link));
-        Ok(link)
     }
 
     fn keep(
@@ -516,7 +547,9 @@ impl Driver {
                 });
                 match self.native::<InputReply>(request, &[], GUI_WAIT).await {
                     Ok(_) => Ok(ActionReport::new(Tier::Native, "input", None)),
-                    Err(error) if self.has_desktop() && Self::falls_back(&error, false) => {
+                    Err(error)
+                        if self.has_desktop() && Self::falls_back(&error, false, self.implied) =>
+                    {
                         let failure = error.into_failure();
                         Err(Failure::new(
                             failure.kind,
@@ -856,136 +889,6 @@ impl Driver {
             .map_err(|_| Failure::failed("text recognition stopped"))??;
         Ok((id, boxes))
     }
-
-    // ---- the native path only ----
-
-    async fn only_native<T: DeserializeOwned>(
-        &self,
-        request: Request,
-        data: &[u8],
-        wait: Duration,
-    ) -> Result<(T, Bytes), Failure> {
-        self.native(request, data, wait)
-            .await
-            .map_err(CallError::into_failure)
-    }
-
-    pub async fn info(&self) -> Result<HostInfo, Failure> {
-        Ok(self.only_native(Request::Info, &[], GUI_WAIT).await?.0)
-    }
-
-    pub async fn windows(&self, request: WindowsRequest) -> Result<Vec<WindowInfo>, Failure> {
-        Ok(self
-            .only_native::<WindowsReply>(Request::Windows(request), &[], GUI_WAIT)
-            .await?
-            .0
-            .windows)
-    }
-
-    pub async fn focus(&self, request: FocusRequest) -> Result<(), Failure> {
-        self.only_native::<Empty>(Request::Focus(request), &[], GUI_WAIT)
-            .await
-            .map(drop)
-    }
-
-    pub async fn launch(&self, request: LaunchRequest) -> Result<LaunchReply, Failure> {
-        Ok(self
-            .only_native(Request::Launch(request), &[], GUI_WAIT)
-            .await?
-            .0)
-    }
-
-    pub async fn exec(&self, request: ExecRequest) -> Result<ExecReply, Failure> {
-        let timeout = request
-            .timeout_ms
-            .unwrap_or(pb_mapper_computer_proto::DEFAULT_EXEC_TIMEOUT_MS)
-            .min(pb_mapper_computer_proto::MAX_EXEC_TIMEOUT_MS);
-        let wait = Duration::from_millis(timeout) + Duration::from_secs(30);
-        Ok(self.only_native(Request::Exec(request), &[], wait).await?.0)
-    }
-
-    pub async fn spawn(&self, request: SpawnRequest) -> Result<SpawnReply, Failure> {
-        Ok(self
-            .only_native(Request::Spawn(request), &[], WORK_WAIT)
-            .await?
-            .0)
-    }
-
-    pub async fn jobs(&self) -> Result<JobsReply, Failure> {
-        Ok(self.only_native(Request::Jobs, &[], WORK_WAIT).await?.0)
-    }
-
-    pub async fn job_output(&self, request: JobOutputRequest) -> Result<JobOutputReply, Failure> {
-        Ok(self
-            .only_native(Request::JobOutput(request), &[], WORK_WAIT)
-            .await?
-            .0)
-    }
-
-    pub async fn job_kill(&self, job: u32) -> Result<(), Failure> {
-        self.only_native::<Empty>(Request::JobKill(JobRef { job }), &[], WORK_WAIT)
-            .await
-            .map(drop)
-    }
-
-    pub async fn read_file(
-        &self,
-        request: ReadFileRequest,
-    ) -> Result<(ReadFileReply, Bytes), Failure> {
-        self.only_native(Request::ReadFile(request), &[], WORK_WAIT)
-            .await
-    }
-
-    pub async fn write_file(
-        &self,
-        request: WriteFileRequest,
-        data: &[u8],
-    ) -> Result<WriteFileReply, Failure> {
-        Ok(self
-            .only_native(Request::WriteFile(request), data, WORK_WAIT)
-            .await?
-            .0)
-    }
-
-    pub async fn list_dir(&self, request: ListDirRequest) -> Result<ListDirReply, Failure> {
-        Ok(self
-            .only_native(Request::ListDir(request), &[], WORK_WAIT)
-            .await?
-            .0)
-    }
-
-    /// Both paths as they stand, connecting the desktop if it is configured.
-    pub async fn status(&self) -> serde_json::Value {
-        let native = match &self.remote {
-            None => serde_json::json!({ "configured": false }),
-            Some(remote) => match self.info().await {
-                Ok(info) => {
-                    serde_json::json!({ "service": remote.invitation().service, "info": info })
-                }
-                Err(failure) => {
-                    serde_json::json!({ "service": remote.invitation().service, "error": failure.to_string() })
-                }
-            },
-        };
-        let desktop = match &self.desktop_invitation {
-            None => serde_json::json!({ "configured": false }),
-            Some(invitation) => match self.desktop().await {
-                Ok(link) => {
-                    serde_json::json!({ "service": invitation.service, "session": link.describe() })
-                }
-                Err(failure) => {
-                    serde_json::json!({ "service": invitation.service, "error": failure.to_string() })
-                }
-            },
-        };
-        serde_json::json!({ "computer_service": native, "remote_desktop": desktop })
-    }
-
-    pub async fn close(&self) {
-        if let Some(link) = self.desktop.lock().await.take() {
-            link.close().await;
-        }
-    }
 }
 
 #[cfg(test)]
@@ -999,17 +902,34 @@ mod tests {
             sent,
         };
         // Never sent: the desktop may do it.
-        assert!(Driver::falls_back(&broken(false), false));
+        assert!(Driver::falls_back(&broken(false), false, false));
         // Sent, then the connection broke: keys might already be typed.
-        assert!(!Driver::falls_back(&broken(true), false));
+        assert!(!Driver::falls_back(&broken(true), false, false));
         // A screenshot taken twice changes nothing.
-        assert!(Driver::falls_back(&broken(true), true));
+        assert!(Driver::falls_back(&broken(true), true, false));
         let host = |kind| CallError::Remote(Failure::new(kind, "x"));
-        assert!(Driver::falls_back(&host(FailureKind::SecureDesktop), false));
+        assert!(Driver::falls_back(
+            &host(FailureKind::SecureDesktop),
+            false,
+            false
+        ));
         assert!(!Driver::falls_back(
             &host(FailureKind::InvalidRequest),
+            true,
+            false
+        ));
+        // A service its owner named is final when it refuses; one only a
+        // desktop invitation implies is then not this desktop's.
+        assert!(!Driver::falls_back(
+            &CallError::IdentityChanged,
+            true,
+            false
+        ));
+        assert!(Driver::falls_back(&CallError::IdentityChanged, false, true));
+        assert!(Driver::falls_back(
+            &CallError::Denied(DenyReason::Token),
+            false,
             true
         ));
-        assert!(!Driver::falls_back(&CallError::IdentityChanged, true));
     }
 }

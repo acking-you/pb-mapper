@@ -200,7 +200,10 @@ impl Request {
     /// the desktop to the background service (`host_enable`, a restore of a
     /// grant the service owns, a resume through setup), which stops or adopts
     /// this app's host and may wait on a Windows prompt meanwhile, and
-    /// changing the helper a privileged host runs through.
+    /// disabling or removing the helper a privileged host runs through.
+    /// Installing the helper is not one: it is refused while this app
+    /// shares, and with nothing shared no computer-use host runs, so
+    /// stopping it would only end what agents were doing.
     fn withdraws_control(&self) -> bool {
         match self {
             Self::HostPermission { allow_control } => !allow_control,
@@ -208,13 +211,16 @@ impl Request {
                 BackgroundVerb::Start => true,
                 BackgroundVerb::Status => false,
             },
+            Self::HelperAction { action } => match action {
+                HelperVerb::Install => false,
+                HelperVerb::Disable | HelperVerb::Uninstall => true,
+            },
             // A display switch and a rename restart the desktop host: it
             // stops before its replacement registers, so agents go first.
             Self::HostStop { .. }
             | Self::TrustRevoke
             | Self::HostEnable { .. }
             | Self::HostRestore
-            | Self::HelperAction { .. }
             | Self::HostSetDisplay { .. }
             | Self::HostRename { .. } => true,
             Self::HostStart(_)

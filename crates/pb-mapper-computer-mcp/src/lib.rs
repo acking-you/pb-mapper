@@ -15,7 +15,7 @@ mod tools;
 pub use call::call;
 pub use reply::{Image, Part, Reply, mcp_result};
 pub use rpc::{INVALID_REQUEST, PARSE_ERROR, Roster, Scope, handle, rpc_error, version_supported};
-pub use tools::{LIST_COMPUTERS, catalogue, is_tool};
+pub use tools::{LIST_COMPUTERS, catalogue, is_tool, shared_capture};
 
 use pb_mapper_computer_agent::Driver;
 use serde_json::Value;

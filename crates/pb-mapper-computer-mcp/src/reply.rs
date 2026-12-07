@@ -28,6 +28,10 @@ pub enum Part {
 pub struct Reply {
     pub result: Value,
     pub parts: Vec<Part>,
+    /// Every byte a tool read (`read_file`), which `result` leaves out:
+    /// what answers a program adds it ([`Self::for_programs`]), and what
+    /// answers a model need not encode megabytes it never sends.
+    pub data: Option<Bytes>,
 }
 
 impl Reply {
@@ -36,7 +40,19 @@ impl Reply {
         Self {
             result,
             parts: vec![Part::Text(text)],
+            data: None,
         }
+    }
+
+    /// `result` as a program gets it: with the bytes read, if any, as
+    /// `base64`.
+    pub fn for_programs(&self) -> Value {
+        let mut result = self.result.clone();
+        if let (Some(data), Some(fields)) = (&self.data, result.as_object_mut()) {
+            let encoded = base64::engine::general_purpose::STANDARD.encode(data);
+            fields.insert("base64".into(), encoded.into());
+        }
+        result
     }
 
     /// The text parts, a line apart.

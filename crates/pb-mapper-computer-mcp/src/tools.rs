@@ -1,6 +1,7 @@
 //! The tools an agent sees: names, descriptions and input schemas. A fleet
 //! adds the computer each tool works and `list_computers`.
 
+use pb_mapper_computer_proto::Failure;
 use serde_json::{Value, json};
 use std::sync::LazyLock;
 
@@ -32,14 +33,25 @@ pub fn catalogue(fleet: bool) -> Vec<Value> {
     for tool in TOOLS.iter() {
         let mut input = tool.input.clone();
         if fleet {
+            let pixels = PIXEL_TOOLS.contains(&tool.name);
             if let Some(properties) = input.get_mut("properties").and_then(Value::as_object_mut) {
                 properties.insert(
                     COMPUTER.into(),
                     json!({ "type": "string", "description": "The computer to work: an id or name from list_computers" }),
                 );
+                if pixels {
+                    properties.insert(
+                        CAPTURE.into(),
+                        json!({ "type": "integer", "description": "The capture x and y belong to: required with them, since other agents share this computer's captures" }),
+                    );
+                }
             }
             if let Some(required) = input.get_mut("required").and_then(Value::as_array_mut) {
                 required.insert(0, json!(COMPUTER));
+                // Where x and y are required, so is their capture.
+                if pixels && required.len() > 1 {
+                    required.push(json!(CAPTURE));
+                }
             }
         }
         listed.push(
@@ -47,6 +59,31 @@ pub fn catalogue(fleet: bool) -> Vec<Value> {
         );
     }
     listed
+}
+
+/// The tools that take pixels of a capture.
+const PIXEL_TOOLS: [&str; 4] = ["click", "move_pointer", "drag", "scroll"];
+const CAPTURE: &str = "capture";
+
+/// Refuses a fleet's call whose pixels name no capture. A fleet's computer
+/// keeps one set of captures for all its agents, so "the latest" may be
+/// another agent's, taken of another window or display: pixels read off
+/// one screenshot would land somewhere else. One computer's own agent
+/// (stdio) may leave it out.
+pub fn shared_capture(name: &str, arguments: &Value) -> Result<(), Failure> {
+    let has = |key: &str| arguments.get(key).is_some_and(|value| !value.is_null());
+    let pixels = match name {
+        "move_pointer" | "drag" => true,
+        "click" => !has("element") && !has("text"),
+        "scroll" => has("x") || has("y"),
+        _ => false,
+    };
+    if pixels && !has(CAPTURE) {
+        return Err(Failure::invalid(
+            "name the capture x and y belong to: other agents share this computer's captures, so its latest may not be yours",
+        ));
+    }
+    Ok(())
 }
 
 /// Whether one computer has a tool named `name`.

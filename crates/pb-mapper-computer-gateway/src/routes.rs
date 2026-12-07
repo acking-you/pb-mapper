@@ -25,7 +25,9 @@ use hyper::{Method, Request, Response, StatusCode};
 use pb_mapper_computer_agent::Tier;
 use pb_mapper_computer_proto::{Failure, FailureKind};
 use serde_json::{Value, json};
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::{AcquireError, SemaphorePermit};
 
 pub(crate) type Body = Full<Bytes>;
 
@@ -94,7 +96,7 @@ fn not_allowed(allow: &'static str) -> Response<Body> {
     response
 }
 
-fn unauthorized() -> Response<Body> {
+pub(crate) fn unauthorized() -> Response<Body> {
     let mut response = refusal(
         StatusCode::UNAUTHORIZED,
         "unauthorized",
@@ -188,11 +190,13 @@ pub(crate) async fn answer(shared: &Shared, request: Request<Incoming>) -> Respo
     if segments == ["health"] && method == Method::GET {
         return json(StatusCode::OK, &json!({ "ok": true }));
     }
-    if !guard::authorized(&shared.token(), request.headers()) {
+    // Kept, so that a request that waits is refused once it is replaced.
+    let token = shared.token();
+    if !guard::authorized(&token, request.headers()) {
         return unauthorized();
     }
     match (segments.as_slice(), method) {
-        (["mcp"], Method::POST) => mcp_http::post(shared, request).await,
+        (["mcp"], Method::POST) => mcp_http::post(shared, &token, request).await,
         (["mcp"], Method::DELETE) => mcp_http::delete(shared, &request),
         (["mcp"], _) => not_allowed("POST, DELETE"),
         (["v1", "computers"], Method::GET) => json(
@@ -206,11 +210,11 @@ pub(crate) async fn answer(shared: &Shared, request: Request<Incoming>) -> Respo
         (["v1", "computers"] | ["v1", "tools"], _) => not_allowed("GET"),
         (["v1", "computers", computer, "tools", tool], Method::POST) => {
             let (computer, tool) = (computer.to_string(), tool.to_string());
-            call(shared, request, &computer, &tool).await
+            call(shared, &token, request, &computer, &tool).await
         }
         (["v1", "computers", computer, "check"], Method::POST) => {
             let computer = computer.to_string();
-            check(shared, &computer).await
+            check(shared, &token, &computer).await
         }
         (["v1", "computers", _, "tools", _] | ["v1", "computers", _, "check"], _) => {
             not_allowed("POST")
@@ -219,9 +223,20 @@ pub(crate) async fn answer(shared: &Shared, request: Request<Incoming>) -> Respo
     }
 }
 
+/// A call slot, once one is free. None when `token`, which let the request
+/// in, was replaced while it waited: it works no computer then.
+pub(crate) async fn turn<'a>(
+    shared: &'a Shared,
+    token: &Arc<str>,
+) -> Option<Result<SemaphorePermit<'a>, AcquireError>> {
+    let turn = shared.calls.acquire().await;
+    shared.holds(token).then_some(turn)
+}
+
 /// `tool` on `computer`, its arguments the body's JSON object.
 async fn call(
     shared: &Shared,
+    token: &Arc<str>,
     request: Request<Incoming>,
     computer: &str,
     tool: &str,
@@ -251,11 +266,18 @@ async fn call(
             }
         }
     };
+    if let Err(failure) = pb_mapper_computer_mcp::shared_capture(tool, &arguments) {
+        return failed(&failure);
+    }
+    let Some(_turn) = turn(shared, token).await else {
+        return unauthorized();
+    };
+    // Named once its turn has come: the computer as the fleet has it now,
+    // not one removed, or reached another way, while the call waited.
     let driver = match shared.fleet.driver(computer) {
         Ok(driver) => driver,
         Err(failure) => return failed(&failure),
     };
-    let _turn = shared.calls.acquire().await;
     match pb_mapper_computer_mcp::call(&driver, tool, arguments).await {
         Ok(reply) => {
             let text = reply.text();
@@ -270,7 +292,7 @@ async fn call(
                 .collect();
             json(
                 StatusCode::OK,
-                &json!({ "ok": true, "result": reply.result, "text": text, "images": images }),
+                &json!({ "ok": true, "result": reply.for_programs(), "text": text, "images": images }),
             )
         }
         Err(failure) => failed(&failure),
@@ -299,8 +321,10 @@ fn check_json(check: &Check) -> Value {
     json!({ "ok": true, "path": path_name(check.path()), "native": native, "desktop": desktop })
 }
 
-async fn check(shared: &Shared, computer: &str) -> Response<Body> {
-    let _turn = shared.calls.acquire().await;
+async fn check(shared: &Shared, token: &Arc<str>, computer: &str) -> Response<Body> {
+    let Some(_turn) = turn(shared, token).await else {
+        return unauthorized();
+    };
     match shared.fleet.check(computer).await {
         Ok(check) => json(StatusCode::OK, &check_json(&check)),
         Err(failure) => failed(&failure),

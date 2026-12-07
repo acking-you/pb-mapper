@@ -3,6 +3,7 @@ import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
 import 'package:pb_mapper_ui/l10n/app_localizations.dart';
+import 'package:pb_mapper_ui/src/common/app_toast.dart';
 import 'package:pb_mapper_ui/src/common/l10n_extension.dart';
 import 'package:pb_mapper_ui/src/ffi/desktop_api.dart';
 import 'package:pb_mapper_ui/src/pages/remote/agents/agent_widgets.dart';
@@ -77,7 +78,7 @@ class _AgentHostCardState extends State<AgentHostCard> {
               if (host.error case final error?) ...[
                 const SizedBox(height: 8),
                 Text(
-                  error,
+                  agentStartError(l10n, error, code: host.errorCode),
                   key: const Key('agents-host-error'),
                   style: TextStyle(fontSize: 12.5, color: scheme.error),
                 ),
@@ -272,10 +273,25 @@ class _BlockedNotice extends StatefulWidget {
 class _BlockedNoticeState extends State<_BlockedNotice> {
   bool _busy = false;
 
-  Future<void> _run(Future<void> Function() action) async {
+  /// [action] on its button, which spins meanwhile; one that did not do it
+  /// says why here, where it was asked, not only in the host card above.
+  Future<void> _run(
+    DesktopStore desktop,
+    Future<bool> Function() action,
+  ) async {
+    final l10n = context.l10n;
     setState(() => _busy = true);
     try {
-      await action();
+      final done = await action();
+      final error = desktop.hostView.value.error;
+      if (!done && error != null && mounted) {
+        showToast(
+          context,
+          l10n.agentsShareFailed,
+          kind: ToastKind.error,
+          description: '$error',
+        );
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -284,12 +300,14 @@ class _BlockedNoticeState extends State<_BlockedNotice> {
   /// The remembered local grant resumes; otherwise this app shares the
   /// ordinary desktop itself, with control, as the host card's own
   /// ordinary-only choice does: the background service's would not do.
-  static Future<void> _share(DesktopStore desktop) async {
+  /// Never while the service holds a grant, which Rust refuses.
+  static Future<bool> _share(DesktopStore desktop) async {
     final v = desktop.hostView.value;
-    if (v.configured && !v.background) return desktop.resumeHost();
+    if (v.background) return false;
+    if (v.configured) return desktop.resumeHost();
     final display = v.displayId ?? v.displays.firstOrNull?.id;
-    if (display == null) return;
-    await desktop.enableHost(
+    if (display == null) return false;
+    return desktop.enableHost(
       displayId: display,
       allowControl: true,
       service: v.service ?? defaultServiceName(Platform.localHostname),
@@ -297,6 +315,9 @@ class _BlockedNoticeState extends State<_BlockedNotice> {
     );
   }
 
+  /// The background service's grant is revoked first: while it holds one,
+  /// this app may not share, stopped or not. That changes the invitation,
+  /// which the question says.
   Future<void> _shareFromApp(DesktopStore desktop) async {
     final l10n = context.l10n;
     final yes = await confirmDestructive(
@@ -306,9 +327,9 @@ class _BlockedNoticeState extends State<_BlockedNotice> {
       action: l10n.agentsShareFromAppAction,
     );
     if (!yes || !mounted) return;
-    await _run(() async {
-      await desktop.stopHost();
-      await _share(desktop);
+    await _run(desktop, () async {
+      await desktop.revokeTrust();
+      return _share(desktop);
     });
   }
 
@@ -320,9 +341,14 @@ class _BlockedNoticeState extends State<_BlockedNotice> {
     final busy = _busy || v.enabling;
     String withPermission(String text, bool missing) =>
         missing ? '$text ${l10n.agentsBlockedPermission}' : text;
+    // A computer that cannot share at all says so in the host's own words:
+    // there is nothing to grant, and nothing to press.
+    final cannotShare = v.loaded && !v.supported && !v.needsPermission;
     final (text, action) = switch (widget.block) {
       ComputerUseBlock.noDesktopHost => (
-        withPermission(l10n.agentsBlockedNoHost, !v.supported),
+        cannotShare
+            ? hostUnsupportedText(l10n, v.unsupportedReason)
+            : withPermission(l10n.agentsBlockedNoHost, v.needsPermission),
         v.loaded && v.supported
             ? AgentNoticeAction(
                 key: const Key('agents-share'),
@@ -330,7 +356,8 @@ class _BlockedNoticeState extends State<_BlockedNotice> {
                     ? l10n.hostStart
                     : l10n.hostShareNow,
                 busy: busy,
-                onPressed: () => unawaited(_run(() => _share(desktop))),
+                onPressed: () =>
+                    unawaited(_run(desktop, () => _share(desktop))),
               )
             : null,
       ),
@@ -345,7 +372,8 @@ class _BlockedNoticeState extends State<_BlockedNotice> {
           busy: busy,
           onPressed: v.permissions?.input == false
               ? null
-              : () => unawaited(_run(() => desktop.allowControl(true))),
+              : () =>
+                    unawaited(_run(desktop, () => desktop.allowControl(true))),
         ),
       ),
       ComputerUseBlock.backgroundService => (

@@ -2,7 +2,6 @@
 
 use super::{Request, computers, gateway, host};
 use crate::ctl::Origin;
-use crate::desktop::DesktopShare;
 use crate::error::CtlError;
 use crate::events::{self, ChangeKind};
 use crate::handle::PbMapperHandle;
@@ -32,6 +31,31 @@ pub(super) struct View {
     pub(super) gateway: GatewayView,
 }
 
+/// Why something did not start: the code a page words it by, in its own
+/// language, and Rust's words for what it has none for.
+#[derive(Clone, PartialEq)]
+pub(super) struct Failed {
+    code: crate::error::ErrorCode,
+    message: String,
+}
+
+impl From<&CtlError> for Failed {
+    fn from(error: &CtlError) -> Self {
+        Self {
+            code: error.code(),
+            message: error.to_string(),
+        }
+    }
+}
+
+/// `failed` as STATUS says it: `error`, and `error_code` beside it.
+fn failure(failed: Option<&Failed>) -> (Value, Value) {
+    match failed {
+        Some(failed) => (json!(failed.message), json!(failed.code)),
+        None => (Value::Null, Value::Null),
+    }
+}
+
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct HostView {
     pub(super) running: bool,
@@ -40,7 +64,7 @@ pub(super) struct HostView {
     /// Why it cannot run, as last seen: when a lifecycle call holds the
     /// desktop host, status shows this.
     pub(super) blocked: Option<&'static str>,
-    pub(super) error: Option<String>,
+    pub(super) error: Option<Failed>,
 }
 
 #[derive(Clone, Default, PartialEq)]
@@ -49,7 +73,7 @@ pub(super) struct GatewayView {
     pub(super) port: Option<u16>,
     pub(super) url: Option<String>,
     pub(super) mcp_url: Option<String>,
-    pub(super) error: Option<String>,
+    pub(super) error: Option<Failed>,
 }
 
 /// Computer use's state. Each lane is a lock of its own, so a host that
@@ -57,6 +81,8 @@ pub(super) struct GatewayView {
 pub(crate) struct ComputerUse {
     pub(super) fleet: Arc<Fleet>,
     pub(super) host: tokio::sync::Mutex<host::Lane>,
+    /// Ops that take control away, which a host being started gives way to.
+    pub(super) withdrawals: host::Withdrawals,
     pub(super) gateway: tokio::sync::Mutex<Option<Gateway>>,
     pub(super) computers: tokio::sync::Mutex<computers::Added>,
     /// The settings the fleet's relay was made from.
@@ -106,6 +132,7 @@ impl ComputerUse {
         Self {
             fleet: Arc::new(Fleet::new()),
             host: Default::default(),
+            withdrawals: Default::default(),
             gateway: Default::default(),
             computers: Default::default(),
             relay: Default::default(),
@@ -208,6 +235,8 @@ pub(super) async fn status(handle: &PbMapperHandle) -> Value {
         .map(|share| host::blocked(&share))
         .unwrap_or(view.host.blocked);
     let token = gateway::known_token(handle).await;
+    let (host_error, host_error_code) = failure(view.host.error.as_ref());
+    let (gateway_error, gateway_error_code) = failure(view.gateway.error.as_ref());
     json!({
         "supported": {"host": HOST_SUPPORTED, "gateway": true, "remember": cu.sealer.is_some()},
         "host": {
@@ -218,7 +247,8 @@ pub(super) async fn status(handle: &PbMapperHandle) -> Value {
             "shell": settings.shell,
             "files": settings.files,
             "blocked": blocked,
-            "error": view.host.error,
+            "error": host_error,
+            "error_code": host_error_code,
         },
         "gateway": {
             "enabled": settings.gateway,
@@ -227,15 +257,10 @@ pub(super) async fn status(handle: &PbMapperHandle) -> Value {
             "url": view.gateway.url,
             "mcp_url": view.gateway.mcp_url,
             "token": token,
-            "error": view.gateway.error,
+            "error": gateway_error,
+            "error_code": gateway_error_code,
         },
         "computers": cu.fleet.list(),
         "added": added,
     })
-}
-
-/// Whether the background service shares this computer's desktop, which
-/// computer use cannot run beside.
-pub(super) async fn background_shares(handle: &PbMapperHandle) -> bool {
-    matches!(handle.desktop.share().await, DesktopShare::Background)
 }
