@@ -63,6 +63,13 @@ pub(crate) fn command(
     Ok(command)
 }
 
+/// Unix's `sh`: Android has no `/bin`.
+const SH: &str = if cfg!(target_os = "android") {
+    "/system/bin/sh"
+} else {
+    "/bin/sh"
+};
+
 fn through_shell(line: &str, shell: Shell) -> Result<Command, Failure> {
     let powershell = |program: &str| {
         // UTF-8 out, and the script encoded so that no quoting can break it.
@@ -93,10 +100,10 @@ fn through_shell(line: &str, shell: Shell) -> Result<Command, Failure> {
             let login = std::env::var("SHELL")
                 .ok()
                 .filter(|shell| shell.starts_with('/'))
-                .unwrap_or_else(|| "/bin/sh".into());
+                .unwrap_or_else(|| SH.into());
             unix(&login, true)
         }
-        Shell::Sh if !cfg!(windows) => unix("/bin/sh", false),
+        Shell::Sh if !cfg!(windows) => unix(SH, false),
         Shell::Bash if !cfg!(windows) => unix("bash", false),
         Shell::Bash => unix("bash.exe", false),
         Shell::Powershell if cfg!(windows) => powershell("powershell.exe"),

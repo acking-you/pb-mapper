@@ -48,6 +48,23 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
+        <!-- Computer use: what lets an agent see and work this phone while
+             the owner has turned it on in Settings > Accessibility. On from
+             Android 11, which takes screenshots for a service. Exported for
+             the system to bind; only the system holds the permission. -->
+        <service
+            android:name=".ComputerAccessibilityService"
+            android:enabled="@bool/computer_use_service"
+            android:exported="true"
+            android:label="@string/computer_use_service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/computer_accessibility_service" />
+        </service>
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.updates"
@@ -66,6 +83,11 @@
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
+        </intent>
+        <!-- Computer use launches apps by name: the launchable ones. -->
+        <intent>
+            <action android:name="android.intent.action.MAIN"/>
+            <category android:name="android.intent.category.LAUNCHER"/>
         </intent>
     </queries>
 </manifest>

@@ -154,12 +154,22 @@ impl PbMapperState {
     }
 
     /// Computer use's settings, the defaults until they are first saved.
-    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+    #[cfg(any(
+        target_os = "macos",
+        windows,
+        target_os = "linux",
+        target_os = "android"
+    ))]
     pub(crate) fn computer_use(&self) -> super::ComputerUseConfig {
         self.config.computer_use.clone().unwrap_or_default()
     }
 
-    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+    #[cfg(any(
+        target_os = "macos",
+        windows,
+        target_os = "linux",
+        target_os = "android"
+    ))]
     pub(crate) fn save_computer_use(
         &mut self,
         settings: super::ComputerUseConfig,

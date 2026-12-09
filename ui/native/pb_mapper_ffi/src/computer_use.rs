@@ -28,7 +28,10 @@
 //! change them are `AGENT_COMPUTERS_UNAVAILABLE` until it answers.
 //!
 //! The gateway runs on macOS, Windows and Linux, the host on macOS and
-//! Windows; on Android and iOS status says neither, and every other op is
+//! Windows beside the desktop host. On Android the host stands alone,
+//! through the app's accessibility service (`phone`): status, set_host and
+//! restore are served, and STATUS's `host.accessibility` says whether the
+//! service is on. On iOS status says neither, and every other op is
 //! `UNSUPPORTED`.
 
 use crate::error::CtlError;
@@ -49,12 +52,32 @@ mod live;
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 use live as imp;
 
-#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+#[cfg(target_os = "android")]
+mod phone;
+#[cfg(target_os = "android")]
+use phone as imp;
+
+#[cfg(not(any(
+    target_os = "macos",
+    windows,
+    target_os = "linux",
+    target_os = "android"
+)))]
 mod absent;
-#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+#[cfg(not(any(
+    target_os = "macos",
+    windows,
+    target_os = "linux",
+    target_os = "android"
+)))]
 use absent as imp;
 
-#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+#[cfg(any(
+    target_os = "macos",
+    windows,
+    target_os = "linux",
+    target_os = "android"
+))]
 pub(crate) use imp::ComputerUse;
 // What the rest of the library tells computer use: the desktop host
 // changed, an op is about to withdraw control, the remembered computers
@@ -67,7 +90,7 @@ pub(crate) use imp::{computers_changed, desktop_host_changed, relay_changed, wit
     not(any(target_os = "macos", windows, target_os = "linux")),
     expect(
         dead_code,
-        reason = "Android and iOS answer every op but status UNSUPPORTED, reading none of it"
+        reason = "Android serves only the host's ops and iOS none, reading no other op's fields"
     )
 )]
 enum Request {

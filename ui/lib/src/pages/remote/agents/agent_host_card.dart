@@ -6,6 +6,7 @@ import 'package:pb_mapper_ui/src/common/app_toast.dart';
 import 'package:pb_mapper_ui/src/common/l10n_extension.dart';
 import 'package:pb_mapper_ui/src/ffi/desktop_api.dart';
 import 'package:pb_mapper_ui/src/pages/remote/agents/agent_widgets.dart';
+import 'package:pb_mapper_ui/src/pages/remote/agents/phone_settings.dart';
 import 'package:pb_mapper_ui/src/pages/remote/host_card.dart'
     show defaultServiceName;
 import 'package:pb_mapper_ui/src/pages/remote/remote_format.dart';
@@ -19,7 +20,8 @@ import 'package:pb_mapper_ui/src/widgets/surfaces.dart';
 
 /// Whether agents may use this computer: the switch, why it cannot run when
 /// it cannot with the action that clears it, its invitation while it runs,
-/// and commands and files as opt-ins of their own under More options.
+/// and commands and files as opt-ins of their own under More options. On a
+/// phone, the way to its accessibility service while that is off.
 class AgentHostCard extends StatefulWidget {
   const AgentHostCard({super.key});
 
@@ -29,6 +31,26 @@ class AgentHostCard extends StatefulWidget {
 
 class _AgentHostCardState extends State<AgentHostCard> {
   bool _more = false;
+
+  /// Back from Settings, where the owner may have turned the phone's
+  /// accessibility service on: read whether they did.
+  late final AppLifecycleListener _lifecycle;
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycle = AppLifecycleListener(onResume: _resumed);
+  }
+
+  void _resumed() {
+    if (mounted) unawaited(AppScope.of(context).computerUse.refresh());
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    super.dispose();
+  }
 
   Future<void> _set({bool? enabled, bool? shell, bool? files}) async {
     final l10n = context.l10n;
@@ -55,8 +77,8 @@ class _AgentHostCardState extends State<AgentHostCard> {
         final blocked = host.blocked;
         final invitation = host.invitation;
         return GroupCard(
-          title: l10n.hostThisComputer,
-          icon: AppIcons.computer,
+          title: host.phone ? l10n.agentsThisPhone : l10n.hostThisComputer,
+          icon: host.phone ? AppIcons.phone : AppIcons.computer,
           padding: const EdgeInsets.fromLTRB(20, 18, 20, 18),
           trailing: agentStateChip(
             context,
@@ -71,8 +93,12 @@ class _AgentHostCardState extends State<AgentHostCard> {
             children: [
               AgentSwitchRow(
                 switchKey: const Key('agents-host-switch'),
-                title: l10n.agentsHostSwitch,
-                subtitle: l10n.agentsHostSwitchHelp,
+                title: host.phone
+                    ? l10n.agentsPhoneSwitch
+                    : l10n.agentsHostSwitch,
+                subtitle: host.phone
+                    ? l10n.agentsPhoneSwitchHelp
+                    : l10n.agentsHostSwitchHelp,
                 value: host.enabled,
                 busy: computerUse.isBusy(ComputerUseAction.host),
                 onChanged: (on) => unawaited(_set(enabled: on)),
@@ -80,6 +106,10 @@ class _AgentHostCardState extends State<AgentHostCard> {
               if (host.enabled && !host.running && blocked != null) ...[
                 const SizedBox(height: 8),
                 _BlockedNotice(block: blocked),
+              ],
+              if (host.enabled && host.accessibility == false) ...[
+                const SizedBox(height: 8),
+                const _AccessibilityNotice(),
               ],
               if (host.error case final error?) ...[
                 const SizedBox(height: 8),
@@ -91,7 +121,11 @@ class _AgentHostCardState extends State<AgentHostCard> {
               ],
               if (host.running && invitation != null) ...[
                 const SizedBox(height: 12),
-                _Invitation(invitation: invitation, service: host.service),
+                _Invitation(
+                  invitation: invitation,
+                  service: host.service,
+                  phone: host.phone,
+                ),
               ],
               const SizedBox(height: 4),
               AgentMoreOptions(
@@ -182,11 +216,19 @@ class _Powers extends StatelessWidget {
 
 /// This computer's agent invitation, masked, with Copy.
 class _Invitation extends StatelessWidget {
-  const _Invitation({required this.invitation, this.service});
+  const _Invitation({
+    required this.invitation,
+    this.service,
+    this.phone = false,
+  });
 
   /// A bearer secret: masked on screen, copied on request, never logged.
   final String invitation;
   final String? service;
+
+  /// A phone's, which lasts for this run of the app and carries no
+  /// remote-desktop invitation.
+  final bool phone;
 
   @override
   Widget build(BuildContext context) {
@@ -232,7 +274,7 @@ class _Invitation extends StatelessWidget {
         ),
         const SizedBox(height: 8),
         Text(
-          l10n.agentsInviteHelp,
+          phone ? l10n.agentsPhoneInviteHelp : l10n.agentsInviteHelp,
           style: TextStyle(
             fontSize: 12.5,
             height: 1.5,
@@ -385,6 +427,38 @@ class _BlockedNoticeState extends State<_BlockedNotice> {
       icon: AppIcons.screenShareOff,
       text: text,
       action: action,
+    );
+  }
+}
+
+/// The phone's accessibility service is off: agents cannot see or work the
+/// screen until the owner turns it on, in Accessibility settings, after
+/// allowing restricted settings in App info where Android asks first.
+class _AccessibilityNotice extends StatelessWidget {
+  const _AccessibilityNotice();
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    return AgentNotice(
+      key: const Key('agents-accessibility-off'),
+      icon: AppIcons.phone,
+      text: l10n.agentsAccessibilityOff,
+      action: Wrap(
+        spacing: 16,
+        children: [
+          AgentNoticeAction(
+            key: const Key('agents-accessibility-open'),
+            label: l10n.agentsAccessibilityOpen,
+            onPressed: () => unawaited(PhoneSettings.accessibility()),
+          ),
+          AgentNoticeAction(
+            key: const Key('agents-accessibility-app-info'),
+            label: l10n.agentsAccessibilityAppInfo,
+            onPressed: () => unawaited(PhoneSettings.appInfo()),
+          ),
+        ],
+      ),
     );
   }
 }

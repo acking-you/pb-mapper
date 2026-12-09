@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The accessibility service needs Android 11's screenshots: off
+         below, on from values-v30. -->
+    <bool name="computer_use_service">false</bool>
+    <string name="computer_use_service_label">pb-mapper computer use</string>
+    <string name="computer_use_service_description">Lets an AI agent you allowed in pb-mapper see this phone\'s screen and work it: tap, swipe, type, press Back and Home, and read and use what apps show. It acts only while pb-mapper serves agents with \"Let agents use this phone\" on, and only on their calls. Turn it off here at any time.</string>
+</resources>

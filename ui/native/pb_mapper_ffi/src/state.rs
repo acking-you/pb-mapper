@@ -41,7 +41,12 @@ mod views;
 use runtime::EmbeddedRelay;
 use status::LocalStatusCache;
 pub use status::{force_refresh_server_status, get_server_status_detail, get_service_conns};
-#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+#[cfg(any(
+    target_os = "macos",
+    windows,
+    target_os = "linux",
+    target_os = "android"
+))]
 pub use stored::ComputerUseConfig;
 pub(crate) use stored::map_when_needed;
 pub use stored::{

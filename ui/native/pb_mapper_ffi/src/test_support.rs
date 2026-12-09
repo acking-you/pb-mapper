@@ -50,7 +50,12 @@ pub(crate) fn test_handle(root: &Path) -> PbMapperHandle {
     PbMapperHandle {
         desktop: Default::default(),
         tunnel_events: Default::default(),
-        #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+        #[cfg(any(
+            target_os = "macos",
+            windows,
+            target_os = "linux",
+            target_os = "android"
+        ))]
         computer_use: Default::default(),
         runtime: tokio::runtime::Runtime::new().expect("start a runtime"),
         state: Arc::new(tokio::sync::Mutex::new(PbMapperState::new(Some(

@@ -37,7 +37,12 @@ pub enum ChangeKind {
     DesktopHost,
     /// Computer use: its host started or stopped, the gateway started or
     /// stopped, or the computers agents may use changed.
-    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+    #[cfg(any(
+        target_os = "macos",
+        windows,
+        target_os = "linux",
+        target_os = "android"
+    ))]
     ComputerUse,
 }
 

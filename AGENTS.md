@@ -39,7 +39,8 @@ Rules for changing this repository. `CLAUDE.md` is a symlink to this file.
 - Computer use sits beside the desktop. The served machine is
   `pb-mapper-computer-host` (the service and its one GUI thread) over
   `pb-mapper-computer-backend` (the seam each OS fills:
-  `pb-mapper-computer-mac`, `pb-mapper-computer-win`) and
+  `pb-mapper-computer-mac`, `pb-mapper-computer-win`,
+  `pb-mapper-computer-android`) and
   `pb-mapper-computer-shell` (commands, jobs, files, process trees). The
   controller is `pb-mapper-computer-agent` (its fallback chain) over
   `pb-mapper-computer-ocr`; above it `pb-mapper-computer-fleet` (the
@@ -51,15 +52,19 @@ Rules for changing this repository. `CLAUDE.md` is a symlink to this file.
   (`pb-mapper/computer/1`), and the agent's fallback is an ordinary desktop
   viewer. Only the mac, win, ocr and shell crates (the latter in
   `process/`) name an OS API, and every GUI call runs on the host's one GUI
-  thread. `pb-mapper-computer-gateway` (above the MCP crate) serves a
-  fleet to local agents over MCP and REST, on the loopback addresses only
-  (127.0.0.1 and ::1, both held), behind a bearer token, refusing foreign
-  Host and Origin headers. It ships
+  thread. The Android backend names none: it plans, and the app's
+  accessibility service (Kotlin) makes Android's calls, pulling each through
+  the FFI's bridge one at a time. `pb-mapper-computer-gateway` (above the
+  MCP crate) serves a fleet to local agents over MCP and REST, on the
+  loopback addresses only (127.0.0.1 and ::1, both held), behind a bearer
+  token, refusing foreign Host and Origin headers. It ships
   in the app (the FFI's `computer_use_*` desktop ops) and as the
   `pb-mapper-computer` binary (`pb-mapper-computer-cli`), never through the
   relay CLI. The app's computer-use host shares its desktop host's identity
   and token, so it runs only beside the app's own desktop host with control
   allowed, and stops with it, before any op that withdraws that control.
+  On Android, which shares no desktop, it stands alone under an identity of
+  its own.
 - The app calls Rust through `ui/native/pb_mapper_ffi`, the Flutter C ABI. A
   call changes on every side at once: the Rust export, the Dart lookup, the
   client interface, its implementation and the test fake. A new relay or

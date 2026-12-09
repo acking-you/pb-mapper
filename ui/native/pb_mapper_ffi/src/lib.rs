@@ -3,6 +3,8 @@
 mod callback;
 mod cli;
 mod client;
+#[cfg(target_os = "android")]
+mod computer_jni;
 mod computer_use;
 mod config;
 mod ctl;
@@ -35,6 +37,11 @@ pub use cli::{NOT_A_COMMAND, pb_mapper_cli_main};
 pub use client::{
     pb_mapper_connect_service, pb_mapper_delete_client_config, pb_mapper_disconnect_service,
     pb_mapper_get_client_configs_json, pb_mapper_get_client_status_json,
+};
+#[cfg(target_os = "android")]
+pub use computer_jni::{
+    Java_com_pb_1mapper_ui_ComputerNative_attach, Java_com_pb_1mapper_ui_ComputerNative_detach,
+    Java_com_pb_1mapper_ui_ComputerNative_next, Java_com_pb_1mapper_ui_ComputerNative_reply,
 };
 pub use config::{
     pb_mapper_get_config_json, pb_mapper_reveal_isolated_admin_key, pb_mapper_update_config,

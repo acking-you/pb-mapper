@@ -12,6 +12,10 @@ class FakeComputerUseState {
   /// Agents may use this computer, with commands and files.
   bool hostEnabled = false, shell = false, files = false;
 
+  /// On a phone, whether its accessibility service is on; null on a
+  /// computer.
+  bool? accessibility;
+
   /// The endpoint agents connect to.
   bool gatewayEnabled = false;
   int port = ComputerUseGateway.defaultPort;
@@ -69,6 +73,13 @@ class FakeComputerUseState {
     gateway: true,
     remember: true,
   );
+
+  /// An Android phone: agents use it through its accessibility service, its
+  /// host standing alone, with no endpoint and no computers added here.
+  void supportPhone({bool accessibility = false}) {
+    supported = const ComputerUseSupport(host: true);
+    this.accessibility = accessibility;
+  }
 }
 
 /// A 1×1 PNG, the picture every preview answers.
@@ -112,6 +123,22 @@ mixin FakeComputerUse implements ComputerUseApi {
   /// What `computer_use_status` answers now.
   ComputerUseStatus get computerUseSnapshot {
     final s = computerUse;
+    if (s.accessibility case final accessibility?) {
+      // As Rust on Android: no desktop to wait for.
+      final running = s.hostEnabled;
+      return ComputerUseStatus(
+        supported: s.supported,
+        host: ComputerUseHost(
+          enabled: s.hostEnabled,
+          running: running,
+          service: running ? 'computer:android-1a2b3c4d' : null,
+          invitation: running ? 'pbc1.android.SECRET-AGENT-TOKEN-0001' : null,
+          shell: s.shell,
+          files: s.files,
+          accessibility: accessibility,
+        ),
+      );
+    }
     final blocked = _blocked;
     final running = s.hostEnabled && blocked == null;
     final service = computerUseDesktopHost.host?.service ?? 'desktop:here';

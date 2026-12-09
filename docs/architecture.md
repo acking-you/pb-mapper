@@ -69,6 +69,8 @@ pb-mapper/
 │   ├── pb-mapper-computer-backend/  # The seam an OS fills: ComputerBackend
 │   ├── pb-mapper-computer-mac/      # The macOS backend: AX, CGEvent, SCK
 │   ├── pb-mapper-computer-win/      # The Windows backend: UIA, SendInput
+│   ├── pb-mapper-computer-android/  # The Android backend: plans for the
+│   │                                # app's accessibility service; no OS API
 │   ├── pb-mapper-computer-shell/    # Commands, jobs, files, process trees
 │   ├── pb-mapper-computer-host/     # The served machine: service, GUI thread
 │   ├── pb-mapper-computer-ocr/      # Text recognition (Vision on macOS)
@@ -148,16 +150,18 @@ xcconfigs, and the release-ui hash checks expect.
 Computer use sits beside the remote desktop, above `pb-mapper-client`. It
 ships as its own binary, never through the relay CLI, and in the app
 through the FFI (the computer-use host beside the app's desktop host, and
-the gateway):
+the gateway; on Android a host of its own over the app's accessibility
+service):
 
 ```
 pb-mapper-computer-cli ─▶ pb-mapper-computer-{host,agent,mcp,gateway}, pb-mapper-desktop-host
 pb-mapper-ffi ─▶ pb-mapper-computer-{gateway,proto} (macOS, Windows, Linux),
-                 pb-mapper-computer-host (macOS, Windows)
+                 pb-mapper-computer-host (macOS, Windows, Android),
+                 pb-mapper-computer-android (Android)
 pb-mapper-computer-gateway ─▶ pb-mapper-computer-{mcp,fleet,proto}
-pb-mapper-computer-host ─▶ pb-mapper-computer-{backend,shell}, pb-mapper-computer-{mac,win} (per OS),
+pb-mapper-computer-host ─▶ pb-mapper-computer-{backend,shell}, pb-mapper-computer-{mac,win,android} (per OS),
                            pb-mapper-desktop-transport, pb-mapper-client
-pb-mapper-computer-{mac,win} ─▶ pb-mapper-computer-backend ─▶ pb-mapper-computer-proto
+pb-mapper-computer-{mac,win,android} ─▶ pb-mapper-computer-backend ─▶ pb-mapper-computer-proto
 pb-mapper-computer-shell ─▶ pb-mapper-computer-proto
 pb-mapper-computer-mcp ─▶ pb-mapper-computer-fleet ─▶ pb-mapper-computer-agent,
                            pb-mapper-desktop-proto, pb-mapper-client
@@ -744,6 +748,15 @@ Nothing in the SDK crates knows it exists.
 - **`pb-mapper-computer-win/`**: xcap stills (`encode.rs`: PNG, else
   JPEG), `SendInput`, `EnumWindows`, UI Automation (`uia.rs`, one
   `BuildUpdatedCache` per tree)
+- **`pb-mapper-computer-android/`**: The Android backend, which names no
+  OS API and tests on every OS: `bridge.rs` (`Bridge`, the pull-only queue
+  the app's accessibility service drains through `computer_jni.rs`),
+  `device.rs` (the calls and answers the Kotlin service speaks), `input.rs`
+  (clicks as taps, right clicks as long presses, drags that rest before
+  they lift, scrolls as swipes kept off the edges), `keys.rs` (bare
+  `back`, `home`, `recents` as global actions, other chords as key events),
+  `tree.rs` (the window's nodes flattened as every host serves them, and
+  the snapshots `ui_act` resolves)
 - **`pb-mapper-computer-shell/`**: `exec.rs` (`exec`, its output read
   while the child runs, `Capture` keeping both ends), `jobs.rs`
   (background jobs, a ring addressed by absolute offsets, the tree finished
@@ -1170,6 +1183,10 @@ The design and its rules are in `docs/ui-design.md`.
   - `desktop_jni.rs` (Android): The same exports as the static natives of
     `DesktopVideoNative.kt`, through which `VideoFeeder.kt` feeds
     `MediaCodec`. A JNI failure returns a code, never a throw
+  - `computer_jni.rs` (Android): computer use's bridge as the static
+    natives of `ComputerNative.kt`, pulled by the worker of
+    `ComputerAccessibilityService.kt` (`ComputerDevice.kt` and
+    `ComputerTree.kt` call Android). Pull-only: Rust holds no `JavaVM`
   - `desktop_computers.rs`: Remembered computers, the `computers_*` ops of
     `pb_mapper_desktop_call_json`. One vault per profile: DPAPI on Windows;
     on Android AES-256-GCM under a data key that an Android Keystore key
@@ -1181,8 +1198,11 @@ The design and its rules are in `docs/ui-design.md`.
     follows the native default), and `display_mode: "fit_local"`.
     `desktop/trust.rs` keeps the sharing side's remembered identity
   - `computer_use.rs` and `computer_use/`: the `computer_use_*` ops of
-    `pb_mapper_desktop_call_json` (macOS, Windows and Linux; `absent.rs`
-    answers `UNSUPPORTED` on Android and iOS). `host.rs`: the
+    `pb_mapper_desktop_call_json` (macOS, Windows and Linux; `phone.rs` on
+    Android: a host of its own under an identity made for the process,
+    `computer:android-<random>`, its STATUS saying whether the
+    accessibility service is on; `absent.rs` answers `UNSUPPORTED` on
+    iOS). `host.rs`: the
     computer-use host, `computer:<name>` under the app's desktop host's
     identity, which every op that moves that host or its control
     reconciles (`desktop::DesktopShare`), so it runs only beside it with
@@ -1543,8 +1563,8 @@ docker-compose -f docker/docker-compose.yml up
   `ui/linux/test/`); `macos-app` and `ios-app` build the macOS app and the
   unsigned iOS app, and check that the iOS app exports the FFI
 - **Android unit tests**: `./gradlew :app:testDebugUnitTest` from `ui/android`,
-  JVM tests of `VideoFeeder`, the decoder rules, the presentation queue and
-  `ComputerKeystore`. `gradlew` is git-ignored; `flutter build apk
+  JVM tests of `VideoFeeder`, the decoder rules, the presentation queue,
+  `ComputerKeystore`, and computer use's worker and text edits. `gradlew` is git-ignored; `flutter build apk
   --config-only` in `ui/` writes it. CI's `android-check` job runs them
 - **Device acceptance**: `scripts/test/desktop-ui-acceptance.md` (the viewer and
   its native decoder on devices, against a test host; `desktop_ui_host` is the

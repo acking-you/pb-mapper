@@ -13,6 +13,7 @@ class MainActivity : FlutterActivity() {
         updates = UpdateInstaller(this, flutterEngine.dartExecutor.binaryMessenger)
         desktopVideo = DesktopVideo(flutterEngine.dartExecutor.binaryMessenger, flutterEngine.renderer, DisplayRefresh(this))
         ComputerKeystore.register(flutterEngine.dartExecutor.binaryMessenger)
+        ComputerSettings.register(this, flutterEngine.dartExecutor.binaryMessenger)
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {

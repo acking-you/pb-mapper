@@ -3189,6 +3189,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pb-mapper-computer-android"
+version = "0.17.0"
+dependencies = [
+ "pb-mapper-computer-backend",
+ "pb-mapper-computer-proto",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pb-mapper-computer-backend"
 version = "0.17.0"
 dependencies = [
@@ -3263,6 +3273,7 @@ name = "pb-mapper-computer-host"
 version = "0.17.0"
 dependencies = [
  "pb-mapper-client",
+ "pb-mapper-computer-android",
  "pb-mapper-computer-backend",
  "pb-mapper-computer-mac",
  "pb-mapper-computer-proto",
@@ -3531,6 +3542,7 @@ dependencies = [
  "pb-mapper",
  "pb-mapper-auth",
  "pb-mapper-client",
+ "pb-mapper-computer-android",
  "pb-mapper-computer-gateway",
  "pb-mapper-computer-host",
  "pb-mapper-computer-proto",

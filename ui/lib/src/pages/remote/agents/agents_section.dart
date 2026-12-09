@@ -9,8 +9,9 @@ import 'package:pb_mapper_ui/src/theme/app_theme.dart';
 
 /// The Remote desktop page's AI agents section: whether agents may use this
 /// computer, the endpoint on this computer they connect to, and the
-/// computers they can use. Nothing where this platform does none of it, as
-/// on a phone. Its first two cards stand side by side where there is room.
+/// computers they can use. On an Android phone only the phone itself;
+/// nothing where this platform does none of it, as on iOS. Its first two
+/// cards stand side by side where there is room.
 class AgentsSection extends StatelessWidget {
   const AgentsSection({super.key, this.leadingWidth});
 
@@ -37,7 +38,7 @@ class AgentsSection extends StatelessWidget {
           key: const Key('agents-section'),
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _Header(host: supported.host),
+            _Header(host: supported.host, phone: store.host.phone),
             LayoutBuilder(
               builder: (context, box) {
                 if (box.maxWidth < sideBySide || top.length < 2) {
@@ -78,10 +79,13 @@ class AgentsSection extends StatelessWidget {
 
 /// The section's title, and what it is for.
 class _Header extends StatelessWidget {
-  const _Header({required this.host});
+  const _Header({required this.host, required this.phone});
 
   /// Agents may use this computer too, not only the ones added here.
   final bool host;
+
+  /// This is a phone, which agents use but which adds no computers.
+  final bool phone;
 
   @override
   Widget build(BuildContext context) {
@@ -116,7 +120,11 @@ class _Header extends StatelessWidget {
           ),
           const SizedBox(height: 4),
           Text(
-            host ? l10n.agentsIntro : l10n.agentsIntroRemote,
+            phone
+                ? l10n.agentsIntroPhone
+                : host
+                ? l10n.agentsIntro
+                : l10n.agentsIntroRemote,
             style: TextStyle(
               fontSize: 13,
               height: 1.5,

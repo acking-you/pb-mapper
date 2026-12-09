@@ -15,7 +15,8 @@
 //! token cover both; the `pbc1.` invitation carries the desktop's `pbd1.`
 //! along, for the agent's fallback when the native path fails (UAC, a lock
 //! screen, a permission). This crate names no OS API: the GUI backend is
-//! `pb-mapper-computer-mac` or `pb-mapper-computer-win`, chosen at compile
+//! `pb-mapper-computer-mac`, `pb-mapper-computer-win` or, through the app's
+//! accessibility service, `pb-mapper-computer-android`, chosen at compile
 //! time, and commands, jobs and files are `pb-mapper-computer-shell`'s.
 //! Every GUI call runs on one thread that owns the backend.
 
@@ -27,7 +28,9 @@ pub use pb_mapper_computer_backend::{
 };
 pub use service::{ComputerHost, ComputerOptions, StartError};
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(target_os = "android")]
+pub use pb_mapper_computer_android::AndroidComputer as NativeComputer;
+#[cfg(not(any(target_os = "macos", windows, target_os = "android")))]
 pub use pb_mapper_computer_backend::Unsupported as NativeComputer;
 #[cfg(target_os = "macos")]
 pub use pb_mapper_computer_mac::MacComputer as NativeComputer;
@@ -42,8 +45,8 @@ pub fn native() -> Result<NativeComputer, Failure> {
     NativeComputer::new()
 }
 
-/// What a Mac or Windows owner must allow before the native path works,
-/// with the request made where the OS shows a prompt.
+/// What a Mac, Windows or Android owner must allow before the native path
+/// works, with the request made where the OS shows a prompt.
 pub fn request_permissions() -> Permissions {
     NativeComputer::request_permissions()
 }

@@ -59,10 +59,15 @@ pb-mapper-client = { workspace = true, features = ["port-mapping"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni.workspace = true
+# This phone for agents: the computer-use host, its backend over the
+# accessibility service's bridge (src/computer_jni.rs), standing alone.
+pb-mapper-computer-android.workspace = true
+pb-mapper-computer-host.workspace = true
+pb-mapper-computer-proto.workspace = true
 
 # Computer use: the gateway and the computers it serves wherever the app runs
 # on a desktop OS, and this computer's own computer-use host where the
-# desktop host runs. Neither on Android or iOS.
+# desktop host runs. On Android only the host (above); on iOS neither.
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 pb-mapper-computer-gateway.workspace = true
 pb-mapper-computer-proto.workspace = true

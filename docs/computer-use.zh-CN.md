@@ -42,6 +42,7 @@ pb-mapper-computer serve                              pb-mapper-computer mcp  �
 | `pb-mapper-computer-proto` | 请求、回复、按键组合、坐标几何、`pbc1.` 邀请；无 I/O |
 | `pb-mapper-computer-backend` | 各系统要实现的接缝：`ComputerBackend`、截图尺寸规划 |
 | `pb-mapper-computer-mac` / `-win` | macOS（AX、CGEvent、ScreenCaptureKit）与 Windows（UIA、`SendInput`）后端 |
+| `pb-mapper-computer-android` | Android 后端：把请求规划成 App 无障碍服务的调用（点按、手势、全局动作、控件树），本身不调用系统 API |
 | `pb-mapper-computer-shell` | 命令、后台任务、文件；每条命令一棵进程树，整体杀掉 |
 | `pb-mapper-computer-host` | 被操作端：服务、GUI 线程、转发；本身不调用系统 API |
 | `pb-mapper-computer-ocr` | 文字识别（macOS 控制端用 Vision）与点击匹配规则 |
@@ -183,7 +184,7 @@ claude mcp add --transport http --scope user computers http://127.0.0.1:47391/mc
 ## App 集成
 
 App 经 `pb_mapper_desktop_call_json` 的 `computer_use_*` op 提供同样的能力（macOS、Windows、Linux；
-Android 与 iOS 上 status 说不支持，其余 op 回 `UNSUPPORTED`）：
+Android 上只有“让 agent 使用这部手机”，见下一节；iOS 上 status 说不支持，其余 op 回 `UNSUPPORTED`）：
 
 - **让 agent 使用本机**（macOS、Windows）：computer 服务与 App 自己的桌面共享同一身份、证书与令牌，
   名为 `computer:<name>`，只在 App 以“允许控制”共享桌面时运行，随它启停；改为只看、停止共享或
@@ -198,6 +199,40 @@ Android 与 iOS 上 status 说不支持，其余 op 回 `UNSUPPORTED`）：
   `computers_list` 相同）、为 agent 添加的电脑（`pbc1.` 或 `pbd1.`，也可直接添加当前远程桌面会话的
   电脑）。添加的电脑封存在单独的文件里（macOS 钥匙串、Windows DPAPI；其他平台只保留到本次运行）。
 - 状态变化（本机服务启停、网关启停、列表变化）发 `computerUse` 变更事件。
+
+## Android：无障碍服务（原型）
+
+手机不共享桌面，所以 Android 上的 computer 服务独立运行，GUI 能力来自 App 自带的无障碍服务
+（`ComputerAccessibilityService`）。思路与 RustDesk 控制手机相同（`dispatchGesture` 注入触摸、
+`performGlobalAction` 做返回/主屏幕/最近任务），区别是截图用无障碍服务自己的 `takeScreenshot`
+（Android 11+），不需要 MediaProjection 的录屏授权与前台服务，并且多了控件树：
+
+```text
+GUI 线程：AndroidComputer ──DeviceCall──▶ Bridge ◀──next / reply── 无障碍服务的工作线程（Kotlin）
+  规划：点击=点按，右键=长按，                 （只拉取）        takeScreenshot · dispatchGesture
+  拖动先停再抬，滚动=避开边缘的反向滑动                          performGlobalAction · InputMethod
+  控件树扁平化与快照                                             getWindows · 节点动作
+```
+
+- **规划在 Rust**：`pb-mapper-computer-android` 把鼠标与键盘动作规划成触摸（所有动作先规划，做不到的
+  在动手前就失败），按键组合里单独的 `back`/`escape`、`home`、`recents`、`notifications`、
+  `quick_settings`、`power`、`lock` 是全局动作，其余组合是发给焦点输入框的按键事件（`shift+home`
+  是行首）；控件树按其他主机的规则扁平化（共用角色名、无名包装不占层级、屏幕外节点不列出），快照
+  保留 4 个。它不调用任何系统 API，在所有系统上编译和测试。
+- **Kotlin 只做调用**：服务的工作线程经 JNI（`computer_jni.rs`，与 `desktop_jni.rs` 一样只拉取，
+  Rust 不持有 `JavaVM`）取一个调用、执行、回复。文字与按键在 Android 13+ 走无障碍服务自带的输入法
+  连接（`commitText`、`sendKeyEvent`），更早的系统用 `ACTION_SET_TEXT` 改写整段文字，只支持回车、
+  退格、删除与方向键。手机锁屏时触摸、按键、文字与节点动作都回 `secure_desktop`，不替主人输入
+  密码；截图遇到安全窗口（`FLAG_SECURE`）同样回 `secure_desktop`。
+- **App**：`computer_use_set_host` 打开时以本进程生成的身份发布 `computer:android-<随机>`，经 App
+  配置的 relay（LAN 优先，其次直连）；STATUS 的 `host.accessibility` 说明无障碍服务是否已打开。服务
+  未打开时命令与文件照常可用，GUI 调用回 `permission_denied` 并说明打开路径；卡片给出“打开无障碍
+  设置”和“应用信息”（Android 13+ 侧载安装的 App 要先在应用信息里“允许受限设置”）。
+
+原型的限制：身份只在本进程内有效，App 重启后 agent 要用新邀请重新添加；没有远程桌面回退；只服务
+默认显示屏，屏幕坐标即其物理像素（随旋转变化）；窗口没有 pid，用窗口 id 或应用名指定；命令以
+`/system/bin/sh` 在 App 的沙箱里运行，相对路径与默认工作目录取决于 App 进程的 `HOME`；尚未在真机上
+验收。
 
 ## 权限与限制
 
@@ -252,11 +287,13 @@ macOS 27.0，Apple M6，debug 构建，本机 relay（`--relay-only`），同一
 
 ## 后续
 
-1. 在 Windows 设备上验收：UIA 树与动作、`SendInput` 坐标、`--privileged` 回退到 UAC。
-2. App 内 computer 服务尚未在 Windows 设备上实测；App 在 Linux 上的网关与电脑列表尚未实测；
+1. Android 原型在真机上验收（手势、`takeScreenshot` 节流、输入法连接、受限设置），把身份存入
+   Android Keystore 让邀请跨重启有效，相对路径落到 App 的文件目录，多显示屏。
+2. 在 Windows 设备上验收：UIA 树与动作、`SendInput` 坐标、`--privileged` 回退到 UAC。
+3. App 内 computer 服务尚未在 Windows 设备上实测；App 在 Linux 上的网关与电脑列表尚未实测；
    Windows 后台服务共享桌面时还不能同时提供 computer 服务。
-3. 后台投递（不抢焦点、不动真实指针）：macOS SkyLight、Windows `PostMessage`/UIA，按 cua 的
+4. 后台投递（不抢焦点、不动真实指针）：macOS SkyLight、Windows `PostMessage`/UIA，按 cua 的
    `would_be_silently_dropped` 矩阵选择。
-4. 控件树增量（`since`）与 `run_steps` 批处理，减少模型往返。
-5. Windows 控制端的文字识别（`Windows.Media.Ocr`）。
-6. 发布：把 `pb-mapper-computer` 加入发布流水线与安装脚本。
+5. 控件树增量（`since`）与 `run_steps` 批处理，减少模型往返。
+6. Windows 控制端的文字识别（`Windows.Media.Ocr`）。
+7. 发布：把 `pb-mapper-computer` 加入发布流水线与安装脚本。

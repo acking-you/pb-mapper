@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pb_mapper_ui/src/ffi/desktop_api.dart';
+import 'package:pb_mapper_ui/src/pages/remote/agents/phone_settings.dart';
 import 'package:pb_mapper_ui/src/pages/remote/remote_page.dart';
 import 'package:pb_mapper_ui/src/shell/app_scope.dart';
 import 'package:pb_mapper_ui/src/state/remote_computers.dart';
@@ -466,7 +467,62 @@ void main() {
     await finish(tester);
   });
 
-  // No phone shows the section; a window is never narrower than 720 px.
+  testWidgets('a phone is let to agents through its accessibility service, '
+      'and the card leads the way to turning that on', (tester) async {
+    final opened = <String>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(PhoneSettings.channel, (call) async {
+      opened.add(call.method);
+      return true;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(PhoneSettings.channel, null),
+    );
+    final api = FakePbMapperApi();
+    api.desktop.computerUse.supportPhone();
+    await pumpApp(tester, api, page: AppPage.remote, size: _tall);
+    // The phone alone: no endpoint here, no computers to add.
+    expect(_key('agents-section'), findsOneWidget);
+    expect(_key('agents-access-switch'), findsNothing);
+    expect(_key('agents-accessibility-off'), findsNothing);
+
+    await _tap(tester, 'agents-host-switch');
+    // It runs for commands and files at once; the screen waits for the
+    // service, and the notice leads to it.
+    expect(_key('agents-host-invite'), findsOneWidget);
+    expect(_key('agents-host-blocked'), findsNothing);
+    expect(_key('agents-accessibility-off'), findsOneWidget);
+    await _tap(tester, 'agents-accessibility-open');
+    await _tap(tester, 'agents-accessibility-app-info');
+    expect(opened, ['accessibility', 'appInfo']);
+
+    // Turned on in Settings: back in the app, the notice goes.
+    api.desktop.computerUse.accessibility = true;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await settle(tester);
+    expect(_key('agents-accessibility-off'), findsNothing);
+    await finish(tester);
+
+    // A phone's width, in Chinese, with everything the card can show.
+    final narrow = FakePbMapperApi();
+    narrow.desktop.computerUse
+      ..supportPhone()
+      ..hostEnabled = true;
+    await pumpApp(
+      tester,
+      narrow,
+      page: AppPage.remote,
+      size: const Size(360, 3200),
+      locale: const Locale('zh'),
+    );
+    expect(_key('agents-accessibility-off'), findsOneWidget);
+    await _tap(tester, 'agents-host-more');
+    expect(tester.takeException(), isNull);
+    await finish(tester);
+  });
+
+  // A window is never narrower than 720 px.
   testWidgets('nothing overflows in the narrowest window, in Chinese', (
     tester,
   ) async {
