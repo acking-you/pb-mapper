@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const ADMIN_KEY = "0123456789abcdefghijklmnopqrstuv";
+const ADMIN_KEY = "0123456789abcdefghijklmnopqrstuv";
 
 const repoRoot = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -116,7 +116,7 @@ export async function echoRoundTrip(address, payload, timeoutMs = 5_000) {
   });
 }
 
-export async function startRelay({ direct = false, quic = false } = {}) {
+export async function startRelay({ direct = false } = {}) {
   const bin = findPbMapperBinary();
   if (!bin) {
     return null;
@@ -128,7 +128,6 @@ export async function startRelay({ direct = false, quic = false } = {}) {
   const port = await reservePort();
   const logs = [];
   const args = ["server", "--port", String(port)];
-  if (quic) args.push("--quic-listen", "127.0.0.1:0");
   if (direct) {
     // No `--direct-advertise`: clients must derive the STUN address from the
     // relay address they dialed, as they do against a default relay.

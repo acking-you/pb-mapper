@@ -106,6 +106,8 @@ void main() {
         await tester.pump(const Duration(milliseconds: 50));
       }
       expect(api.desktop.argsOf('connect').single['invitation'], invitation);
+      // The form's default path, with the SDK's and the CLI's: direct first.
+      expect(api.desktop.argsOf('connect').single['relay_only'], isFalse);
       final desktop = AppScope.of(
         tester.element(find.byType(RemoteViewerScreen)),
       ).store.desktop;

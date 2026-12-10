@@ -210,5 +210,5 @@ legitimate quiet periods, or use application heartbeats.
 ```bash
 bun install
 bun run build:release   # LTO + strip
-bun test                # smoke + e2e (e2e needs `cargo build --bin pb-mapper`)
+bun test                # e2e (needs `cargo build --bin pb-mapper`)
 ```

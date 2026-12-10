@@ -185,6 +185,13 @@ class _DeviceOrbState extends State<DeviceOrb> {
   }
 }
 
+/// Closes the route [context] is in with [result], once: a second tap
+/// while it is already leaving must not close whatever lies under it.
+void _leave(BuildContext context, [Object? result]) {
+  final route = ModalRoute.of(context);
+  if (route != null && route.isCurrent) Navigator.of(context).pop(result);
+}
+
 /// What dims the page under the orbit and under a panel: the dialogs' own
 /// barrier in the light, a deeper one in the dark, where the page's lit
 /// buttons would otherwise show through between the planets.
@@ -459,7 +466,7 @@ class _Orbit extends StatelessWidget {
               child: InkWell(
                 key: const Key('orbit-close'),
                 mouseCursor: clickable,
-                onTap: () => Navigator.of(context).pop(),
+                onTap: () => _leave(context),
                 child: Tooltip(
                   message: context.l10n.close,
                   child: Icon(
@@ -496,7 +503,7 @@ class _Orbit extends StatelessWidget {
           final named = Curves.easeOut.transform(
             ((own - 0.55) / 0.45).clamp(0.0, 1.0),
           );
-          void choose() => Navigator.of(context).pop((
+          void choose() => _leave(context, (
             planet: view.planet,
             from: Rect.fromCircle(center: settled, radius: orbit.size / 2),
           ));
@@ -770,7 +777,7 @@ class _PanelRoute extends PopupRoute<void> {
     ),
     // Another page is not shown under an open panel.
     go: (page) {
-      Navigator.of(context).pop();
+      if (isActive) navigator?.removeRoute(this);
       scope.go(page);
     },
   );
@@ -852,7 +859,7 @@ class _Panel extends StatelessWidget {
         child: InkWell(
           key: const Key('orbit-panel-close'),
           mouseCursor: clickable,
-          onTap: () => Navigator.of(context).pop(),
+          onTap: () => _leave(context),
           child: SizedBox.square(
             dimension: 36,
             child: Icon(

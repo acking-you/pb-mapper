@@ -18,10 +18,6 @@ class FakeRemoteComputerVault implements RemoteComputerVault {
   final int capacity;
   final records = <RemoteComputer>[];
 
-  /// The code [list] fails with until [reset]: `PROTOCOL` is a file that is
-  /// there but cannot be opened, `IO` a read that failed.
-  String? listFails;
-
   /// The live session's service and short fingerprint, as Rust's
   /// `connected()`; null accepts any.
   (String service, String fingerprint)? live;
@@ -33,14 +29,6 @@ class FakeRemoteComputerVault implements RemoteComputerVault {
     namespace: 0,
   );
 
-  /// While set, [rememberSession] keeps its answer until it completes: a
-  /// vault that has remembered but answers late.
-  Completer<void>? rememberHeld;
-
-  /// While set, [open] keeps its answer until it completes: a vault still
-  /// loading, as Android's is until the Keystore unlocks it.
-  Completer<void>? openHeld;
-
   /// Every call by op name, with the arguments that change something.
   final List<(String op, Map<String, Object?> args)> calls = [];
   List<String> get ops => [for (final call in calls) call.$1];
@@ -50,14 +38,12 @@ class FakeRemoteComputerVault implements RemoteComputerVault {
   @override
   Future<RememberSupport> open() async {
     calls.add(('open', const {}));
-    if (openHeld case final held?) await held.future;
     return support;
   }
 
   @override
   Future<List<RemoteComputer>> list() async {
     calls.add(('list', const {}));
-    if (listFails case final code?) throw RemoteComputerVaultException(code);
     return [...records];
   }
 
@@ -107,7 +93,6 @@ class FakeRemoteComputerVault implements RemoteComputerVault {
     } else {
       records[at] = record;
     }
-    if (rememberHeld case final held?) await held.future;
     return record;
   }
 
@@ -156,7 +141,6 @@ class FakeRemoteComputerVault implements RemoteComputerVault {
   Future<void> reset() async {
     calls.add(('reset', const {}));
     records.clear();
-    listFails = null;
   }
 
   /// Rust's `Record::check`, which counts `chars()`.

@@ -223,8 +223,8 @@ run.
   threads; its Android build and the JNI are linted only by
   `cargo ndk -t arm64-v8a clippy -p pb-mapper-ffi --locked -- -D warnings`,
   and once more with `--features phone-probe`.
-  The Kotlin side's JVM tests (the services' workers and loops, the encoder
-  plan, text edits; Android itself faked) run with
+  The Kotlin side's JVM test (the vault key's wrapping; Android itself
+  faked) runs with
   `./gradlew :app:testDebugUnitTest` in `ui/android`, once
   `flutter build apk --config-only` in `ui/` has written the git-ignored
   `gradlew`. What calls Android runs in the instrumented tests

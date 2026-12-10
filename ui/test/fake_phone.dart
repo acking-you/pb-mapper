@@ -101,15 +101,6 @@ class FakePhoneDesktop extends FakeDesktopApi {
     await super.revokeTrust();
     sharing = false;
   }
-
-  /// The owner ends the share from the status bar or the notification, or
-  /// Android does as the screen locks: Rust stops the host by itself and
-  /// says so.
-  void endShare() {
-    sharing = false;
-    hostSnapshot = const DesktopHostSnapshot();
-    announceHostChange();
-  }
 }
 
 /// The app over [FakePhoneDesktop].
@@ -125,24 +116,17 @@ class FakePhoneApi extends FakePbMapperApi {
 
 /// The app's Android side, `pb_mapper/phone`, as `PhoneChannel.kt` answers
 /// it over [desktop]: Android's dialog gives the screen-share consent that
-/// Rust's host needs, unless the owner declines ([allowSharing]).
+/// Rust's host needs.
 class FakePhone {
   FakePhone(this.desktop);
 
   final FakePhoneDesktop desktop;
 
-  /// What the owner answers in Android's dialog.
-  bool allowSharing = true;
-
-  /// The service attaches once the owner agrees; false stands in for a
-  /// consent Android took back before the host started.
-  bool attaches = true;
-
   /// Whether the app may post notifications, and what asking answers.
   bool notifications = true, grantNotifications = true;
 
-  /// Whether the app runs unrestricted, and what Android's dialog answers.
-  bool batteryUnrestricted = true, grantBattery = true;
+  /// Whether the app runs unrestricted.
+  bool batteryUnrestricted = true;
 
   /// Every method called, in order.
   final calls = <String>[];
@@ -174,8 +158,7 @@ class FakePhone {
         return true;
       case 'startSharing':
         if (desktop.sdk < 30) throw PlatformException(code: 'unsupported');
-        if (!allowSharing) return false;
-        if (attaches) desktop.sharing = true;
+        desktop.sharing = true;
         return true;
       case 'stopSharing':
         desktop.sharing = false;
@@ -183,7 +166,7 @@ class FakePhone {
       case 'requestNotifications':
         return notifications = grantNotifications;
       case 'requestBatteryExemption':
-        return batteryUnrestricted = grantBattery;
+        return batteryUnrestricted = true;
     }
     throw MissingPluginException(call.method);
   }

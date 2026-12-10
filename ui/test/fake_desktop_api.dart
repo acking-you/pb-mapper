@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:pb_mapper_ui/src/ffi/desktop_api.dart';
-import 'package:pb_mapper_ui/src/ffi/desktop_video.dart';
 
 import 'fake_computer_use.dart';
 
@@ -13,9 +12,7 @@ DesktopViewerStatus liveStatus({
   bool controlling = false,
   bool controlAllowed = true,
   bool fresh = true,
-  int lastVideoAgeMs = 16,
   DesktopStats stats = const DesktopStats(path: 'direct', codec: 'h264'),
-  DisplayModeList? modes,
   List<DesktopDisplay> displays = const [],
   List<String> capabilities = const [],
 }) => DesktopViewerStatus(
@@ -29,8 +26,7 @@ DesktopViewerStatus liveStatus({
   videoWidth: 1920,
   videoHeight: 1080,
   presentedFrameId: 1,
-  lastVideoAgeMs: lastVideoAgeMs,
-  modes: modes,
+  lastVideoAgeMs: 16,
   displays: displays,
   capabilities: capabilities,
   stats: stats,
@@ -70,22 +66,12 @@ class FakeDesktopApi with FakeComputerUse implements DesktopApiClient {
   /// texture factory.
   String codec = 'jpeg';
 
-  /// The host encodes H.265: a `connect` that offers it reports `h265`.
-  bool hostH265 = false;
-
-  /// What `decoders` answers, and how often it was asked. While
-  /// [decodersGate] is set, the answer waits for it, as behind a wedged
-  /// driver.
+  /// What `decoders` answers.
   DesktopDecoders decodersValue = DesktopDecoders.h264Only;
-  int decodersProbed = 0;
-  Completer<void>? decodersGate;
 
   /// While set, `connect` waits for it. A `disconnect` meanwhile makes that
   /// connect fail as cancelled, as the FFI does.
   Completer<void>? connectGate;
-
-  /// While set, every `connect` fails with this code: a host that stays away.
-  String? failConnects;
 
   final _failures = <String, String>{};
   int _sources = 0, _epoch = 0;
@@ -150,7 +136,7 @@ class FakeDesktopApi with FakeComputerUse implements DesktopApiClient {
   static const backgroundInvitation = 'pbd1.fake-background-invitation';
 
   /// The background service's invitation once it moved to the current relay.
-  static const movedInvitation = 'pbd1.fake-moved-invitation';
+  static const _movedInvitation = 'pbd1.fake-moved-invitation';
 
   // ---------------------------------------------------------------- host
 
@@ -205,13 +191,10 @@ class FakeDesktopApi with FakeComputerUse implements DesktopApiClient {
     return available;
   }
 
-  /// What `host_request_permission` answers.
-  bool permissionGranted = false;
-
   @override
   Future<bool> requestHostPermission(String permission) async {
     _log('host_request_permission', {'permission': permission});
-    return permissionGranted;
+    return false;
   }
 
   @override
@@ -220,16 +203,9 @@ class FakeDesktopApi with FakeComputerUse implements DesktopApiClient {
     return hostSnapshot;
   }
 
-  final _hostChanges = StreamController<void>.broadcast(sync: true);
-
-  /// Only what a test announces with [announceHostChange]: nothing this
-  /// fake does sends one by itself.
+  /// Nothing this fake does announces a change of the host by itself.
   @override
-  Stream<void> get hostChanges => _hostChanges.stream;
-
-  /// What Rust sends when the app's own host changed, as after a viewer
-  /// arrived: set [hostSnapshot] first.
-  void announceHostChange() => _hostChanges.add(null);
+  Stream<void> get hostChanges => const Stream.empty();
 
   @override
   Future<DesktopHostEnable> enableHost(
@@ -507,7 +483,7 @@ class FakeDesktopApi with FakeComputerUse implements DesktopApiClient {
         enabled: true,
         service: b.service,
         server: 'test',
-        invitation: b.matchesRelay ? b.invitation : movedInvitation,
+        invitation: b.matchesRelay ? b.invitation : _movedInvitation,
         autoStart: true,
         displayId: b.displayId,
         allowControl: b.allowControl,
@@ -584,7 +560,7 @@ class FakeDesktopApi with FakeComputerUse implements DesktopApiClient {
         'max_fps': maxFps,
       },
     ));
-    final failure = _failures.remove('connect') ?? failConnects;
+    final failure = _failures.remove('connect');
     final gate = connectGate;
     if (gate != null) {
       connectGate = null;
@@ -601,20 +577,12 @@ class FakeDesktopApi with FakeComputerUse implements DesktopApiClient {
     return DesktopSession(
       videoSource: ++_sources,
       // As Rust's offer: JPEG wherever this device offers no decoder.
-      codec: decoders.h264 == null && !h265
-          ? 'jpeg'
-          : h265 && hostH265
-          ? 'h265'
-          : codec,
+      codec: decoders.h264 == null && !h265 ? 'jpeg' : codec,
     );
   }
 
   @override
-  Future<DesktopDecoders> decoders() async {
-    decodersProbed++;
-    await decodersGate?.future;
-    return decodersValue;
-  }
+  Future<DesktopDecoders> decoders() async => decodersValue;
 
   @override
   Future<void> disconnect() async {
@@ -789,111 +757,5 @@ class FakeDesktopApi with FakeComputerUse implements DesktopApiClient {
       'frame_id': frameId,
     });
     return true;
-  }
-}
-
-/// A native texture that records what the store asks of it.
-class FakeVideoTexture implements DesktopVideoTexture {
-  FakeVideoTexture(
-    this.textureId, {
-    this.platformViewType,
-    this.plane = false,
-    bool? enhances,
-  }) : enhances = enhances ?? (platformViewType != null || plane);
-
-  @override
-  final int textureId;
-
-  /// Null by default: a Flutter texture, which tests show as a `Texture`.
-  @override
-  final String? platformViewType;
-
-  /// False by default: no plane under the view.
-  @override
-  final bool plane;
-
-  /// Every source attached, in order: a reconnect attaches the new one.
-  final attached = <int>[];
-  final snapshots = <String>[];
-
-  /// Every [grey] call's `on`, in order; greying changes nothing else.
-  final greys = <bool>[];
-
-  /// Every [place] call's placement, in order.
-  final placements = <VideoPlacement>[];
-
-  /// As the channel's texture: where a platform view or a plane presents,
-  /// unless a test says otherwise.
-  @override
-  final bool enhances;
-
-  /// Every [enhance] call's level, in order.
-  final enhancements = <PictureEnhancement>[];
-  bool disposed = false;
-
-  /// What [snapshot] answers; a future that never completes stands in for
-  /// a decoder that does not answer.
-  Future<bool> Function() snapshotAnswer = () async => true;
-
-  /// Every [stats] call's `timings`, in order, and what it answers.
-  final statsTimings = <bool>[];
-  Future<Map<String, Object?>> Function() statsAnswer = () async => const {};
-
-  @override
-  Future<void> attach(int videoSource) async => attached.add(videoSource);
-
-  @override
-  Future<void> place(VideoPlacement placement) async =>
-      placements.add(placement);
-
-  @override
-  Future<void> grey(bool on) async => greys.add(on);
-
-  @override
-  Future<void> enhance(PictureEnhancement level) async =>
-      enhancements.add(level);
-
-  @override
-  Future<bool> snapshot(String path, {int maxWidth = 320}) {
-    snapshots.add(path);
-    return snapshotAnswer();
-  }
-
-  @override
-  Future<Map<String, Object?>> stats({bool timings = true}) {
-    statsTimings.add(timings);
-    return statsAnswer();
-  }
-
-  @override
-  Future<void> dispose() async => disposed = true;
-}
-
-/// A [DesktopTextureFactory] over [FakeVideoTexture]s, which it keeps.
-class FakeTextures {
-  final created = <FakeVideoTexture>[];
-
-  /// While set, creation waits for it, as a slow platform channel would.
-  Completer<void>? gate;
-
-  /// The platform view the textures made from now on present in, as the
-  /// macOS runner's layer presenter does; null for Flutter textures.
-  String? platformViewType;
-
-  /// Whether the textures made from now on draw on a plane under the view,
-  /// as the Linux runner's video plane does.
-  bool plane = false;
-
-  Future<DesktopVideoTexture> create({required int instanceToken}) async {
-    final waiting = gate;
-    gate = null;
-    await waiting?.future;
-    final texture = FakeVideoTexture(
-      created.length + 1,
-      platformViewType: platformViewType,
-      plane: plane,
-    );
-    created.add(texture);
-    return texture;
   }
 }
