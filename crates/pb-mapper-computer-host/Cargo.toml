@@ -32,8 +32,5 @@ pb-mapper-computer-win.workspace = true
 [target.'cfg(target_os = "android")'.dependencies]
 pb-mapper-computer-android.workspace = true
 
-[dev-dependencies]
-tokio = { workspace = true, features = ["test-util"] }
-
 [lints]
 workspace = true

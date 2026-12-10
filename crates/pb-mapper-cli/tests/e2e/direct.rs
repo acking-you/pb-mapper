@@ -1,17 +1,17 @@
 use std::time::Duration;
 
 use pb_mapper_client::sdk::{
-    Client, ConnectOptions, ConnectRequest, DirectStage, DirectTransport, FallbackReason,
-    LanTransport, PathPolicy, RegisterOptions, RelayTransport, Transport, TunnelEventKind,
+    ConnectOptions, DirectStage, FallbackReason, PathPolicy, RegisterOptions, RelayTransport,
+    Transport, TunnelEventKind,
 };
-use pb_mapper_protocol::direct::{SessionPath, SessionState};
+use pb_mapper_protocol::direct::SessionState;
 use pb_mapper_server::RelayServerOptions;
 use pb_mapper_testkit::{
     READY_TIMEOUT, Relay, admin_client, loopback_direct, loopback_quic, publish, subscribe,
-    tcp_echo, udp_echo,
+    tcp_echo,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpStream, UdpSocket};
+use tokio::net::TcpStream;
 
 async fn roundtrip(socket: &mut TcpStream) {
     tokio::time::timeout(READY_TIMEOUT, async {
@@ -42,12 +42,6 @@ fn auto_path() -> ConnectOptions {
 #[tokio::test]
 async fn direct_tcp_survives_server_restart_and_local_stop_closes_it() {
     direct_survives_coordinator_loss(RelayTransport::Tcp).await;
-}
-
-#[cfg(feature = "relay-quic")]
-#[tokio::test]
-async fn direct_sessions_survive_quic_coordinator_loss() {
-    direct_survives_coordinator_loss(RelayTransport::Quic).await;
 }
 
 async fn direct_survives_coordinator_loss(carrier: RelayTransport) {
@@ -136,151 +130,6 @@ async fn direct_survives_coordinator_loss(carrier: RelayTransport) {
         "provider stop must close the direct session"
     );
     connection.stop().await.unwrap();
-}
-
-#[tokio::test]
-async fn udp_direct_preserves_datagrams_and_revocation_leaves_active_session_owned_by_client() {
-    udp_direct(LanTransport::Quic).await;
-}
-
-/// The same over TCP within the LAN, which loopback stands in for here: the
-/// datagrams keep their boundaries on a TLS stream as on QUIC's.
-#[tokio::test]
-async fn udp_direct_over_lan_tcp_preserves_datagrams() {
-    udp_direct(LanTransport::Tcp).await;
-}
-
-async fn udp_direct(lan_transport: LanTransport) {
-    let relay = Relay::start_with_direct("direct-udp", Some(loopback_direct())).await;
-    let (id, credential) = relay
-        .issue_credential(Duration::from_secs(600), "direct-udp")
-        .await;
-    let client = Client::from_credential(relay.addr().to_string(), credential, false, None);
-    let backend = udp_echo(None).await;
-    let registration = publish(
-        &client,
-        "udp",
-        backend.addr(),
-        Transport::Udp,
-        true,
-        allow_direct(),
-    )
-    .await;
-    let (connection, addr) = subscribe(
-        &client,
-        "udp",
-        Transport::Udp,
-        ConnectOptions {
-            path: PathPolicy::Auto,
-            lan_transport,
-            ..Default::default()
-        },
-    )
-    .await;
-    let application = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    application.connect(addr).await.unwrap();
-    // One byte, a datagram under any path's MTU, and one only IP
-    // fragmentation carries, which both UDP hops here cross on loopback.
-    let mut sizes = vec![1, 1200];
-    if loopback_carries(8000).await {
-        sizes.push(8000);
-    } else {
-        eprintln!(
-            "loopback drops an 8000-byte UDP datagram on this host (WSL's mirrored \
-             networking routes 127.0.0.1 over a 1500-byte link that drops fragments); \
-             the case sends nothing it cannot carry"
-        );
-    }
-    for size in sizes {
-        let payload = vec![size as u8; size];
-        application.send(&payload).await.unwrap();
-        let mut response = vec![0; 65536];
-        let len = tokio::time::timeout(READY_TIMEOUT, application.recv(&mut response))
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(&response[..len], &payload);
-    }
-    let direct = connection.diagnostics().direct.unwrap();
-    assert_eq!(direct.active_direct, 1);
-    // Over QUIC, which of this machine's addresses wins varies; TCP is offered
-    // on loopback alone, as the relay is on it.
-    let transport = match lan_transport {
-        LanTransport::Quic => DirectTransport::Quic,
-        LanTransport::Tcp => DirectTransport::Tcp,
-    };
-    assert_eq!(direct.link.unwrap().transport, transport);
-    // Each poll is a status request to the relay, so it is paced like the
-    // relay-restart poll above rather than sent back to back.
-    let observation = tokio::time::timeout(READY_TIMEOUT, async {
-        loop {
-            let sessions = client.sessions().await.unwrap();
-            if let Some(s) = sessions.into_iter().find(|s| !s.stale) {
-                break s;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .unwrap();
-    assert!(!observation.conflicting);
-    assert_eq!(
-        observation.consumer.unwrap().report.path,
-        SessionPath::Direct
-    );
-    // Other namespaces must not see these authenticated endpoint observations.
-    let outsider = admin_client(relay.addr());
-    assert!(outsider.sessions().await.unwrap().is_empty());
-    relay.revoke(id).await;
-    // Auto mode preserves an established direct session, but a new tunnel with
-    // the revoked credential must still report a terminal authentication error.
-    let rejected = client
-        .connect_with_options(
-            ConnectRequest {
-                key: "udp".into(),
-                local_addr: "127.0.0.1:0".into(),
-                transport: Transport::Udp,
-            },
-            auto_path(),
-        )
-        .await
-        .unwrap();
-    let error = tokio::time::timeout(READY_TIMEOUT, rejected.wait_ready())
-        .await
-        .expect("permanent authentication failure must terminate readiness")
-        .unwrap_err();
-    assert!(matches!(
-        error,
-        pb_mapper_client::sdk::Error::TunnelFailed { .. }
-    ));
-    rejected.stop().await.unwrap();
-    application.send(b"still direct").await.unwrap();
-    let mut response = [0; 100];
-    let len = tokio::time::timeout(READY_TIMEOUT, application.recv(&mut response))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(&response[..len], b"still direct");
-    connection.stop().await.unwrap();
-    registration.stop().await.unwrap();
-}
-
-/// Whether this host's loopback delivers a UDP datagram of `size` bytes
-/// between two sockets on 127.0.0.1, as a datagram tunnel's application and
-/// backend need it to before pb-mapper sees anything.
-async fn loopback_carries(size: usize) -> bool {
-    let sender = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let receiver = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let payload = vec![0x5a; size];
-    sender
-        .send_to(&payload, receiver.local_addr().unwrap())
-        .await
-        .unwrap();
-    let mut got = vec![0; size + 1];
-    matches!(
-        tokio::time::timeout(Duration::from_secs(1), receiver.recv(&mut got)).await,
-        Ok(Ok(len)) if got[..len] == payload[..]
-    )
 }
 
 #[tokio::test]

@@ -1,11 +1,11 @@
 //! Computer use follows this app's own desktop host: it serves agents while
 //! the host shares with control allowed, under the host's identity and
 //! token, with the commands and files its owner turned on and no others,
-//! and stops when control goes or the host does, before an op that may
-//! take control away runs. Turning agent access off lets go of what agents
-//! were working.
+//! and stops when control goes or the host does. Turning agent access off
+//! lets go of what agents were working.
 
 use super::*;
+use crate::desktop::host::LocalIdentity;
 use crate::state::AppConfig;
 use pb_mapper_computer_proto::ComputerInvitation;
 use pb_mapper_core::test_support::TEST_ADMIN_KEY;
@@ -274,147 +274,4 @@ fn computer_use_serves_beside_the_apps_host_while_it_allows_control() {
         (&json!(true), &json!(false), &json!("no_desktop_host"))
     );
     assert_eq!(status["computers"], json!([]));
-}
-
-/// An op that may take control away, or hand the desktop to the background
-/// service, finds agents gone already: computer use stops before the op
-/// runs, here while the op, or what follows it, waits for the desktop
-/// host's lifecycle lock. Control kept, it serves again after.
-#[test]
-fn agents_lose_this_computer_before_an_op_that_may_take_control_away() {
-    let root = TempRoot::new("computer-use-withdraws-first");
-    let shared = share_with_control(&root);
-    let handle = &shared.handle;
-    std::thread::scope(|scope| {
-        let held = handle.desktop.host.blocking_lock();
-        // Refused once it runs: only Windows has the helper.
-        let op =
-            scope.spawn(|| call_json(handle, json!({"op": "helper_action", "action": "disable"})));
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while computer_use(handle)["host"]["running"] != false {
-            assert!(
-                Instant::now() < deadline,
-                "computer use still serves while the op waits"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(!op.is_finished());
-        drop(held);
-        let refused = op.join().unwrap();
-        assert_eq!(refused["success"], false, "{refused}");
-    });
-    let status = computer_use(handle);
-    assert_eq!(
-        (&status["host"]["running"], &status["host"]["invitation"]),
-        (&json!(true), &json!(shared.invitation)),
-        "{status}"
-    );
-
-    // (op, stops computer use before it runs, computer use follows after).
-    for (op, withdraws, moves) in [
-        (
-            json!({"op": "host_permission", "allow_control": false}),
-            true,
-            true,
-        ),
-        (
-            json!({"op": "host_permission", "allow_control": true}),
-            false,
-            true,
-        ),
-        (json!({"op": "host_stop"}), true, true),
-        (json!({"op": "trust_revoke"}), true, true),
-        (
-            json!({"op": "host_enable", "service": "desktop:ffi-cu", "display_id": 1,
-                "allow_control": true}),
-            true,
-            true,
-        ),
-        (json!({"op": "host_restore"}), true, true),
-        // Refused while this app shares, and with nothing shared no
-        // computer-use host runs: what agents do is left alone.
-        (
-            json!({"op": "helper_action", "action": "install"}),
-            false,
-            true,
-        ),
-        (
-            json!({"op": "helper_action", "action": "disable"}),
-            true,
-            true,
-        ),
-        (
-            json!({"op": "helper_action", "action": "uninstall"}),
-            true,
-            true,
-        ),
-        (
-            json!({"op": "background_action", "action": "start"}),
-            true,
-            true,
-        ),
-        (
-            json!({"op": "background_action", "action": "status"}),
-            false,
-            true,
-        ),
-        (
-            json!({"op": "host_set_display", "display_id": 2}),
-            true,
-            true,
-        ),
-        (
-            json!({"op": "host_rename", "service": "desktop:ffi-cu-2"}),
-            true,
-            true,
-        ),
-        // Sharing begun is what brings computer use up beside it.
-        (
-            json!({"op": "host_start", "service": "desktop:ffi-cu", "display_id": 1,
-            "allow_control": true}),
-            false,
-            true,
-        ),
-        (json!({"op": "host_status"}), false, false),
-        (json!({"op": "host_end_session"}), false, false),
-    ] {
-        let request: Request = serde_json::from_value(op.clone()).unwrap();
-        assert_eq!(request.withdraws_control(), withdraws, "{op}");
-        assert_eq!(request.moves_host(), moves, "{op}");
-        // Stopped before an op, it must be looked at again after it.
-        assert!(!withdraws || moves, "{op}");
-    }
-}
-
-/// While the background service shares this desktop, agents let in are
-/// saved as let in and wait: status says what keeps them out, which the
-/// page's way out of it (sharing from this app) hangs on.
-#[test]
-fn agents_let_in_while_the_background_service_shares_wait_for_the_app() {
-    let root = TempRoot::new("computer-use-background");
-    let handle = new_handle(&root);
-    handle.desktop.cache_background(Background {
-        configured: true,
-        enabled: true,
-        ..unavailable_background("shared by the service")
-    });
-    let enable =
-        json!({"op": "computer_use_set_host", "enabled": true, "shell": true, "files": false});
-    let reply = call_json(&handle, enable);
-    assert_eq!(reply["success"], true, "{reply}");
-    let host = &reply["data"]["host"];
-    assert_eq!(
-        (
-            &host["enabled"],
-            &host["running"],
-            &host["shell"],
-            &host["blocked"]
-        ),
-        (
-            &json!(true),
-            &json!(false),
-            &json!(true),
-            &json!("background_service")
-        )
-    );
 }

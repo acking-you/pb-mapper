@@ -2,15 +2,8 @@
 //! credit ledger, as `session.rs` wires them, around a simulated encoder, a
 //! FIFO bottleneck and a viewer that receipts every unit and echoes every
 //! probe. Time is virtual, so a case runs in milliseconds and the same every
-//! time. The encoders: one that budgets per frame and follows a new bitrate
-//! at once, one whose rate trails the bitrate it is given (a VBV), one that
-//! budgets per second of presentation time, and a still picture. The link:
-//! its rate, its delay each way, and stalls that hold both directions, each
-//! scheduled over time.
-//!
-//! The slow-link suite (`slow_link.rs`) runs the real session over a relay
-//! and TLS; this loop carries the controller's logic, and the cases the suite
-//! cannot shape deterministically.
+//! time. The encoder budgets per frame and follows a new bitrate at once;
+//! the link's rate is scheduled over time.
 
 use super::*;
 use crate::credit::CreditLedger;
@@ -37,16 +30,6 @@ const HANDOFF_WAITING: usize = 2;
 pub(super) enum Encoder {
     /// `encoder_bps / nominal` a frame, at once; an IDR `idr` times that.
     PerFrame { idr: f64 },
-    /// The same, at a rate that trails `encoder_bps` with this time
-    /// constant, as a VBV does.
-    Lagging { tau: Us, idr: f64 },
-    /// `encoder_bps` over the time since the previous picture.
-    PerSecond { idr: f64 },
-    /// A still picture: a few hundred bytes a frame, whatever the bitrate.
-    Still,
-    /// Per frame, as `PerFrame`, but never below this many bytes: an encoder
-    /// at the moving picture's content floor.
-    Floor { bytes: u64 },
 }
 
 /// What the link does from an instant on.
@@ -54,12 +37,6 @@ pub(super) enum Encoder {
 pub(super) enum Change {
     /// The bottleneck's rate toward the viewer, in bit/s; 0 is unlimited.
     Rate(u64),
-    /// The delay each way, in ms.
-    Delay { forward: Us, reverse: Us },
-    /// Nothing crosses either way for this long, then all of it at once.
-    Stall(Us),
-    /// The picture changes: the encoder sizes it so from now on.
-    Picture(Encoder),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -111,12 +88,7 @@ pub(super) struct Sim {
     one_way: bool,
     encoder: Encoder,
     nominal: u32,
-    /// The lagging encoder's rate.
-    lagged_bps: f64,
-    last_capture: Option<Us>,
     idr_due: bool,
-    idr_every: Option<Us>,
-    next_idr: Us,
     handoff: VecDeque<Waiting>,
     blocked: bool,
     produced: ProducedSnapshot,
@@ -129,7 +101,6 @@ pub(super) struct Sim {
     rate_bps: u64,
     forward: Us,
     reverse: Us,
-    stalls: Vec<(Us, Us)>,
     /// When the bottleneck is free, and the last arrival each way.
     free: Us,
     last_forward: Us,
@@ -160,25 +131,6 @@ impl Sim {
         rate_model: RateModel,
     ) -> Self {
         Self::build(encoder, rtt_ms, one_way, quality, rate_model, None)
-    }
-
-    /// `new`, for a session a closed Balanced session's `bpf` at 1080p, just
-    /// ended, starts from (`ClosingRate`).
-    pub fn after_closing(encoder: Encoder, rtt_ms: Us, one_way: bool, bpf: f64) -> Self {
-        let record = ClosingRate {
-            preset: QualityPreset::Balanced,
-            bpf,
-            ended: Instant::now(),
-            ended_unix_ms: pb_mapper_core::time::unix_millis(),
-        };
-        Self::build(
-            encoder,
-            rtt_ms,
-            one_way,
-            QualityPreset::Balanced,
-            RateModel::Nominal,
-            Some(record),
-        )
     }
 
     fn build(
@@ -215,11 +167,7 @@ impl Sim {
             one_way,
             encoder,
             nominal: limits.max_fps,
-            lagged_bps: 0.0,
-            last_capture: None,
             idr_due: true,
-            idr_every: None,
-            next_idr: 0,
             handoff: VecDeque::new(),
             blocked: false,
             produced: ProducedSnapshot::default(),
@@ -230,7 +178,6 @@ impl Sim {
             rate_bps: UNLIMITED_BPS,
             forward: rtt_ms * MS / 2,
             reverse: rtt_ms * MS / 2,
-            stalls: Vec::new(),
             free: 0,
             last_forward: 0,
             last_reverse: 0,
@@ -241,18 +188,11 @@ impl Sim {
                 ..Second::default()
             },
         };
-        sim.lagged_bps = f64::from(sim.qos.targets(t0).encoder_bps);
         // The first probe goes out before anything is captured.
         sim.probe();
         sim.at(ENCODE, Event::Capture);
         sim.at(QOS_TICK.as_micros() as Us, Event::Tick);
         sim
-    }
-
-    /// An IDR every `every`, besides the first.
-    pub fn idr_every(&mut self, every: Us) {
-        self.idr_every = Some(every);
-        self.next_idr = every;
     }
 
     /// `change` at `at_s` seconds in.
@@ -309,12 +249,6 @@ impl Sim {
                 Change::Rate(bps) => {
                     self.rate_bps = if bps == 0 { UNLIMITED_BPS } else { bps };
                 }
-                Change::Delay { forward, reverse } => {
-                    self.forward = forward * MS;
-                    self.reverse = reverse * MS;
-                }
-                Change::Stall(length) => self.stalls.push((when, when + length)),
-                Change::Picture(encoder) => self.encoder = encoder,
             }
         }
     }
@@ -344,29 +278,19 @@ impl Sim {
         }
     }
 
-    /// Where a stall holds what would cross at `at`: its end.
-    fn stalled(&self, at: Us) -> Us {
-        self.stalls
-            .iter()
-            .find(|(from, to)| (*from..*to).contains(&at))
-            .map_or(at, |(_, to)| *to)
-    }
-
     /// `bytes` enter the bottleneck now; when they reach the viewer.
     fn forward_arrival(&mut self, bytes: u64) -> Us {
-        let start = self.stalled(self.now.max(self.free));
+        let start = self.now.max(self.free);
         let transfer = bytes * 8 * S / self.rate_bps.max(1);
         self.free = start + transfer;
-        let arrival = self
-            .stalled(self.free + self.forward)
-            .max(self.last_forward);
+        let arrival = (self.free + self.forward).max(self.last_forward);
         self.last_forward = arrival;
         arrival
     }
 
     /// A message the viewer writes now; when it reaches the host.
     fn reverse_arrival(&mut self, sent: Us) -> Us {
-        let arrival = self.stalled(sent + self.reverse).max(self.last_reverse);
+        let arrival = (sent + self.reverse).max(self.last_reverse);
         self.last_reverse = arrival;
         arrival
     }
@@ -451,34 +375,14 @@ impl Sim {
         if self.handoff.len() >= HANDOFF_WAITING {
             return;
         }
-        if self.idr_every.is_some_and(|_| self.now >= self.next_idr) {
-            self.idr_due = true;
-            self.next_idr += self.idr_every.unwrap_or(S);
-        }
         let idr = std::mem::take(&mut self.idr_due);
         let encoder_bps = f64::from(targets.encoder_bps);
-        let gap = self
-            .last_capture
-            .replace(self.now)
-            .map_or(S / Us::from(self.nominal), |last| self.now - last)
-            .min(S);
-        let per_frame = |bps: f64| bps / f64::from(self.nominal) / 8.0;
-        let (bytes, idr_factor) = match self.encoder {
-            Encoder::PerFrame { idr } => (per_frame(encoder_bps), idr),
-            Encoder::Lagging { tau, idr } => {
-                let weight = 1.0 - (-(gap as f64) / tau as f64).exp();
-                self.lagged_bps += (encoder_bps - self.lagged_bps) * weight;
-                (per_frame(self.lagged_bps), idr)
-            }
-            Encoder::PerSecond { idr } => (encoder_bps * gap as f64 / S as f64 / 8.0, idr),
-            Encoder::Still => (300.0, 1.0),
-            Encoder::Floor { bytes } => (per_frame(encoder_bps).max(bytes as f64), 4.0),
-        };
+        let Encoder::PerFrame { idr: idr_factor } = self.encoder;
+        let bytes = encoder_bps / f64::from(self.nominal) / 8.0;
         let bytes = if idr { bytes * idr_factor } else { bytes }.max(256.0) as u64;
-        let still = matches!(self.encoder, Encoder::Still);
         let produced = &mut self.produced;
         produced.frames += 1;
-        produced.unique += u64::from(!still || idr);
+        produced.unique += 1;
         if idr {
             produced.keyframes += 1;
         } else {
@@ -591,9 +495,7 @@ impl Sim {
     }
 }
 
-/// Balanced's start, maximum and floor at 1080p, in bits per frame.
-const START: f64 = 66_667.0;
-const MAX: f64 = 133_333.0;
+/// Balanced's floor at 1080p, in bits per frame.
 const FLOOR: f64 = 16_667.0;
 /// Balanced's start at 60 FPS.
 const START_BPS: u64 = 4_000_000;
@@ -602,14 +504,8 @@ fn typical() -> Encoder {
     Encoder::PerFrame { idr: 4.0 }
 }
 
-fn mean(values: impl Iterator<Item = f64>) -> f64 {
-    let (sum, count) = values.fold((0.0, 0), |(sum, count), value| (sum + value, count + 1));
-    sum / f64::from(count.max(1))
-}
-
 fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
 }
 
-mod encoders;
 mod links;

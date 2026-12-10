@@ -168,11 +168,6 @@ impl AuthRuntime {
         inner.derive_temporary_key(key_id)
     }
 
-    #[cfg(test)]
-    pub(crate) fn high_slot_entry_count(&self) -> usize {
-        self.inner().map(|inner| inner.high().len()).unwrap_or(0)
-    }
-
     pub fn derive_previous_key(&self, key_id: KeyId) -> Option<AesKeyType> {
         let inner = self.inner().ok()?;
         let previous = inner.previous_root.read().clone()?;

@@ -103,6 +103,3 @@ pb-mapper-android-bridge.workspace = true
 pb-mapper-computer-android.workspace = true
 pb-mapper-computer-host.workspace = true
 pb-mapper-computer-proto.workspace = true
-bytes.workspace = true
-# Paused time for the tests; on iOS no dependency turns it on for them.
-tokio = { workspace = true, features = ["test-util"] }

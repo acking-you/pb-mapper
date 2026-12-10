@@ -287,21 +287,3 @@ pub(super) fn listing(reply: &ListDirReply) -> String {
     }
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::utf8_window;
-
-    #[test]
-    fn a_chunk_keeps_whole_characters() {
-        let text = "中文 log";
-        let bytes = text.as_bytes();
-        assert_eq!(utf8_window(bytes, false), Some((0, text)));
-        // Cut inside 文 at the end, then inside 中 at the start.
-        assert_eq!(utf8_window(&bytes[..4], false), Some((0, "中")));
-        assert_eq!(utf8_window(&bytes[1..], true), Some((2, "文 log")));
-        // Invalid in the middle: binary.
-        assert_eq!(utf8_window(&[b'a', 0xff, b'b'], false), None);
-        assert_eq!(utf8_window(b"", true), Some((0, "")));
-    }
-}

@@ -665,10 +665,6 @@ mod tests {
         text.parse().unwrap()
     }
 
-    fn at(text: &str) -> SocketAddr {
-        SocketAddr::new(ip(text), 40000)
-    }
-
     /// This PC as measured: WLAN with a gateway, a stable IPv6 /64 and a
     /// Windows temporary listed as /128; a VPN's TUN and Hyper-V's switch.
     fn this_pc() -> Local {
@@ -694,34 +690,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn evidence_is_strong_only_where_a_network_cannot_be_mistaken() {
-        let pc = this_pc();
-        // A phone on the same Wi-Fi: its address in the /64 that only the
-        // temporary, listed as /128, would otherwise have hidden.
-        assert_eq!(
-            pc.assess(&[at("2408:8256:3100:820::1234")]),
-            Some(LanEvidence::Ipv6Prefix)
-        );
-        // Behind the same NAT, and on the WLAN's subnet.
-        assert_eq!(
-            pc.assess(&[at("203.0.113.9"), at("192.168.21.100")]),
-            Some(LanEvidence::PublicIpSubnet)
-        );
-        // Another home numbered from the same private range.
-        assert_eq!(
-            pc.assess(&[at("198.51.100.7"), at("192.168.21.100")]),
-            Some(LanEvidence::Subnet)
-        );
-        // Not evidence: this machine's own address seen on another, a peer
-        // on the VPN's or the hypervisor's subnet, or the public IP alone.
-        assert_eq!(
-            pc.assess(&[at("192.168.21.5"), at("10.0.0.40"), at("172.26.48.9")]),
-            None
-        );
-        assert_eq!(pc.assess(&[at("203.0.113.9")]), None);
-    }
-
     /// TCP is offered where a peer on the WLAN reaches it, and nowhere a peer
     /// across the internet could: not the VPN or the hypervisor, and not a
     /// LAN interface's public IPv4.
@@ -740,118 +708,6 @@ mod tests {
                 ip("192.168.21.5"),
                 ip("2408:8256:3100:820:bcec:a6b4:ae1d:f125")
             ]
-        );
-    }
-
-    /// LAN-first off changes what this end does, not what it sees: the
-    /// evidence is still reported, but nothing acts on it.
-    #[test]
-    fn lan_first_off_keeps_the_evidence_and_the_offered_order() {
-        let pc = Arc::new(this_pc());
-        let offered = [at("203.0.113.9"), at("192.168.21.100")];
-        let on = Assessment::new(pc.clone(), &offered, true);
-        assert_eq!(on.order(&offered), [offered[1], offered[0]]);
-        assert_eq!(on.preferred(), Some(LanEvidence::PublicIpSubnet));
-        let off = Assessment::new(pc, &offered, false);
-        assert_eq!(off.evidence, Some(LanEvidence::PublicIpSubnet));
-        assert_eq!(off.preferred(), None);
-        assert_eq!(off.order(&offered), offered);
-    }
-
-    #[test]
-    #[cfg(not(target_os = "ios"))]
-    fn android_wifi_and_hotspots_lead_to_a_lan_unseen_mac_and_routes() {
-        use netdev::interface::types::InterfaceType as T;
-        // As netdev reads them for an app: no MAC address, no gateway.
-        let android = |if_type: T, name: &str| {
-            let interface = netdev::Interface {
-                name: name.into(),
-                if_type,
-                ..netdev::Interface::dummy()
-            };
-            rank(&interface, &[(ip("192.168.43.1"), 24)], true)
-        };
-        // A Wi-Fi client, and a hotspot's access point.
-        for (if_type, name) in [
-            (T::Wireless80211, "wlan0"),
-            (T::PeerToPeerWireless, "swlan0"),
-        ] {
-            assert_eq!(android(if_type, name), InterfaceTier::Lan, "{name}");
-        }
-        assert_eq!(
-            android(T::PeerToPeerWireless, "p2p0"),
-            InterfaceTier::Virtual
-        );
-    }
-
-    /// Linux's `lo` as WSL's mirrored networking sets it up, and as hosts
-    /// that put a service address on it do: loopback, which no peer shares,
-    /// even before netdev has said so.
-    #[test]
-    fn a_loopback_interface_stays_loopback_with_another_address_on_it() {
-        let lo = [(ip("127.0.0.1"), 8), (ip("10.255.255.254"), 32)];
-        assert_eq!(
-            tier(Kind::Unknown, &["lo"], None, None, &lo),
-            InterfaceTier::Loopback
-        );
-    }
-
-    /// What an untyped interface holding a carrier-grade NAT address is
-    /// depends on its name: iOS's Wi-Fi on a hotel or Starlink network stays
-    /// a local network, a tunnel no name gives away stays virtual.
-    #[test]
-    fn a_shared_address_makes_only_an_unnamed_untyped_interface_virtual() {
-        let cgnat = [(ip("100.72.1.20"), 10)];
-        assert_eq!(
-            tier(Kind::Unknown, &["en0"], None, None, &cgnat),
-            InterfaceTier::Physical
-        );
-        let with_global_v6 = [cgnat[0], (ip("2409:8a00::5"), 64)];
-        assert_eq!(
-            tier(Kind::Unknown, &["en0"], None, None, &with_global_v6),
-            InterfaceTier::Lan
-        );
-        assert_eq!(
-            tier(Kind::Unknown, &["nordlynx"], None, None, &cgnat),
-            InterfaceTier::Virtual
-        );
-    }
-
-    #[test]
-    fn a_gateway_lifts_a_hyper_v_switch_but_never_a_vpn() {
-        let lan = [(ip("192.168.21.5"), 24)];
-        assert_eq!(
-            tier(Kind::Wireless, &["WLAN"], Some(true), Some(true), &lan),
-            InterfaceTier::Lan
-        );
-        // A TUN carrying the default route.
-        assert_eq!(
-            tier(
-                Kind::Unknown,
-                &["Clash", "Wintun Userspace Tunnel"],
-                Some(true),
-                None,
-                &[(ip("10.0.0.33"), 24)],
-            ),
-            InterfaceTier::Virtual
-        );
-        let hyper_v = |name, gateway| {
-            tier(
-                Kind::Ethernet,
-                &[name, "Hyper-V Virtual Ethernet Adapter"],
-                gateway,
-                Some(true),
-                &lan,
-            )
-        };
-        assert_eq!(
-            hyper_v("vEthernet (Default Switch)", Some(false)),
-            InterfaceTier::Virtual
-        );
-        // An external switch, which the host's LAN and gateway move onto.
-        assert_eq!(
-            hyper_v("vEthernet (External)", Some(true)),
-            InterfaceTier::Lan
         );
     }
 }

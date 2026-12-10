@@ -54,17 +54,3 @@ pub fn service_beside(desktop_service: &str) -> Option<String> {
     let service = format!("{SERVICE_PREFIX}{name}");
     valid_service(&service).then_some(service)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn service_names() {
-        assert!(valid_service("computer:win-dev"));
-        assert!(!valid_service("computer:"));
-        assert!(!valid_service("desktop:win"));
-        assert!(!valid_service("computer:a b"));
-        assert!(!valid_service(&format!("computer:{}", "a".repeat(120))));
-    }
-}

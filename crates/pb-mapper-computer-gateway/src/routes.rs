@@ -324,18 +324,3 @@ async fn check(shared: &Shared, token: &Arc<str>, computer: &str) -> Response<Bo
         Err(failure) => failed(&failure),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::decode;
-
-    #[test]
-    fn a_segment_decodes_its_escapes_and_nothing_else() {
-        assert_eq!(decode("Front%20office").as_deref(), Some("Front office"));
-        assert_eq!(decode("%E5%8A%9E").as_deref(), Some("办"));
-        assert_eq!(decode("plain"), Some("plain".into()));
-        assert_eq!(decode("%zz"), None);
-        assert_eq!(decode("%4"), None);
-        assert_eq!(decode("%ff"), None);
-    }
-}

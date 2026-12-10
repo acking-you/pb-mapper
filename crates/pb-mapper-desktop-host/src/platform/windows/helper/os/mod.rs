@@ -19,8 +19,6 @@ pub use console::{ConsoleState, active_session};
 #[cfg(feature = "windows-helper")]
 pub use console::{background_session, owner_session};
 pub use elevate::{Action, request_installation};
-#[cfg(all(test, feature = "windows-helper"))]
-pub use identity::image;
 #[cfg(feature = "windows-helper")]
 pub use identity::{
     LOCAL_SYSTEM_SID, ScopedPrivileges, session, verify_client, verify_management_client,

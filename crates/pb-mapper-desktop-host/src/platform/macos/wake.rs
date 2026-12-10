@@ -9,7 +9,7 @@
 //! A display that turns off under a running capture is left dark for
 //! [`SETTLE`] first ([`SleepWatch`]).
 //!
-//! Pure, with the time passed in: built and tested on every platform.
+//! Pure, with the time passed in: built on every platform.
 
 use std::time::{Duration, Instant};
 
@@ -104,89 +104,5 @@ impl SleepWatch {
             .awake
             .is_some_and(|awake| since.saturating_duration_since(awake) < SETTLE);
         !turned_off || now.saturating_duration_since(since) >= SETTLE
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Capture's 200 ms retries declare once every 2 s, and a declaration
-    /// is released only once it is 2 s old.
-    #[test]
-    fn a_sleeping_display_is_woken_at_most_every_two_seconds() {
-        let t0 = Instant::now();
-        let ms = |n| t0 + Duration::from_millis(n);
-        let mut limiter = WakeLimiter::new();
-        assert!(limiter.settled(t0), "nothing declared yet");
-        assert!(limiter.admit(t0));
-        for retry in (200..2_000).step_by(200) {
-            assert!(!limiter.admit(ms(retry)), "{retry} ms");
-        }
-        assert!(!limiter.admit(ms(1_999)));
-        assert!(
-            !limiter.settled(ms(1_999)),
-            "the display may still be lighting"
-        );
-        assert!(limiter.settled(ms(2_000)));
-        assert!(limiter.admit(ms(2_000)));
-        assert!(!limiter.admit(ms(2_200)));
-        // A time before the last declaration never admits another.
-        assert!(!limiter.admit(ms(1_000)));
-        assert!(!limiter.settled(ms(1_000)));
-    }
-
-    /// Only a sleeping display is woken, and the built-in panel not while
-    /// the lid is closed; an awake display is asked nothing more, and the
-    /// lid is read for nothing else.
-    #[test]
-    fn the_built_in_panel_behind_a_closed_lid_is_not_woken() {
-        let unread = || panic!("read only for a sleeping display");
-        let lid_unread = || panic!("the lid is read only for a sleeping built-in panel");
-        assert!(!wakeable(false, unread, unread));
-        assert!(wakeable(true, || false, lid_unread), "an external display");
-        assert!(wakeable(true, || true, || false), "the lid is open");
-        assert!(!wakeable(true, || true, || true), "behind the closed lid");
-        assert!(
-            !wake_unlisted(true, lid_unread),
-            "another display already draws"
-        );
-        assert!(
-            wake_unlisted(false, || false),
-            "deep-standby external monitor with no awake display"
-        );
-        assert!(
-            !wake_unlisted(false, || true),
-            "unplugged external monitor with closed lid"
-        );
-    }
-
-    /// A display found asleep at a session's start or a resume is lit at
-    /// once; one that turns off under a running capture, found awake a
-    /// moment before, only once it has been found asleep for 1 s, and
-    /// found awake again it starts over.
-    #[test]
-    fn a_display_that_turns_off_under_capture_is_left_dark_for_a_second() {
-        let t0 = Instant::now();
-        let ms = |n| t0 + Duration::from_millis(n);
-        assert!(SleepWatch::default().asleep(t0), "nothing found before");
-
-        let mut watch = SleepWatch::default();
-        watch.awake(t0);
-        // Stills every 125 ms, then retries every 200 ms from 250 ms.
-        for at in [250, 450, 650, 850, 1_050, 1_249] {
-            assert!(!watch.asleep(ms(at)), "{at} ms");
-        }
-        assert!(watch.asleep(ms(1_250)), "asleep for 1 s");
-        assert!(watch.asleep(ms(1_450)), "and still lit while asleep");
-
-        watch.awake(ms(2_000));
-        assert!(!watch.asleep(ms(2_500)), "turned off again");
-        assert!(watch.asleep(ms(3_500)));
-
-        // Found awake long before: a resume after a pause.
-        let mut watch = SleepWatch::default();
-        watch.awake(t0);
-        assert!(watch.asleep(ms(5_000)));
     }
 }

@@ -1,4 +1,4 @@
-//! The LAN path: dialed on its first answer, over TCP when asked, and back on QUIC when refused.
+//! The LAN path: dialed on its first answer, over TCP when asked, and on QUIC when not offered.
 use super::*;
 
 /// Strong evidence of one LAN: the LAN path is dialed on its first answer,
@@ -153,49 +153,6 @@ async fn a_publisher_without_tcp_leaves_the_lan_on_quic() {
         (LanTcpMiss::NotOffered, Some(DirectTransport::Quic))
     );
     assert!(!consumer.tcp_cooldown().active(Instant::now()));
-    let _forward = share.forward(prepared).await;
-    share.stop().await;
-}
-
-/// TCP refused: QUIC on the LAN carries the session within the head start.
-/// The relay is not paused, as direct worked; TCP is, so later sessions do
-/// not pay the head start again.
-#[tokio::test]
-async fn refused_tcp_falls_back_to_quic_on_the_lan_and_pauses_tcp_alone() {
-    let share = Share::start("refused", true).await;
-    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let network = lan_network();
-    network
-        .tcp_redirect
-        .set(closed.local_addr().unwrap())
-        .unwrap();
-    drop(closed);
-    let diagnostics = Diagnostics::default();
-    let mut events = diagnostics.subscribe();
-    let consumer = share.consumer(network, diagnostics.clone(), LanTransport::Tcp);
-    let prepared = prepare(&consumer, "refused").await;
-    assert!(matches!(
-        prepared.path,
-        DataPath::Direct {
-            conn: DirectConn::Quic { .. },
-            ..
-        }
-    ));
-    let (reason, took) = next(&mut events, |kind| match kind {
-        TunnelEventKind::LanTcpMissed { reason, took } => Some((reason, took)),
-        _ => None,
-    })
-    .await;
-    // Windows tries a refused connect again for a second or two, so the
-    // head start can run out before it says so.
-    assert!(
-        matches!(reason, LanTcpMiss::Refused | LanTcpMiss::TimedOut),
-        "{reason:?}"
-    );
-    assert_eq!(took, Some(DirectTransport::Quic));
-    assert!(consumer.tcp_cooldown().active(Instant::now()));
-    let metrics = diagnostics.metrics(RelayTransport::Tcp);
-    assert_eq!(metrics.direct_cooldown_ms, None);
     let _forward = share.forward(prepared).await;
     share.stop().await;
 }

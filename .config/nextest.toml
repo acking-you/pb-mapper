@@ -5,11 +5,11 @@
 # `cargo test --test process_environment` runs them.
 default-filter = "not binary(process_environment)"
 
-# Tests that time a thread against a bound: the present waiter's 100 ms to
-# stop, and the macOS encoder's calls that must not wait on VideoToolbox.
-# They run alone, and the 3-core macOS runner still wakes a thread late
-# now and then, so a failure is retried twice and reported as flaky.
+# A test that times VideoToolbox against a bound: the macOS encoder's
+# keyframes, each due within seconds of its submit. It runs alone, and the
+# 3-core macOS runner still wakes a thread late now and then, so a failure
+# is retried twice and reported as flaky.
 [[profile.default.overrides]]
-filter = "package(pb-mapper-desktop-host) and test(/present_waiter::|macos::tests::encoder::/)"
+filter = "package(pb-mapper-desktop-host) and test(/macos::tests::encoder::/)"
 threads-required = "num-cpus"
 retries = 2

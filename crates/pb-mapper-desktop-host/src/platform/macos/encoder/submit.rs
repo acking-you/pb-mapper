@@ -13,11 +13,6 @@ pub(super) fn serve(owned: SendSession, shared: &Shared) {
         if state.stop {
             break;
         }
-        #[cfg(test)]
-        if state.held {
-            shared.signal.wait(&mut state);
-            continue;
-        }
         let (rate, fps, job) = (state.rate.take(), state.fps.take(), state.job.take());
         if rate.is_none() && fps.is_none() && job.is_none() {
             shared.signal.wait(&mut state);
@@ -36,24 +31,14 @@ pub(super) fn serve(owned: SendSession, shared: &Shared) {
         }
         state.in_call = true;
         let token = job.as_ref().map(|job| job.token);
-        #[cfg(test)]
-        if std::mem::take(&mut state.tear_down) {
-            // SAFETY: on this thread, between calls; every later call fails
-            // as on a session VideoToolbox tore down itself.
-            unsafe { session.invalidate() };
-        }
         let (refused, encoded) = MutexGuard::unlocked(&mut state, || {
             // Off the main thread, with no pool of its own: VideoToolbox may
             // autorelease.
             objc2::rc::autoreleasepool(|_| {
-                #[cfg(test)]
-                let capped = shared.capped;
-                #[cfg(not(test))]
-                let capped = true;
                 if let Some(fps) = fps {
                     expect_fps(&session, fps);
                 }
-                let refused = rate.and_then(|bitrate| apply(&session, bitrate, capped).err());
+                let refused = rate.and_then(|bitrate| apply(&session, bitrate, true).err());
                 let encoded = job.filter(|_| refused.is_none()).map(|job| {
                     let started = Instant::now();
                     let status = encode_job(&session, &keyframe, &job);
@@ -62,14 +47,6 @@ pub(super) fn serve(owned: SendSession, shared: &Shared) {
                 (refused, encoded)
             })
         });
-        #[cfg(test)]
-        if state.park {
-            state.parked = true;
-            while state.park && !state.stop {
-                shared.signal.wait(&mut state);
-            }
-            state.parked = false;
-        }
         state.in_call = false;
         let mut wake = std::mem::take(&mut state.c_waiting);
         let failure = match (refused, encoded) {
@@ -79,11 +56,6 @@ pub(super) fn serve(owned: SendSession, shared: &Shared) {
             }
             (None, Some((_, took))) => {
                 load.call(took);
-                #[cfg(test)]
-                state
-                    .probe
-                    .calls
-                    .push(u32::try_from(took.as_micros()).unwrap_or(u32::MAX));
                 None
             }
             (None, None) => None,
@@ -111,7 +83,7 @@ pub(super) fn serve(owned: SendSession, shared: &Shared) {
     // A picture never taken goes with the session.
     state.job = None;
     drop(state);
-    // SAFETY: after the last call, and once outside a test's `tear_down`;
+    // SAFETY: after the last call, and once;
     // `shared` and the session stay alive until this thread returns.
     unsafe { session.invalidate() };
     let mut state = shared.state.lock();

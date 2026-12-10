@@ -66,11 +66,6 @@ pub struct HostOptions {
     /// `None` is the platform's own directory. A privileged host never uses
     /// it: the helper keeps its own, protected.
     pub state_dir: Option<PathBuf>,
-    /// What a test's host sends its direct video under in place of
-    /// [`VIDEO_CONGESTION`], so a test can tell the host's controller from
-    /// the default.
-    #[cfg(test)]
-    pub(crate) sender_congestion: Option<CongestionControl>,
 }
 impl HostOptions {
     pub fn new(service: impl Into<String>) -> Self {
@@ -84,16 +79,10 @@ impl HostOptions {
             lan_first: register.lan_first,
             lan_tcp: register.lan_tcp,
             state_dir: None,
-            #[cfg(test)]
-            sender_congestion: None,
         }
     }
     /// What the host's end of a direct QUIC session sends its video under.
     pub(super) fn sender_congestion(&self) -> CongestionControl {
-        #[cfg(test)]
-        if let Some(congestion) = self.sender_congestion {
-            return congestion;
-        }
         VIDEO_CONGESTION
     }
 }

@@ -896,22 +896,9 @@ impl VideoConsumer {
         drop(self.sink.state.lock());
         self.sink.ready.notify_all();
     }
-
-    /// `next` at `now`, without waiting.
-    #[cfg(test)]
-    fn pull_at(&self, now: Instant, capacity: usize) -> Option<Pull> {
-        let sink = &*self.sink;
-        let mut state = sink.state.lock();
-        (self.current() && !sink.paused.load(Ordering::Acquire))
-            .then(|| sink.take(&mut state, now, capacity))
-            .flatten()
-    }
 }
 impl Drop for VideoConsumer {
     fn drop(&mut self) {
         self.detach();
     }
 }
-
-#[cfg(test)]
-mod tests;

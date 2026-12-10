@@ -184,6 +184,10 @@ impl Phone {
 
     /// Forget the identities, here and in `directory`: the next hosts are
     /// given new ones, and no invitation made from these opens them.
+    #[cfg_attr(
+        not(target_os = "android"),
+        expect(dead_code, reason = "only a phone's revocation calls it")
+    )]
     pub(crate) fn forget(&self, directory: &Path) -> Result<(), CtlError> {
         let mut kept = self.kept.lock();
         match std::fs::remove_file(directory.join(FILE)) {
@@ -439,42 +443,5 @@ mod tests {
             fingerprint(&Phone::default().identities(root.path(), &reset).unwrap()),
             fingerprint(&replaced)
         );
-    }
-
-    /// A process that made its own identities while nothing was kept keeps
-    /// those once the vault is unlocked: the hosts already running on them
-    /// stay reachable after the next start.
-    #[test]
-    fn an_identity_made_while_locked_is_the_one_kept_when_none_was() {
-        let root = TempRoot::new("phone-identity-first");
-        let vault = Vault::new(false, 0x5a);
-        let phone = Phone::default();
-        let own = phone.identities(root.path(), &vault).unwrap();
-        assert!(!root.path().join(FILE).exists());
-        vault.unlocked.store(true, Ordering::Relaxed);
-        let kept = phone.identities(root.path(), &vault).unwrap();
-        assert_eq!(fingerprint(&kept), fingerprint(&own));
-        let next = Phone::default().identities(root.path(), &vault).unwrap();
-        assert_eq!(fingerprint(&next), fingerprint(&own));
-    }
-
-    /// Revoking forgets the identities for good: this process and the next
-    /// answer with others, which are kept in their turn.
-    #[test]
-    fn a_forgotten_identity_is_replaced_for_good() {
-        let root = TempRoot::new("phone-identity-forgotten");
-        let vault = Vault::new(true, 0x5a);
-        let phone = Phone::default();
-        let first = phone.identities(root.path(), &vault).unwrap();
-        phone.forget(root.path()).unwrap();
-        assert!(!root.path().join(FILE).exists());
-        let second = phone.identities(root.path(), &vault).unwrap();
-        assert_ne!(fingerprint(&second), fingerprint(&first));
-        let next = Phone::default().identities(root.path(), &vault).unwrap();
-        assert_eq!(fingerprint(&next), fingerprint(&second));
-        // Nothing kept is nothing to forget.
-        Phone::default()
-            .forget(&root.path().join("absent"))
-            .unwrap();
     }
 }

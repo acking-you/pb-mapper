@@ -168,17 +168,6 @@ impl Admission {
             Self::Logging(answer) => answer.await.unwrap_or(FirstFlightAdmit::Unavailable),
         }
     }
-
-    /// [`Self::answer`], blocking this thread: for tests outside a runtime.
-    #[cfg(test)]
-    pub(super) fn wait(self) -> FirstFlightAdmit {
-        match self {
-            Self::Answered(answer) => answer,
-            Self::Logging(answer) => answer
-                .blocking_recv()
-                .unwrap_or(FirstFlightAdmit::Unavailable),
-        }
-    }
 }
 
 pub(super) struct ReplayGuard {
@@ -347,18 +336,6 @@ impl ReplayGuard {
             // A writer that panicked has ended too.
             let _ = thread.join();
         }
-    }
-
-    #[cfg(test)]
-    pub(super) fn with_max_per_key(self, max_per_key: u32) -> Self {
-        self.admissions.lock().max_per_key = max_per_key;
-        self
-    }
-
-    #[cfg(test)]
-    pub(super) fn with_max_total(self, max_total: u32) -> Self {
-        self.admissions.lock().max_total = max_total;
-        self
     }
 
     pub(super) fn admit(

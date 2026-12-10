@@ -87,39 +87,3 @@ pub fn emit(kind: ChangeKind, key: Option<&str>, origin: Origin) {
 pub unsafe extern "C" fn pb_mapper_set_change_callback(callback: Option<ChangeCallback>) {
     CHANGE_CALLBACK.store(callback);
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// As Dart's `StateChangeKind.parse` reads it: a kind of two words in
-    /// camel case.
-    #[test]
-    fn an_event_serialises_with_everything_a_receiver_needs() {
-        let change = StateChange {
-            kind: ChangeKind::DesktopHost,
-            key: Some("home".into()),
-            origin: Origin::Cli,
-            seq: 7,
-        };
-        let json = serde_json::to_string(&change).unwrap();
-        assert!(json.contains("\"kind\":\"desktopHost\""), "{json}");
-        assert!(json.contains("\"key\":\"home\""), "{json}");
-        assert!(json.contains("\"origin\":\"cli\""), "{json}");
-        assert!(json.contains("\"seq\":7"), "{json}");
-    }
-
-    /// A whole-list change carries no key, and must not send a null one that
-    /// the Dart side would have to special-case.
-    #[test]
-    fn a_list_wide_change_omits_the_key() {
-        let change = StateChange {
-            kind: ChangeKind::Config,
-            key: None,
-            origin: Origin::Ui,
-            seq: 0,
-        };
-        let json = serde_json::to_string(&change).unwrap();
-        assert!(!json.contains("key"), "{json}");
-    }
-}

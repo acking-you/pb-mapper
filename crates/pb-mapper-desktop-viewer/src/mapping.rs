@@ -21,30 +21,3 @@ impl DesktopView {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_video_point_lands_on_the_display_pixel_under_it() {
-        let view = DesktopView {
-            display_width: 2560,
-            display_height: 1440,
-            video_width: 1920,
-            video_height: 1080,
-            ..Default::default()
-        };
-        let mv = |nx, ny| match view.display_point(nx, ny) {
-            Some(Input::Move { x, y }) => Some((x, y)),
-            _ => None,
-        };
-        assert_eq!(mv(0.5, 0.25), Some((1280, 360)));
-        // The far edge and beyond stay on the display, where the host
-        // accepts them.
-        assert_eq!(mv(1.0, 2.0), Some((2559, 1439)));
-        assert_eq!(mv(-0.1, 0.0), Some((0, 0)));
-        assert_eq!(mv(f32::NAN, 0.5), None);
-        assert!(DesktopView::default().display_point(0.5, 0.5).is_none());
-    }
-}

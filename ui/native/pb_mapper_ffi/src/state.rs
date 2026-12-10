@@ -30,7 +30,7 @@ use pb_mapper_core::checksum::{Credential, get_process_credential};
 use crate::error::{CtlError, sdk_error};
 
 mod configuration;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 mod container;
 mod runtime;
 mod status;

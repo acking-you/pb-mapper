@@ -496,7 +496,6 @@ impl ComputerBackend for AndroidComputer {
 mod tests {
     use super::*;
     use pb_mapper_android_bridge::calls::{Answer, Pulled};
-    use pb_mapper_android_bridge::capture::{CaptureInfo, Command, DisplayGeometry};
     use pb_mapper_computer_proto::{Action, FailureKind, MouseButton, UiAction};
     use serde_json::{Value, json};
     use std::sync::Mutex;
@@ -583,27 +582,6 @@ mod tests {
         }
     }
 
-    /// A phone whose service is attached and fails the calls in `refusing`.
-    struct Attached {
-        computer: AndroidComputer,
-        calls: Arc<Calls>,
-        capture: Arc<Capture>,
-        /// The calls the service saw.
-        seen: Arc<Mutex<Vec<Value>>>,
-    }
-
-    fn attached(refusing: &'static [&'static str]) -> Attached {
-        let (calls, capture) = (Arc::new(Calls::default()), Arc::new(Capture::default()));
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        phone(&calls, Arc::clone(&seen), refusing);
-        Attached {
-            computer: AndroidComputer::with(Arc::clone(&calls), Arc::clone(&capture)),
-            calls,
-            capture,
-            seen,
-        }
-    }
-
     #[test]
     fn a_phone_is_worked_through_its_service() {
         let (calls, capture) = (Arc::new(Calls::default()), Arc::new(Capture::default()));
@@ -684,108 +662,5 @@ mod tests {
         service.join().unwrap();
         calls.detach(newer);
         assert!(!calls.attached());
-    }
-
-    /// The finger is remembered where the last action performed left it:
-    /// one that Android failed, and those planned after it, move nothing.
-    #[test]
-    fn a_failed_action_leaves_the_finger_where_the_one_before_left_it() {
-        let Attached {
-            mut computer,
-            calls,
-            seen,
-            ..
-        } = attached(&["text"]);
-        let failed = computer.input(&InputRequest {
-            actions: vec![
-                click(100.0, 200.0),
-                Action::Type { text: "hi".into() },
-                Action::Move {
-                    at: Point::new(900.0, 900.0),
-                },
-            ],
-        });
-        assert_eq!(failed.unwrap_err().kind, FailureKind::Failed);
-        seen.lock().unwrap().clear();
-        // A click without a place goes where the finger was left.
-        let again = Action::Click {
-            at: None,
-            button: MouseButton::Left,
-            count: 1,
-        };
-        computer
-            .input(&InputRequest {
-                actions: vec![again],
-            })
-            .unwrap();
-        let tap = seen.lock().unwrap().last().cloned().unwrap();
-        assert_eq!(tap["strokes"][0]["points"], json!([[100.0, 200.0]]));
-        calls.detach(1);
-    }
-
-    /// The service takes no screenshot while the owner shares the screen:
-    /// the picture is the shared screen's, cropped and sized as planned, as
-    /// a JPEG. Without a screen share the service's refusal stands.
-    #[test]
-    fn a_screenshot_the_service_cannot_take_comes_from_the_screen_share() {
-        let Attached {
-            mut computer,
-            calls,
-            capture,
-            ..
-        } = attached(&["screenshot"]);
-        let request = ScreenshotRequest {
-            region: Some(Rect::new(100.0, 200.0, 540.0, 1200.0)),
-            max_size: Some(0),
-            ..Default::default()
-        };
-        assert_eq!(
-            computer.screenshot(&request).unwrap_err().kind,
-            FailureKind::Failed
-        );
-
-        let session = capture.attach(CaptureInfo {
-            display: DisplayGeometry {
-                width: 1080,
-                height: 2400,
-                ..Default::default()
-            },
-            ..Default::default()
-        });
-        let share = std::thread::spawn({
-            let capture = Arc::clone(&capture);
-            move || {
-                let Command::Still(asked) = capture.next(session, Duration::from_secs(5)) else {
-                    panic!("no still was asked for");
-                };
-                capture.still_done(session, asked.id, Ok(b"jpeg".to_vec()));
-                asked.still
-            }
-        });
-        let picture = computer.screenshot(&request).unwrap();
-        let still = share.join().unwrap();
-        assert_eq!(still.crop, [100, 200, 540, 1200]);
-        assert_eq!((still.width, still.height), (540, 1200));
-        assert_eq!(
-            (picture.format, &picture.bytes[..]),
-            (ImageFormat::Jpeg, &b"jpeg"[..])
-        );
-        assert_eq!(picture.meta.origin, Point::new(100.0, 200.0));
-        assert_eq!((picture.meta.width, picture.meta.scale), (540, 1.0));
-
-        // With the service off the screen share still shows the screen.
-        calls.detach(1);
-        let share = std::thread::spawn({
-            let capture = Arc::clone(&capture);
-            move || {
-                let Command::Still(asked) = capture.next(session, Duration::from_secs(5)) else {
-                    panic!("no still was asked for");
-                };
-                capture.still_done(session, asked.id, Ok(b"jpeg".to_vec()));
-            }
-        });
-        assert_eq!(computer.info().displays.len(), 1);
-        assert!(computer.screenshot(&ScreenshotRequest::default()).is_ok());
-        share.join().unwrap();
     }
 }

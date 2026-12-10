@@ -3141,7 +3141,6 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
- "uni-stream",
 ]
 
 [[package]]
@@ -3247,7 +3246,6 @@ dependencies = [
  "pb-mapper-computer-agent",
  "pb-mapper-computer-proto",
  "pb-mapper-desktop-proto",
- "pb-mapper-testkit",
  "serde",
  "tokio",
 ]
@@ -3262,7 +3260,6 @@ dependencies = [
  "hyper",
  "hyper-util",
  "pb-mapper-client",
- "pb-mapper-computer-agent",
  "pb-mapper-computer-fleet",
  "pb-mapper-computer-host",
  "pb-mapper-computer-mcp",
@@ -3460,7 +3457,6 @@ dependencies = [
  "pb-mapper-desktop-qos",
  "pb-mapper-desktop-transport",
  "pb-mapper-desktop-viewer",
- "pb-mapper-server",
  "pb-mapper-testkit",
  "quinn-plus",
  "ring",
@@ -3527,7 +3523,6 @@ dependencies = [
  "pb-mapper-desktop-proto",
  "pb-mapper-desktop-qos",
  "pb-mapper-desktop-transport",
- "pb-mapper-server",
  "pb-mapper-testkit",
  "quinn-plus",
  "serde",
@@ -3535,7 +3530,6 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]

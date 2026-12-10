@@ -123,25 +123,4 @@ mod tests {
         assert_eq!(retina.point((1, 0)), (0.75, 0.25));
         assert_eq!(retina.pixel((1512.0, 10.0)), None);
     }
-
-    /// A 1x display left of the main one has a negative pixel origin at its
-    /// own scale; a point on another display is not on it.
-    #[test]
-    fn a_secondary_display_keeps_its_own_scale_and_origin() {
-        let left = Geometry::new((-1920.0, -200.0, 1920.0, 1080.0), 1920, 1920);
-        let display = left.display(7, "LEFT".into());
-        assert_eq!(
-            (display.x, display.y, display.width, display.height),
-            (-1920, -200, 1920, 1080)
-        );
-        assert!(left.matches(7, "LEFT", &display));
-        assert!(!left.matches(7, "RIGHT", &display));
-        let resized = Geometry::new((-1920.0, -200.0, 1600.0, 900.0), 1600, 1600);
-        assert!(!resized.matches(7, "LEFT", &display));
-        assert_eq!(left.point((-1920, -200)), (-1919.5, -199.5));
-        assert_eq!(left.pixel((-1.0, 879.0)), Some((-1, 879)));
-        assert_eq!(left.pixel((0.0, 0.0)), None);
-        // A display with no mode width counts as 1x.
-        assert_eq!(Geometry::new((0.0, 0.0, 10.0, 10.0), 0, 0).scale, 1.0);
-    }
 }

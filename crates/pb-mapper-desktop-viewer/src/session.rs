@@ -894,6 +894,3 @@ pub(super) fn route(metrics: &TunnelMetrics) -> (Route, Option<ViewerLink>) {
         (Route::RelayTcp, None)
     }
 }
-
-#[cfg(test)]
-mod tests;

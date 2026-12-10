@@ -1,14 +1,11 @@
 //! The relay's own behavior against hand-written frames (`relay`), each case
-//! on an in-process relay of its own; one case runs a real `connect` and
-//! `register` against it, in this process.
+//! on an in-process relay of its own.
 //!
-//! Three binaries share this file's modules, each for what it needs from its
+//! Two binaries share this file's modules, each for what it needs from its
 //! process:
 //!
 //! - `regression` (this one) leaves the environment as it found it and
 //!   starts no process, so a relay closing a connection is seen to close it;
-//! - `regression_client` sets the client timings it needs once, before any
-//!   case starts: `register` and `connect` against fake relays;
 //! - `regression_cli` runs the `pb-mapper` binary.
 //!
 //! On Windows a child process inherits every inheritable socket open in its
@@ -27,8 +24,6 @@
 // modules but not a `tests/` target, whose whole body is test code.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "../e2e/bound_listener.rs"]
-mod bound_listener;
 mod credential;
 mod fixtures;
 mod relay;

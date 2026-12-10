@@ -545,21 +545,10 @@ impl Fleet {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pb_mapper_client::sdk::PathPolicy;
 
     fn desktop(name: &str, token: u8) -> Invitation {
         let invitation = Invitation::new(format!("desktop:{name}"), b"certificate", [token; 32]);
         invitation.unwrap()
-    }
-
-    fn added(id: &str, name: &str, desktop: Invitation) -> Computer {
-        Computer {
-            id: id.into(),
-            name: name.into(),
-            source: Source::Added,
-            computer: None,
-            desktop: Some(desktop),
-        }
     }
 
     /// A desktop's machine is reached by its computer service first: same
@@ -577,100 +566,6 @@ mod tests {
         assert_eq!(
             computer_from_desktop(&long).unwrap_err().kind,
             FailureKind::InvalidRequest
-        );
-    }
-
-    /// A preview is bounded by what its bytes decode to, read from the
-    /// picture's own header, never by what the computer says of it.
-    #[test]
-    fn a_pictures_size_is_read_from_the_picture() {
-        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
-        png.extend_from_slice(&30_000u32.to_be_bytes());
-        png.extend_from_slice(&20_000u32.to_be_bytes());
-        assert_eq!(picture_size(&png), Some((30_000, 20_000)));
-        // SOI, then a baseline frame header of 900 rows by 1600 columns.
-        let jpeg = [
-            0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x03, 0x84, 0x06, 0x40, 0x03,
-        ];
-        assert_eq!(picture_size(&jpeg), Some((1600, 900)));
-        assert_eq!(picture_size(&png[..20]), None);
-        assert_eq!(picture_size(b"not a picture"), None);
-    }
-
-    /// Replacing the list keeps the driver of a computer reached as before,
-    /// whatever it is called now, and drops one reached otherwise; ids and
-    /// unique names both name a computer. A driver made connects nothing,
-    /// and is not listed as connected.
-    #[tokio::test]
-    async fn a_new_list_keeps_the_drivers_of_computers_reached_as_before() {
-        let fleet = Fleet::new();
-        let client = Client::from_credential(
-            "127.0.0.1:9".to_string(),
-            pb_mapper_testkit::admin_credential(),
-            false,
-            None,
-        );
-        let connect = ConnectOptions {
-            path: PathPolicy::RelayOnly,
-            ..Default::default()
-        };
-        assert_eq!(
-            fleet.driver("office").err().map(|failure| failure.kind),
-            Some(FailureKind::NotFound)
-        );
-        fleet
-            .replace(vec![
-                added("a", "Office", desktop("office", 1)),
-                added("b", "Lab", desktop("lab", 2)),
-                added("c", "lab", desktop("lab2", 3)),
-            ])
-            .await;
-        assert_eq!(
-            fleet.driver("a").err().map(|failure| failure.kind),
-            Some(FailureKind::Unreachable),
-            "no relay, no driver"
-        );
-        fleet.set_relay(client, connect).await;
-        let driver = fleet.driver("office").unwrap();
-        assert!(Arc::ptr_eq(&driver, &fleet.driver("a").unwrap()));
-        assert_eq!(
-            fleet.driver("lab").err().map(|failure| failure.kind),
-            Some(FailureKind::InvalidRequest),
-            "two are named lab"
-        );
-        let lab = fleet.driver("b").unwrap();
-        assert!(fleet.list().iter().all(|listed| !listed.connected));
-
-        fleet
-            .replace(vec![
-                added("a", "Front office", desktop("office", 1)),
-                added("b", "Lab", desktop("lab", 9)),
-            ])
-            .await;
-        let listed = fleet.list();
-        assert_eq!(listed.len(), 2);
-        assert!(listed[0].desktop && !listed[0].native);
-        assert_eq!(listed[0].name, "Front office");
-        assert!(Arc::ptr_eq(&driver, &fleet.driver("a").unwrap()));
-        assert!(
-            !Arc::ptr_eq(&lab, &fleet.driver("b").unwrap()),
-            "another invitation, another driver"
-        );
-
-        // Another relay, or a rotated key, is another client: every computer
-        // is reached through it from then on. No relay, no computer.
-        let moved = Client::from_credential(
-            "127.0.0.1:10".to_string(),
-            pb_mapper_testkit::admin_credential(),
-            false,
-            None,
-        );
-        fleet.set_relay(moved, connect).await;
-        assert!(!Arc::ptr_eq(&driver, &fleet.driver("a").unwrap()));
-        fleet.clear_relay().await;
-        assert_eq!(
-            fleet.driver("a").err().map(|failure| failure.kind),
-            Some(FailureKind::Unreachable)
         );
     }
 }

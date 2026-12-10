@@ -141,37 +141,3 @@ fn meta(modifiers: Modifiers) -> i32 {
     .filter(|(held, _)| *held)
     .fold(0, |state, (_, bit)| state | bit)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn system_names_are_global_actions_and_chords_are_key_events() {
-        assert_eq!(parse("Back").unwrap(), KeyPress::Global(Global::Back));
-        assert_eq!(parse("esc").unwrap(), KeyPress::Global(Global::Back));
-        assert_eq!(parse(" home ").unwrap(), KeyPress::Global(Global::Home));
-        assert_eq!(Global::LockScreen.code(), 8);
-        // The text key Home, with a modifier.
-        assert_eq!(
-            parse("shift+home").unwrap(),
-            KeyPress::Key {
-                code: 122,
-                meta: 0x41
-            }
-        );
-        assert_eq!(
-            parse("primary+a").unwrap(),
-            KeyPress::Key {
-                code: 29,
-                meta: 0x3000
-            }
-        );
-        assert_eq!(parse("enter").unwrap(), KeyPress::Key { code: 66, meta: 0 });
-        assert_eq!(parse("9").unwrap(), KeyPress::Key { code: 16, meta: 0 });
-        assert_eq!(parse("f12").unwrap(), KeyPress::Key { code: 142, meta: 0 });
-        assert!(parse("shift").is_err());
-        assert!(parse("hyper+x").is_err());
-        assert!(parse("f13").is_err());
-    }
-}

@@ -42,7 +42,6 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 quinn.workspace = true
 pb-mapper-testkit.workspace = true
-uni-stream.workspace = true
 
 [features]
 port-mapping = ["p2p", "pb-mapper-client/port-mapping"]

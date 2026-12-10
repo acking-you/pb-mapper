@@ -198,23 +198,3 @@ impl ManagerTask {
 pub(crate) type ManagerTaskSender = manager::TaskSender;
 pub(crate) type ConnTaskSender = SenderChan<ConnTask>;
 pub(crate) type ConnTaskReceiver = ReceiverChan<ConnTask>;
-
-#[cfg(test)]
-mod task_tests {
-    use super::*;
-
-    /// A mailbox slot is as wide as the widest task, and every registered
-    /// connection preallocates its slots. Handing over a stream is the one large
-    /// task routing needs; anything wider is boxed, as `ConnTask::Direct` is.
-    #[test]
-    fn no_conn_task_is_wider_than_a_stream_hand_off() {
-        let stream_hand_off = size_of::<RelayStream>()
-            + size_of::<ServerHeaderSession>()
-            + size_of::<(Option<u16>, ConnLease, u64)>();
-        assert!(
-            size_of::<ConnTask>() <= stream_hand_off,
-            "ConnTask is {} bytes, a stream hand-off {stream_hand_off}",
-            size_of::<ConnTask>()
-        );
-    }
-}

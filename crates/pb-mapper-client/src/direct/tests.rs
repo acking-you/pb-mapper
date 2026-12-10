@@ -1,32 +1,29 @@
 use super::{
     binding,
     conn::DirectConn,
-    consumer::{Consumer, DataPath, PUNCH_BUDGET, Prepared},
+    consumer::{Consumer, DataPath, Prepared},
     endpoint::{Arrival, InterfaceSource, Network, Role},
     lan::{Assessment, Interface, Interfaces},
-    memory::{
-        COOLDOWN_INITIAL, COOLDOWN_MAX, Cooldown, DirectMemory, MAX_SERVICES, PauseScope,
-        SharedPauses,
-    },
+    memory::{COOLDOWN_INITIAL, COOLDOWN_MAX, Cooldown, PauseScope},
     tcp,
 };
 use crate::{
     diagnostics::{
-        ByteCount, CongestionControl, Diagnostics, FallbackReason, InterfaceTier, LanEvidence,
-        LanTcpMiss, LinkKind, StunOutcome, TunnelEventKind,
+        ByteCount, CongestionControl, Diagnostics, InterfaceTier, LanEvidence, LanTcpMiss,
+        LinkKind, StunOutcome, TunnelEventKind,
     },
     endpoint::RelayEndpoint,
     relay::RelayTransport,
     sdk::{
-        Client, ConnectOptions, Connection, LanTransport, PathPolicy, PortMapping, RegisterOptions,
-        RegisterRequest, Registration, Transport,
+        Client, LanTransport, PortMapping, RegisterOptions, RegisterRequest, Registration,
+        Transport,
     },
     test_relay::TestRelay,
 };
 use pb_mapper_core::config::ResolvedAddrs;
 use pb_mapper_protocol::direct::*;
 use pb_mapper_server::DirectServerConfig;
-use std::{io, net::SocketAddr, sync::Arc, time::Duration};
+use std::{io, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -199,89 +196,6 @@ async fn next<T>(
             return found;
         }
     }
-}
-
-/// A loopback relay, offering direct if `direct`, and a TCP backend for its
-/// services that echoes the first byte of each connection.
-async fn echo_relay(label: &str, direct: bool) -> (TestRelay, SocketAddr, AbortOnDropHandle<()>) {
-    let relay = TestRelay::start(
-        label,
-        direct.then(|| DirectServerConfig {
-            listen: "127.0.0.1:0".parse().unwrap(),
-            advertise: "127.0.0.1:0".parse().unwrap(),
-        }),
-    )
-    .await;
-    let backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let backend_addr = backend.local_addr().unwrap();
-    let echo = AbortOnDropHandle::new(tokio::spawn(async move {
-        loop {
-            let (mut stream, _) = backend.accept().await.unwrap();
-            let mut byte = [0; 1];
-            stream.read_exact(&mut byte).await.unwrap();
-            stream.write_all(&byte).await.unwrap();
-        }
-    }));
-    (relay, backend_addr, echo)
-}
-
-/// Publish `backend` as `key` on `relay`, allowing direct.
-async fn publish_direct(relay: &TestRelay, key: &str, backend: SocketAddr) -> Registration {
-    let publisher = Client::from_credential(relay.addr.to_string(), relay.credential, false, None);
-    let registration = publisher
-        .register_with_options(
-            RegisterRequest {
-                key: key.into(),
-                local_addr: backend.to_string(),
-                transport: Transport::Tcp,
-                codec: true,
-                force_namespace: false,
-            },
-            RegisterOptions {
-                allow_direct: true,
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-    registration
-        .wait_ready_timeout(Duration::from_secs(5))
-        .await
-        .unwrap();
-    registration
-}
-
-/// What `connect_tcp` to `key` asks for in these tests: direct first, over
-/// QUIC, without a gateway.
-fn direct_first() -> ConnectOptions {
-    ConnectOptions {
-        path: PathPolicy::Auto,
-        port_mapping: PortMapping::Off,
-        lan_first: true,
-        lan_transport: LanTransport::Quic,
-    }
-}
-
-/// `connect_tcp` to `key` through `client`, and the time to its first
-/// echoed byte.
-async fn connect_tcp_first_byte(client: &Client, key: &str) -> (Duration, Connection) {
-    let started = Instant::now();
-    let (mut stream, connection) = client.connect_tcp(key, direct_first()).await.unwrap();
-    stream.write_all(b"x").await.unwrap();
-    let mut byte = [0; 1];
-    stream.read_exact(&mut byte).await.unwrap();
-    assert_eq!(&byte, b"x");
-    (started.elapsed(), connection)
-}
-
-/// The direct sessions, fallbacks and cooldown skips of `connection`.
-fn direct_counts(connection: &Connection) -> (u64, u64, u64) {
-    let direct = connection.diagnostics().direct.unwrap_or_default();
-    (
-        direct.direct_sessions,
-        direct.fallbacks,
-        connection.metrics().cooldown_skips,
-    )
 }
 
 mod lan;

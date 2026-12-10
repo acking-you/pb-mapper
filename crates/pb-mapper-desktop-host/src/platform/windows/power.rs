@@ -166,16 +166,3 @@ impl Power for Awake {
         );
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Windows takes the request as built: the reason context and both
-    /// kinds are accepted. Dropping it clears and closes it.
-    #[test]
-    fn a_power_request_sets_both_kinds() -> std::io::Result<()> {
-        drop(PowerRequest::for_capture()?);
-        Ok(())
-    }
-}

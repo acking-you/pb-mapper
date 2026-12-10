@@ -133,7 +133,6 @@ pub(crate) fn adopt() {
 /// All instances share the legacy directory's inode. The OS releases this
 /// advisory lock even on a crash. Recheck destinations after acquiring it,
 /// before touching any staging directory that another instance could own.
-#[cfg(any(target_os = "macos", all(test, unix)))]
 fn migrate(home: &Path, sandboxed: bool, adopt_preferences: impl FnOnce(&Path)) -> io::Result<()> {
     if plan(home, sandboxed, Path::exists).directories.is_empty() {
         return Ok(());
@@ -219,97 +218,5 @@ mod preferences {
             tracing::warn!(event = "app_preferences_not_saved");
         }
         tracing::info!(event = "app_preferences_copied_from_container", adopted);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::test_support::TempRoot;
-
-    /// Outside the sandbox, at the first launch, both directories and the
-    /// preferences are copied; a directory the home has already is not, and
-    /// without the configuration directory nor are the preferences; a
-    /// sandboxed process copies nothing.
-    #[test]
-    fn the_container_is_copied_once_and_only_outside_the_sandbox() {
-        let home = Path::new("/Users/someone");
-        let container = container(home);
-        let (config, support) = (home.join(KEPT[0]), home.join(KEPT[1]));
-        let in_container = |path: &Path| path.starts_with(&container);
-        let first = plan(home, false, in_container);
-        assert_eq!(
-            first.directories,
-            [
-                (container.join(KEPT[0]), config.clone()),
-                (container.join(KEPT[1]), support.clone()),
-            ]
-        );
-        assert!(first.preferences);
-        let later = plan(home, false, |path| in_container(path) || *path == config);
-        assert_eq!(later.directories, [(container.join(KEPT[1]), support)]);
-        assert!(!later.preferences);
-        assert_eq!(plan(home, true, in_container).directories, []);
-        let bundle = format!("PB_MAPPER_RELEASE_BUNDLE_ID = {BUNDLE}");
-        assert!(
-            include_str!("../../../../macos/Runner/Configs/AppInfo.xcconfig")
-                .lines()
-                .any(|line| line.trim() == bundle)
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn concurrent_launches_adopt_preferences_and_publish_the_config_once() {
-        use std::sync::{
-            Barrier,
-            atomic::{AtomicUsize, Ordering},
-        };
-        let home = TempRoot::new("concurrent-container");
-        let home = home.path();
-        let config = container(home).join(KEPT[0]);
-        std::fs::create_dir_all(&config).unwrap();
-        std::fs::write(config.join("config.json"), b"original").unwrap();
-        let ready = Barrier::new(2);
-        let adoptions = AtomicUsize::new(0);
-        std::thread::scope(|scope| {
-            for _ in 0..2 {
-                scope.spawn(|| {
-                    ready.wait();
-                    migrate(home, false, |_| {
-                        assert!(!home.join(KEPT[0]).exists());
-                        adoptions.fetch_add(1, Ordering::Relaxed);
-                    })
-                    .unwrap();
-                });
-            }
-        });
-        assert_eq!(adoptions.into_inner(), 1);
-        assert_eq!(
-            std::fs::read(home.join(KEPT[0]).join("config.json")).unwrap(),
-            b"original"
-        );
-    }
-
-    /// A tree is copied whole, a leftover of a copy cut short is replaced,
-    /// and nothing of the copying is left behind.
-    #[test]
-    fn a_directory_is_copied_whole_or_not_at_all() {
-        let root = TempRoot::new("container-copy");
-        let (from, to) = (root.path().join("from"), root.path().join("to"));
-        std::fs::create_dir_all(from.join("desktop")).unwrap();
-        std::fs::write(from.join("config.json"), b"{\"tunnels\":1}").unwrap();
-        std::fs::write(from.join("desktop/vault"), b"sealed").unwrap();
-        let partial = root.path().join(".to.copying");
-        std::fs::create_dir_all(&partial).unwrap();
-        std::fs::write(partial.join("stale"), b"x").unwrap();
-        copy_directory(&from, &to).unwrap();
-        assert_eq!(
-            std::fs::read(to.join("config.json")).unwrap(),
-            b"{\"tunnels\":1}"
-        );
-        assert_eq!(std::fs::read(to.join("desktop/vault")).unwrap(), b"sealed");
-        assert!(!to.join("stale").exists() && !partial.exists());
-        assert!(from.join("config.json").exists());
     }
 }

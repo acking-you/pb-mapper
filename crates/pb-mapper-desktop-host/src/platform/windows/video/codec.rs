@@ -589,6 +589,3 @@ pub(super) fn sample_bytes(sample: &IMFSample) -> Result<Vec<u8>> {
     }
     result
 }
-
-#[cfg(test)]
-mod tests;

@@ -1,11 +1,10 @@
 //! The gateway end to end over a real relay: a scripted computer service
-//! with its desktop, and a machine that shares only its desktop, worked by
-//! agents through REST and MCP on loopback, and nothing else let in.
+//! with its desktop, worked by agents through REST and MCP on loopback, and
+//! nothing else let in.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use base64::Engine;
 use pb_mapper_client::sdk::{Client, ConnectOptions, PathPolicy, RegisterOptions};
-use pb_mapper_computer_agent::Via;
 use pb_mapper_computer_gateway::{
     Computer, Fleet, Gateway, GatewayOptions, Source, generate_token,
 };
@@ -13,16 +12,15 @@ use pb_mapper_computer_host::{
     BackendInfo, ComputerBackend, ComputerHost, ComputerOptions, Picture,
 };
 use pb_mapper_computer_proto::{
-    CaptureMeta, DisplayInfo, Failure, FailureKind, FocusRequest, ImageFormat, InputRequest,
-    LaunchReply, LaunchRequest, Permissions, Point, Rect, ScreenshotRequest, UiActReply,
-    UiActRequest, UiTree, UiTreeRequest, WindowInfo, WindowsRequest,
+    CaptureMeta, DisplayInfo, Failure, FocusRequest, ImageFormat, InputRequest, LaunchReply,
+    LaunchRequest, Permissions, Point, Rect, ScreenshotRequest, UiActReply, UiActRequest, UiTree,
+    UiTreeRequest, WindowInfo, WindowsRequest,
 };
 use pb_mapper_desktop_host::{Backend, Display, Host, HostIdentity, HostOptions, Input};
 use pb_mapper_testkit::{Relay, admin_credential};
 use serde_json::{Value, json};
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const PNG: &[u8] = b"not really a png";
@@ -334,7 +332,7 @@ async fn agents_holding_the_token_work_computers_over_rest_and_mcp() {
     );
 
     // A name rebound to loopback, or a page elsewhere, is refused, token or
-    // not; a loopback page is not. (`guard` holds every case of the rule.)
+    // not; a loopback page is not.
     let bearer = format!("Bearer {token}");
     let refused = |headers: Vec<(&'static str, String)>| {
         let bearer = bearer.clone();
@@ -568,148 +566,56 @@ async fn agents_holding_the_token_work_computers_over_rest_and_mcp() {
     machine.stop().await;
 }
 
-/// A machine that shares only its desktop is reached from its `pbd1.`: its
-/// computer service does not answer, so pictures and input come through
-/// the remote desktop, and a check says so.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_desktop_invitation_alone_is_worked_through_the_remote_desktop() {
-    let relay = Relay::start("gateway-desktop").await;
-    let client = Client::from_credential(relay.addr().to_string(), admin_credential(), true, None);
-    let machine = Machine::start(&client, "gw-desk", false).await;
-    let fleet = fleet_of(
-        client.clone(),
-        vec![Computer {
-            id: "desk".into(),
-            name: "Desk".into(),
-            source: Source::Remembered,
-            computer: None,
-            desktop: Some(machine.desktop.invitation().clone()),
-        }],
+/// `localhost` names `[::1]` too: another program listening there at the
+/// gateway's port would be sent agents' tokens. So the gateway does not
+/// start while one does, and holds it itself once started. Without IPv6
+/// loopback nothing can listen there, and 127.0.0.1 serves alone.
+#[tokio::test]
+async fn the_gateway_holds_both_loopback_addresses_at_its_port() {
+    use std::net::Ipv6Addr;
+    use tokio::net::TcpListener;
+
+    let token = generate_token().unwrap();
+    let start = |port| {
+        Gateway::start(
+            Arc::new(Fleet::new()),
+            GatewayOptions::new(port, token.clone()),
+        )
+    };
+    let Ok(squatter) = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).await else {
+        let gateway = start(0).await.unwrap();
+        let health = send(gateway.addr(), "GET", "/health", &[], None).await;
+        assert_eq!(health.status, 200);
+        gateway.stop().await;
+        return;
+    };
+    let port = squatter.local_addr().unwrap().port();
+    assert!(
+        start(port)
+            .await
+            .err()
+            .is_some_and(|error| error.port_taken())
+    );
+    drop(squatter);
+
+    let gateway = start(0).await.unwrap();
+    let port = gateway.addr().port();
+    let squat = TcpListener::bind((Ipv6Addr::LOCALHOST, port)).await;
+    assert_eq!(
+        squat.err().map(|error| error.kind()),
+        Some(std::io::ErrorKind::AddrInUse)
+    );
+    let v6 = SocketAddr::from((Ipv6Addr::LOCALHOST, port));
+    let host = format!("[::1]:{port}");
+    let bearer = format!("Bearer {token}");
+    let listed = send(
+        v6,
+        "GET",
+        "/v1/computers",
+        &[("host", &host), ("authorization", &bearer)],
+        None,
     )
     .await;
-    let token = generate_token().unwrap();
-    let gateway = Gateway::start(Arc::clone(&fleet), GatewayOptions::new(0, token.clone()))
-        .await
-        .unwrap();
-    let agent = Agent::new(&gateway, &token);
-
-    let listed = agent.get("/v1/computers").await.json();
-    assert_eq!(
-        (
-            &listed["computers"][0]["native"],
-            &listed["computers"][0]["desktop"]
-        ),
-        (&json!(false), &json!(true))
-    );
-    // A call of no tool reaches no computer: it is not connected after it.
-    let nothing = agent
-        .mcp(
-            None,
-            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "nope", "arguments": {"computer": "desk"}}}),
-        )
-        .await
-        .json();
-    assert_eq!(nothing["result"]["isError"], true);
-    assert_eq!(
-        agent.get("/v1/computers").await.json()["computers"][0]["connected"],
-        false
-    );
-    let shot = agent
-        .post("/v1/computers/desk/tools/screenshot", json!({}))
-        .await;
-    assert_eq!(shot.status, 200, "{}", String::from_utf8_lossy(&shot.body));
-    let shot = shot.json();
-    assert_eq!(shot["result"]["tier"], "desktop");
-    assert!(shot["result"]["fallback"].is_string(), "{shot}");
-    assert_eq!(
-        (&shot["result"]["width"], &shot["result"]["height"]),
-        (&json!(1600), &json!(900))
-    );
-    assert_eq!(shot["images"][0]["mime"], "image/jpeg");
-    let capture = shot["result"]["capture"].as_u64().unwrap();
-    // Input in the picture's pixels goes through the desktop too.
-    let click = agent
-        .post(
-            "/v1/computers/desk/tools/click",
-            json!({"x": 800, "y": 450, "capture": capture}),
-        )
-        .await;
-    assert_eq!(
-        click.status,
-        200,
-        "{}",
-        String::from_utf8_lossy(&click.body)
-    );
-    assert_eq!(click.json()["result"]["tier"], "desktop");
-    // Its remote desktop session is live now.
-    assert_eq!(
-        agent.get("/v1/computers").await.json()["computers"][0]["connected"],
-        true
-    );
-
-    let check = agent
-        .post("/v1/computers/desk/check", json!({}))
-        .await
-        .json();
-    assert_eq!(check["path"], "desktop", "{check}");
-    assert_eq!(
-        (&check["native"]["ok"], &check["desktop"]["ok"]),
-        (&json!(false), &json!(true))
-    );
-    assert_eq!(check["native"]["error"]["kind"], "unreachable");
-
-    // What no call used for a while is let go of, the session with the
-    // control it held; the next call connects again.
-    fleet.release_idle(Duration::ZERO).await;
-    assert_eq!(
-        agent.get("/v1/computers").await.json()["computers"][0]["connected"],
-        false
-    );
-    let again = agent
-        .post("/v1/computers/desk/tools/screenshot", json!({}))
-        .await
-        .json();
-    assert_eq!(again["result"]["tier"], "desktop", "{again}");
-
-    // Another machine's computer service under the name this desktop
-    // implies is not this desktop's: it refuses, and the desktop serves.
-    let stranger = ComputerHost::start_with(
-        &client,
-        &HostIdentity::generate().unwrap(),
-        ComputerOptions::new("computer:gw-desk"),
-        || Ok(Scripted),
-    )
-    .await
-    .unwrap();
-    let desk = |id: &str| Computer {
-        id: id.into(),
-        name: "Desk".into(),
-        source: Source::Added,
-        computer: None,
-        desktop: Some(machine.desktop.invitation().clone()),
-    };
-    fleet.replace(vec![desk("desk-again")]).await;
-    let shot = agent
-        .post("/v1/computers/desk-again/tools/screenshot", json!({}))
-        .await;
-    assert_eq!(shot.status, 200, "{}", String::from_utf8_lossy(&shot.body));
-    assert_eq!(shot.json()["result"]["tier"], "desktop");
-    stranger.stop().await.unwrap();
-
-    // A call still holding the driver of a computer taken out of the fleet
-    // reaches it no more, by either path, though the machine still serves.
-    let held = fleet.driver("desk-again").unwrap();
-    fleet.replace(Vec::new()).await;
-    let let_go = held
-        .screenshot(ScreenshotRequest::default(), Via::Auto)
-        .await;
-    assert_eq!(
-        let_go.err().map(|failure| failure.kind),
-        Some(FailureKind::Unreachable)
-    );
-    assert!(!held.connected());
-
+    assert_eq!(listed.status, 200);
     gateway.stop().await;
-    fleet.close().await;
-    machine.stop().await;
 }

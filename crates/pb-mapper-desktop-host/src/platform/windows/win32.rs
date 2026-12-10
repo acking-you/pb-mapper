@@ -106,15 +106,3 @@ impl Drop for LocalAllocation {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn wide_comparison_matches_lossy_name_decoding() {
-        let device = [u16::from(b'D'), 0xd800, 0, u16::from(b'X')];
-        assert!(wide_eq_str(&device, &from_wide_nul(&device)));
-        assert!(!wide_eq_str(&device, "D"));
-    }
-}

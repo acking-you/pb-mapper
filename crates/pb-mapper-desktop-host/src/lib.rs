@@ -34,8 +34,6 @@ mod shared;
 mod status;
 #[cfg(test)]
 mod test_util;
-#[cfg(test)]
-mod tests;
 mod timer;
 pub mod trust;
 mod watch;

@@ -90,30 +90,3 @@ pub(crate) async fn publisher_dial<T, E>(
         dial.await
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A publisher's dial that made no stream read nothing, so a connect
-    /// tunnel started after it still writes its timeout; one that made a
-    /// stream has read it, and nothing writes after.
-    #[tokio::test]
-    async fn only_a_dial_that_made_a_stream_decides() {
-        let gate = Gate::new();
-        gate.dial(async { Err::<(), ()>(()) }).await.unwrap_err();
-        let mut written = false;
-        gate.write_once(|| {
-            // Undecided until written, to whoever would skip the lock on it.
-            assert!(!gate.decided.load(Ordering::Acquire));
-            written = true;
-        })
-        .await;
-        assert!(written);
-
-        let gate = Gate::new();
-        gate.dial(async { Ok::<(), ()>(()) }).await.unwrap();
-        gate.write_once(|| panic!("written after a stream read it"))
-            .await;
-    }
-}

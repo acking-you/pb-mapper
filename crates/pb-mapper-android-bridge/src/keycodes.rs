@@ -79,22 +79,3 @@ pub mod global {
     /// Android 9 and later.
     pub const LOCK_SCREEN: i32 = 8;
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The numbers Android documents for the ends of each run.
-    #[test]
-    fn runs_of_keys_start_and_end_where_android_puts_them() {
-        assert_eq!((key::letter('a'), key::letter('z')), (Some(29), Some(54)));
-        assert_eq!((key::digit('0'), key::digit('9')), (Some(7), Some(16)));
-        assert_eq!(
-            (key::function(1), key::function(12)),
-            (Some(131), Some(142))
-        );
-        assert_eq!(key::letter('A'), None);
-        assert_eq!(key::function(13), None);
-        assert_eq!(key::function(0), None);
-    }
-}

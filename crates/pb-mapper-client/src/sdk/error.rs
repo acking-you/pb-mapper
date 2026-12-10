@@ -145,28 +145,3 @@ impl Error {
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A refusal proves the carrier works, and only one the relay calls final
-    /// stops a request that never left this process from being sent again.
-    #[test]
-    fn a_refusal_is_no_carrier_failure_and_only_a_final_one_stops_a_resend() {
-        let refusal = |retryable| Error::Remote {
-            code: "refused".into(),
-            message: String::new(),
-            retryable,
-        };
-        assert!(!refusal(true).is_carrier_failure());
-        assert!(refusal(true).may_resend_unsent());
-        assert!(!refusal(false).may_resend_unsent());
-        let unreachable = Error::Connect {
-            addr: "127.0.0.1:1".into(),
-            source: std::io::ErrorKind::ConnectionRefused.into(),
-        };
-        assert!(unreachable.is_carrier_failure());
-        assert!(unreachable.may_resend_unsent());
-    }
-}

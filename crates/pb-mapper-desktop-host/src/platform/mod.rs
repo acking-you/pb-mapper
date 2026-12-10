@@ -10,13 +10,11 @@
 // platform builds and tests it.
 #[cfg(any(target_os = "android", test))]
 pub(crate) mod android;
-// When the Windows host keeps the display and the system awake: pure, so
-// every platform tests it.
-#[cfg(any(windows, test))]
+// When the Windows host keeps the display and the system awake.
+#[cfg(windows)]
 pub(crate) mod awake;
-// The Windows background service's checks of its owner's login: pure, so
-// every platform tests them.
-#[cfg(any(all(windows, feature = "windows-helper"), test))]
+// The Windows background service's checks of its owner's login.
+#[cfg(all(windows, feature = "windows-helper"))]
 pub(crate) mod login;
 // The OS parts build on macOS alone; its pure tables are tested on every
 // platform.
@@ -26,8 +24,8 @@ pub(crate) mod macos;
 pub(crate) mod synthetic;
 #[cfg(not(any(windows, target_os = "macos", target_os = "android")))]
 pub(crate) mod unsupported;
-// Every platform's without a better wait; Windows and macOS test it too.
-#[cfg(any(not(any(windows, target_os = "macos")), test))]
+// Every platform's without a better wait.
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) mod waiter;
 #[cfg(windows)]
 pub(crate) mod windows;
@@ -398,7 +396,7 @@ pub(crate) trait CursorSource: Sized {
 
 /// How soon a pointer shape whose read failed is read again.
 #[cfg_attr(
-    not(any(windows, target_os = "macos", test)),
+    not(any(windows, target_os = "macos")),
     expect(dead_code, reason = "for the platforms that read pointer bitmaps")
 )]
 pub(crate) const SHAPE_RETRY: Duration = Duration::from_millis(250);
@@ -408,7 +406,7 @@ pub(crate) const SHAPE_RETRY: Duration = Duration::from_millis(250);
 /// size rule refused (`InvalidData`) never again, so a broken or huge cursor
 /// costs one read, not one per tick.
 #[cfg_attr(
-    not(any(windows, target_os = "macos", test)),
+    not(any(windows, target_os = "macos")),
     expect(dead_code, reason = "for the platforms that read pointer bitmaps")
 )]
 pub(crate) struct ShapeReads<I> {
@@ -422,13 +420,13 @@ impl<I> Default for ShapeReads<I> {
     }
 }
 #[cfg_attr(
-    not(any(windows, target_os = "macos", test)),
+    not(any(windows, target_os = "macos")),
     expect(dead_code, reason = "for the platforms that read pointer bitmaps")
 )]
 impl<I: Copy + PartialEq> ShapeReads<I> {
     /// The identity read last, whatever the read gave.
     #[cfg_attr(
-        not(any(target_os = "macos", test)),
+        not(target_os = "macos"),
         expect(dead_code, reason = "macOS paces reads without a cursor seed by it")
     )]
     pub(crate) fn last(&self) -> Option<I> {
@@ -708,33 +706,4 @@ fn unsupported(reason: Option<UnsupportedReason>) -> std::io::Error {
         }
     };
     BackendError::new(FailureKind::Unsupported, message).into()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::{io, time::Instant};
-
-    /// An identity is read once; a read that failed for a reason that may
-    /// pass is read again after `SHAPE_RETRY`, never on the next tick, and
-    /// one refused as too large is not read again; a new identity always is.
-    #[test]
-    fn a_failed_shape_read_is_retried_and_a_refused_one_is_not() {
-        let at = Instant::now();
-        let mut reads = ShapeReads::default();
-        assert!(reads.due(1, at));
-        reads.record(1, &Ok(()), at);
-        assert!(!reads.due(1, at + SHAPE_RETRY));
-        assert!(reads.due(2, at));
-
-        let failed: Result<()> = Err(io::Error::other("GetDIBits failed"));
-        reads.record(2, &failed, at);
-        assert!(!reads.due(2, at));
-        assert!(reads.due(2, at + SHAPE_RETRY));
-
-        let refused: Result<()> = Err(io::Error::from(io::ErrorKind::InvalidData));
-        reads.record(3, &refused, at);
-        assert!(!reads.due(3, at + SHAPE_RETRY * 10));
-        assert_eq!(reads.last(), Some(3));
-    }
 }

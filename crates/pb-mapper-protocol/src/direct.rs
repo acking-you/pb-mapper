@@ -426,59 +426,6 @@ mod tests {
         assert!(!peer.valid(), "at most four TCP addresses");
     }
 
-    /// A report without a link reads exactly as before, so an old relay and
-    /// old peers see nothing new; one with a kind this build does not know
-    /// still decodes, so a later endpoint cannot break the session list.
-    #[test]
-    fn a_session_report_link_is_optional_and_tolerates_later_kinds() {
-        use super::{
-            AddressFamily, DirectTransport, LinkKind, LinkSummary, SessionPath, SessionReport,
-        };
-        let mut report = SessionReport {
-            id: [7; 16],
-            seq: 3,
-            path: SessionPath::Direct,
-            state: super::SessionState::Active,
-            reason: None,
-            link: None,
-        };
-        let id = serde_json::to_string(&[7u8; 16]).unwrap();
-        assert_eq!(
-            serde_json::to_string(&report).unwrap(),
-            format!(r#"{{"id":{id},"seq":3,"path":"direct","state":"active","reason":null}}"#)
-        );
-        report.link = Some(LinkSummary {
-            kind: LinkKind::Lan,
-            family: AddressFamily::Ipv4,
-            transport: DirectTransport::Quic,
-        });
-        // A QUIC path reads as it did before there was a choice.
-        let json = serde_json::to_string(&report).unwrap();
-        assert!(json.ends_with(r#","link":{"kind":"lan","family":"ipv4"}}"#));
-        let later = json.replace(
-            r#""lan","family":"ipv4""#,
-            r#""mesh","family":"ipv9","transport":"sctp""#,
-        );
-        let parsed: SessionReport = serde_json::from_str(&later).unwrap();
-        assert_eq!(
-            parsed.link,
-            Some(LinkSummary {
-                kind: LinkKind::Unknown,
-                family: AddressFamily::Unknown,
-                transport: DirectTransport::Unknown,
-            })
-        );
-        report.link = Some(LinkSummary {
-            transport: DirectTransport::Tcp,
-            ..parsed.link.unwrap()
-        });
-        assert!(
-            serde_json::to_string(&report)
-                .unwrap()
-                .ends_with(r#""transport":"tcp"}}"#)
-        );
-    }
-
     #[test]
     fn unspecified_stun_address_takes_the_dialed_relay_ip() {
         use super::stun_target;

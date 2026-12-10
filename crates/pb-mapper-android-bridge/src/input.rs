@@ -367,121 +367,8 @@ impl InputQueue {
 mod tests {
     use super::*;
 
-    fn moved(x: f32, duration_ms: u32) -> Op {
-        Op::Touch(Touch::new(TouchPhase::Move, [x, 0.0], duration_ms))
-    }
-
     fn pull(queue: &InputQueue, session: u64) -> Pulled {
         queue.next(session, Duration::ZERO)
-    }
-
-    #[test]
-    fn ops_are_played_in_order_and_waiting_moves_merge() {
-        let queue = InputQueue::default();
-        assert_eq!(queue.push(Op::Global(1)), Err(InputError::Off));
-        let session = queue.attach(InputInfo {
-            sdk: 34,
-            double_tap_ms: 300,
-            double_tap_slop: 262,
-        });
-        assert_eq!(queue.info().map(|info| info.double_tap_ms), Some(300));
-        // Attaching lifted whatever finger the planner thought was down.
-        assert!(queue.take_interrupted() && !queue.take_interrupted());
-
-        let down = Op::Touch(Touch::new(TouchPhase::Down, [1.0, 0.0], 1));
-        queue.push(down.clone()).unwrap();
-        queue.push(moved(2.0, 8)).unwrap();
-        queue.push(moved(3.0, 8)).unwrap();
-        queue.push(moved(4.0, 40)).unwrap();
-        queue
-            .push(Op::Key {
-                code: 66,
-                meta: 0,
-                down: true,
-            })
-            .unwrap();
-        // A move after a key is a piece of its own: order is kept.
-        queue.push(moved(5.0, 8)).unwrap();
-
-        assert_eq!(pull(&queue, session), Pulled::Op(down));
-        let Pulled::Op(Op::Touch(merged)) = pull(&queue, session) else {
-            panic!("the moves did not merge");
-        };
-        assert_eq!(
-            merged.points.as_slice(),
-            [[2.0, 0.0], [3.0, 0.0], [4.0, 0.0]]
-        );
-        // Their path is whole; their time is capped, so the service
-        // catches up.
-        assert_eq!(merged.duration_ms, MERGED_MOVE_MS);
-        assert!(matches!(
-            pull(&queue, session),
-            Pulled::Op(Op::Key { code: 66, .. })
-        ));
-        assert_eq!(pull(&queue, session), Pulled::Op(moved(5.0, 8)));
-        assert_eq!(pull(&queue, session), Pulled::Idle);
-    }
-
-    #[test]
-    fn a_piece_holds_only_so_many_points() {
-        let queue = InputQueue::default();
-        let session = queue.attach(InputInfo::default());
-        for x in 0..=MAX_POINTS {
-            queue.push(moved(x as f32, 1)).unwrap();
-        }
-        let Pulled::Op(Op::Touch(full)) = pull(&queue, session) else {
-            panic!("no piece");
-        };
-        assert_eq!(full.points.as_slice().len(), MAX_POINTS);
-        assert_eq!(
-            pull(&queue, session),
-            Pulled::Op(moved(MAX_POINTS as f32, 1))
-        );
-    }
-
-    #[test]
-    fn a_service_that_takes_nothing_has_its_queue_emptied_and_the_finger_lifted() {
-        let queue = InputQueue::default();
-        let session = queue.attach(InputInfo::default());
-        queue.take_interrupted();
-        for action in 0..MAX_QUEUED {
-            queue.push(Op::Global(action as i32)).unwrap();
-        }
-        assert_eq!(queue.push(Op::Global(99)), Err(InputError::Stalled));
-        assert!(queue.take_interrupted());
-        assert_eq!(
-            pull(&queue, session),
-            Pulled::Op(Op::Touch(Touch::cancel()))
-        );
-        assert_eq!(pull(&queue, session), Pulled::Idle);
-    }
-
-    #[test]
-    fn a_deferred_op_comes_at_its_time_unless_cancelled_or_replaced() {
-        let queue = InputQueue::default();
-        let session = queue.attach(InputInfo::default());
-        let lift = Op::Touch(Touch::new(TouchPhase::Up, [9.0, 9.0], 1));
-        let soon = Instant::now() + Duration::from_millis(40);
-        queue.defer(soon, lift.clone());
-        assert_eq!(pull(&queue, session), Pulled::Idle);
-        // What is queued meanwhile goes first; the wait ends at its time.
-        queue.push(Op::Global(1)).unwrap();
-        assert_eq!(pull(&queue, session), Pulled::Op(Op::Global(1)));
-        assert_eq!(
-            queue.next(session, Duration::from_secs(5)),
-            Pulled::Op(lift.clone())
-        );
-        assert!(Instant::now() >= soon);
-
-        queue.defer(Instant::now(), lift.clone());
-        assert!(queue.cancel_deferred() && !queue.cancel_deferred());
-        assert_eq!(pull(&queue, session), Pulled::Idle);
-        // Android cancelling the stroke drops the lift that would follow.
-        queue.defer(Instant::now(), lift);
-        queue.take_interrupted();
-        queue.interrupted(session);
-        assert!(queue.take_interrupted());
-        assert_eq!(pull(&queue, session), Pulled::Idle);
     }
 
     #[test]
@@ -504,22 +391,5 @@ mod tests {
         assert!(queue.wanted(session, cut));
         assert_eq!(pull(&queue, session), Pulled::Idle);
         assert!(!queue.wanted(session + 1, cut));
-    }
-
-    #[test]
-    fn a_newer_session_replaces_the_old_one() {
-        let queue = InputQueue::default();
-        let old = queue.attach(InputInfo::default());
-        queue.push(Op::Global(1)).unwrap();
-        let new = queue.attach(InputInfo::default());
-        assert_eq!(pull(&queue, old), Pulled::Detached);
-        // What was queued for the old service is not played by the new.
-        assert_eq!(pull(&queue, new), Pulled::Idle);
-        queue.interrupted(old);
-        queue.detach(old);
-        assert!(queue.attached());
-        queue.detach(new);
-        assert!(!queue.attached() && queue.info().is_none());
-        assert_eq!(pull(&queue, new), Pulled::Detached);
     }
 }

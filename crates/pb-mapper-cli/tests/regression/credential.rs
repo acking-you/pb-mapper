@@ -1,6 +1,6 @@
 //! The process credential and the authentication state every relay of the
-//! `regression*` binaries runs on. `regression_client` and `regression_cli`
-//! include this file by path.
+//! `regression*` binaries runs on. `regression_cli` includes this file by
+//! path.
 
 use std::path::PathBuf;
 use std::sync::LazyLock;

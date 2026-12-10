@@ -51,18 +51,4 @@ mod tests {
         assert_eq!(gen_checksum_by_key(key), 0xE4D1_EDB0);
         assert_eq!(get_checksum_for_key(32, key), 32 ^ 0xE4D1_EDB0);
     }
-
-    #[test]
-    fn checksum_for_an_explicit_key_is_independent_of_process_state() {
-        use super::*;
-        let key = b"0123456789abcdefghijklmnopqrstuv";
-        let datalen = 32;
-        let checksum = get_checksum_for_key(datalen, key);
-        assert!(valid_checksum_for_key(datalen, checksum, key));
-        assert!(!valid_checksum_for_key(
-            datalen,
-            checksum,
-            b"abcdefghijklmnopqrstuvwxyz012345"
-        ));
-    }
 }

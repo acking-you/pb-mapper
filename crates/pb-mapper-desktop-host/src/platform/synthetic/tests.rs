@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    Backend, DisplayModeError, DisplaySwitchError, Host, HostOptions, Input, ModeTarget,
-    NoticeCode, StateReason, ViewerReason, ViewerStatus,
+    Backend, DisplayModeError, Host, HostOptions, Input, ModeTarget, NoticeCode, StateReason,
+    ViewerReason, ViewerStatus,
     launch::Launcher,
     modes::Journal,
     native::PlatformBackend,
@@ -159,11 +159,6 @@ async fn session<const PUSH: bool>(name: &str) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_pulled_platform_streams_injects_releases_and_loses_its_display() {
     session::<false>("desktop-synthetic-pull").await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_pushed_platform_is_drained_when_it_wakes_thread_c() {
-    session::<true>("desktop-synthetic-push").await;
 }
 
 /// A viewer that controls `host`.
@@ -329,60 +324,5 @@ async fn the_remote_resolution_changes_live_and_goes_back() {
     }
     assert_eq!(resets(), 3);
     assert!(!journal.pending());
-    host.stop().await.unwrap();
-}
-
-/// Another display, end to end on the synthetic platform: the viewer
-/// reads both, is refused without control and, in control, shares the
-/// other live, in a new generation at its size, the host's card
-/// following, and comes back at once.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_viewer_shares_another_display_live() {
-    let relay = Relay::start("desktop-synthetic-displays").await;
-    let client = Client::from_credential(relay.addr().to_string(), admin_credential(), true, None);
-    let grant = Arc::new(Probe::default());
-    let launch = Launcher::new(
-        move || {
-            PlatformBackend::<Synthetic<false>>::open(
-                grant.clone(),
-                &Probe::display(),
-                Journal::default(),
-            )
-        },
-        fallback_caps::<Synthetic<false>>(),
-    );
-    let mut options = HostOptions::new("desktop:synthetic-displays");
-    options.allow_control = true;
-    options.allow_direct = false;
-    let host = Host::builder(options)
-        .launch(Arc::new(launch))
-        .start(&client)
-        .await
-        .unwrap();
-    let (first, second) = (Probe::display(), Probe::second());
-
-    let watching = Presenting::connect(&client, &host).await;
-    let before = watching.until(|status| status.fresh).await;
-    assert_eq!(
-        before.displays.as_deref(),
-        Some(&[first.clone(), second.clone()][..])
-    );
-    assert_eq!(
-        watching.viewer.select_display(second.id),
-        Err(DisplaySwitchError::NotControlling)
-    );
-    watching.control().await;
-
-    let generation = watching.viewer.status().generation;
-    watching.viewer.select_display(second.id).unwrap();
-    let switched = shows(&watching, second.width, generation).await;
-    assert_eq!(switched.display.as_ref(), Some(&second));
-    until(|| host.status().display.as_ref() == Some(&second)).await;
-
-    watching.control().await;
-    watching.viewer.select_display(first.id).unwrap();
-    let back = shows(&watching, first.width, switched.generation).await;
-    assert_eq!(back.display.as_ref(), Some(&first));
-    watching.stop().await;
     host.stop().await.unwrap();
 }

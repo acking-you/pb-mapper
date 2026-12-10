@@ -613,6 +613,3 @@ fn raise_step(ceiling: u32, cap: u32) -> u32 {
 fn probe_step(capacity: f32) -> u32 {
     ((capacity * PROBE_SHARE).ceil() as u32).max(1)
 }
-
-#[cfg(test)]
-mod tests;

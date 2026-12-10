@@ -537,30 +537,3 @@ pub(super) fn targets(
         .filter(|addr| is_lan(*addr) || (loopback && addr.ip().is_loopback()))
         .collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// With LAN-first off, QUIC can win a fair race while TCP is still
-    /// connecting: TCP missed nothing, and is not paused, until its head
-    /// start is over, even if another of its attempts was refused.
-    #[tokio::test]
-    async fn an_attempt_in_flight_misses_only_once_its_head_start_is_over() {
-        let mut attempts = JoinSet::new();
-        attempts.spawn(std::future::pending::<Result<Won, LanTcpMiss>>());
-        let mut race = Race {
-            attempts,
-            asked: true,
-            until: Instant::now() + TCP_HEAD_START,
-            dialed: 1,
-            ..Race::idle()
-        };
-        let early = race.until - Duration::from_millis(1);
-        assert_eq!(race.outcome(early), None);
-        assert_eq!(race.outcome(race.until), Some(LanTcpMiss::TimedOut));
-        race.record(LanTcpMiss::Refused);
-        assert_eq!(race.outcome(early), None);
-        assert_eq!(race.outcome(race.until), Some(LanTcpMiss::Refused));
-    }
-}

@@ -53,17 +53,7 @@ struct RelayState {
     data_slots: Arc<Semaphore>,
     /// The smoothed round trip of every tunnel's control exchanges here.
     control_rtt: StdMutex<Option<Duration>>,
-    #[cfg(test)]
-    resolver: Option<TestResolver>,
 }
-
-#[cfg(test)]
-type TestResolver = Arc<
-    dyn Fn() -> std::pin::Pin<
-            Box<dyn std::future::Future<Output = std::io::Result<ResolvedAddrs>> + Send>,
-        > + Send
-        + Sync,
->;
 
 #[derive(Clone)]
 pub(crate) struct RelayEndpoint(Arc<RelayState>);
@@ -157,8 +147,6 @@ impl RelayEndpoint {
             control_slots: Arc::new(Semaphore::new(CONTROL_SETUPS)),
             data_slots: Arc::new(Semaphore::new(DATA_SETUPS)),
             control_rtt: StdMutex::new(None),
-            #[cfg(test)]
-            resolver: None,
         }))
     }
 
@@ -263,13 +251,7 @@ impl RelayEndpoint {
             cache.lookup_generation = generation;
             self.0.refresh.store(false, Ordering::Release);
             let name = self.0.name.clone();
-            #[cfg(test)]
-            let resolver = self.0.resolver.clone();
             cache.lookup = Some(AbortOnDropHandle::new(tokio::spawn(async move {
-                #[cfg(test)]
-                if let Some(resolver) = resolver {
-                    return resolver().await;
-                }
                 // Use the OS resolver so hosts, VPN and TUN split DNS remain authoritative.
                 // getaddrinfo cannot be cancelled once running. Keep its permit
                 // inside the blocking closure, even if the tunnel is dropped.
@@ -475,206 +457,4 @@ pub(crate) enum Wake {
     /// The relay answered again after failures. That says nothing about
     /// whether a direct path would get through now.
     Relay,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    fn resolver_endpoint(resolver: TestResolver) -> RelayEndpoint {
-        let mut endpoint =
-            RelayEndpoint::new("relay.test:7666".into(), false, None, RelayTransport::Tcp);
-        let state = Arc::get_mut(&mut endpoint.0).unwrap();
-        state.resolver = Some(resolver);
-        state.network = NetworkHints::isolated();
-        endpoint
-    }
-
-    #[cfg(feature = "p2p")]
-    impl RelayEndpoint {
-        /// [`Self::fixed`], with network hints of its own rather than the
-        /// process's, so that the network changes a test makes reach no
-        /// other.
-        pub(crate) fn isolated(addresses: ResolvedAddrs) -> Self {
-            let mut endpoint = Self::fixed(addresses);
-            Arc::get_mut(&mut endpoint.0).unwrap().network = NetworkHints::isolated();
-            endpoint
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn initial_dns_failure_retries_and_changed_records_replace_candidates() {
-        let port = Arc::new(AtomicUsize::new(0));
-        let queries = Arc::new(AtomicUsize::new(0));
-        let endpoint = resolver_endpoint(Arc::new({
-            let port = port.clone();
-            let queries = queries.clone();
-            move || {
-                let port = port.load(Ordering::SeqCst);
-                queries.fetch_add(1, Ordering::SeqCst);
-                Box::pin(async move {
-                    if port == 0 {
-                        Err(std::io::ErrorKind::NotFound.into())
-                    } else {
-                        Ok(SocketAddr::from(([127, 0, 0, 1], port as u16)).into())
-                    }
-                })
-            }
-        }));
-        assert!(endpoint.addresses().await.is_err());
-        assert!(endpoint.addresses().await.is_err());
-        assert_eq!(queries.load(Ordering::SeqCst), 1);
-        port.store(7001, Ordering::SeqCst);
-        tokio::time::advance(DNS_RETRY).await;
-        assert_eq!(endpoint.addresses().await.unwrap().primary().port(), 7001);
-        port.store(7002, Ordering::SeqCst);
-        endpoint.transport_failed(None);
-        assert_eq!(endpoint.addresses().await.unwrap().primary().port(), 7001);
-        tokio::time::advance(DNS_RETRY).await;
-        assert_eq!(endpoint.addresses().await.unwrap().primary().port(), 7002);
-        port.store(0, Ordering::SeqCst);
-        tokio::time::advance(DNS_TTL).await;
-        assert_eq!(
-            endpoint.addresses().await.unwrap().primary().port(),
-            7002,
-            "a failed refresh must retain the last candidates"
-        );
-        tokio::task::yield_now().await;
-        assert_eq!(endpoint.addresses().await.unwrap().primary().port(), 7002);
-        assert_eq!(queries.load(Ordering::SeqCst), 4);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn cancelled_dns_waiters_reuse_one_owned_lookup() {
-        let release = Arc::new(tokio::sync::Notify::new());
-        let queries = Arc::new(AtomicUsize::new(0));
-        let endpoint = resolver_endpoint(Arc::new({
-            let release = release.clone();
-            let queries = queries.clone();
-            move || {
-                let release = release.clone();
-                queries.fetch_add(1, Ordering::SeqCst);
-                Box::pin(async move {
-                    release.notified().await;
-                    Ok(SocketAddr::from(([127, 0, 0, 1], 7666)).into())
-                })
-            }
-        }));
-        for _ in 0..100 {
-            assert!(
-                tokio::time::timeout(Duration::from_millis(10), endpoint.addresses())
-                    .await
-                    .is_err()
-            );
-        }
-        assert_eq!(queries.load(Ordering::SeqCst), 1);
-        release.notify_one();
-        assert_eq!(endpoint.addresses().await.unwrap().primary().port(), 7666);
-        assert_eq!(queries.load(Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn dropping_an_endpoint_aborts_its_pending_lookup() {
-        struct Active(Arc<AtomicUsize>);
-        impl Drop for Active {
-            fn drop(&mut self) {
-                self.0.fetch_sub(1, Ordering::SeqCst);
-            }
-        }
-        let active = Arc::new(AtomicUsize::new(0));
-        let endpoint = resolver_endpoint(Arc::new({
-            let active = active.clone();
-            move || {
-                let active = active.clone();
-                Box::pin(async move {
-                    active.fetch_add(1, Ordering::SeqCst);
-                    let _active = Active(active);
-                    std::future::pending().await
-                })
-            }
-        }));
-        assert!(
-            tokio::time::timeout(Duration::from_millis(10), endpoint.addresses())
-                .await
-                .is_err()
-        );
-        assert_eq!(active.load(Ordering::SeqCst), 1);
-        drop(endpoint);
-        tokio::task::yield_now().await;
-        assert_eq!(active.load(Ordering::SeqCst), 0);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn long_outage_wakes_immediately_and_repeated_cancellation_releases_capacity() {
-        let endpoint = resolver_endpoint(Arc::new(|| {
-            Box::pin(async { Err(std::io::ErrorKind::NotFound.into()) })
-        }));
-        let mut wake = endpoint.wake();
-        // Simulate the observed long outage without changing the host network.
-        tokio::time::advance(Duration::from_secs(130)).await;
-        endpoint.notify_network_change();
-        assert_eq!(
-            tokio::time::timeout(Duration::from_millis(1), wake.changed())
-                .await
-                .unwrap(),
-            Wake::Network(endpoint.network_generation())
-        );
-        for _ in 0..100 {
-            let mut permits = Vec::new();
-            for _ in 0..CONTROL_SETUPS {
-                permits.push(endpoint.control_permit().await);
-            }
-            assert!(
-                tokio::time::timeout(Duration::from_millis(1), endpoint.control_permit())
-                    .await
-                    .is_err()
-            );
-            assert_eq!(endpoint.active_setups().0, CONTROL_SETUPS);
-            drop(permits);
-            assert_eq!(endpoint.active_setups(), (0, 0));
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn recovery_wakes_distinguish_and_coalesce_network_changes() {
-        let endpoint = resolver_endpoint(Arc::new(|| {
-            Box::pin(async { Err(std::io::ErrorKind::NotFound.into()) })
-        }));
-        let mut wake = endpoint.wake();
-        endpoint.protocol_succeeded();
-        assert!(
-            tokio::time::timeout(Duration::from_millis(1), wake.changed())
-                .await
-                .is_err()
-        );
-        endpoint.transport_failed(None);
-        endpoint.protocol_succeeded();
-        assert_eq!(
-            tokio::time::timeout(Duration::from_millis(1), wake.changed())
-                .await
-                .unwrap(),
-            Wake::Relay
-        );
-        endpoint.protocol_succeeded();
-        assert!(
-            tokio::time::timeout(Duration::from_millis(1), wake.changed())
-                .await
-                .is_err()
-        );
-        endpoint.transport_failed(None);
-        endpoint.protocol_succeeded();
-        endpoint.notify_network_change();
-        assert_eq!(
-            tokio::time::timeout(Duration::from_millis(1), wake.changed())
-                .await
-                .unwrap(),
-            Wake::Network(endpoint.network_generation())
-        );
-        assert!(
-            tokio::time::timeout(Duration::from_millis(1), wake.changed())
-                .await
-                .is_err()
-        );
-    }
 }

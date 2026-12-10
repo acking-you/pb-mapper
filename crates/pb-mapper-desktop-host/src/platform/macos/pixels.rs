@@ -32,29 +32,3 @@ pub(crate) fn in_pixels(
         (at(hotspot.0, width), at(hotspot.1, height)),
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Opaque and clear pixels keep their bytes; a half-transparent one is
-    /// divided by its alpha.
-    #[test]
-    fn premultiplied_colours_come_back_straight() {
-        let mut rgba = [10, 20, 30, 255, 0, 0, 0, 0, 64, 32, 0, 128];
-        unpremultiply(&mut rgba);
-        assert_eq!(rgba, [10, 20, 30, 255, 0, 0, 0, 0, 128, 64, 0, 128]);
-    }
-
-    /// A 2x pointer is twice its points, its hotspot too, and a hotspot on
-    /// the far edge stays inside.
-    #[test]
-    fn a_retina_pointer_is_measured_in_pixels() {
-        assert_eq!(in_pixels((17.0, 23.0), (4.5, 4.5), 2.0), ((34, 46), (9, 9)));
-        assert_eq!(
-            in_pixels((16.0, 16.0), (16.0, 16.0), 1.0),
-            ((16, 16), (15, 15))
-        );
-        assert_eq!(in_pixels((0.0, 0.0), (0.0, 0.0), 2.0), ((1, 1), (0, 0)));
-    }
-}

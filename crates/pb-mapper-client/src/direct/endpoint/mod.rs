@@ -97,10 +97,6 @@ pub(super) struct Network {
     pub(super) interfaces: InterfaceSource,
     #[cfg(feature = "port-mapping")]
     mapper: Option<Mapper>,
-    /// Where a consumer's TCP attempts go instead of the provider's
-    /// addresses: a port nothing listens on refuses them.
-    #[cfg(test)]
-    pub(super) tcp_redirect: std::sync::OnceLock<SocketAddr>,
 }
 
 /// The router mapping this endpoint may ask for, and the one it asked for.
@@ -203,8 +199,6 @@ impl Network {
             interfaces: InterfaceSource::System,
             #[cfg(feature = "port-mapping")]
             mapper,
-            #[cfg(test)]
-            tcp_redirect: std::sync::OnceLock::new(),
         }))
     }
     /// This end's TCP acceptor for a consumer on its LAN, listening on every

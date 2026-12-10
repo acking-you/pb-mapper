@@ -116,7 +116,7 @@ impl Plan {
             hooks,
         } = base?;
         #[cfg(test)]
-        let any = hooks.relay.is_some() || hooks.fell_back;
+        let any = hooks.relay.is_some();
         #[cfg(not(test))]
         let any = false;
         if (options.path != PathPolicy::Auto && !any) || !accepted.listed(CAPABILITY_STANDBY) {
@@ -151,8 +151,6 @@ pub(crate) struct Hooks {
     /// Open relay standbys through this client, whatever path the live
     /// connection takes.
     pub(crate) relay: Option<Client>,
-    /// Take a relayed live connection as one direct fell back from.
-    pub(crate) fell_back: bool,
 }
 
 /// Which path a standby takes.
@@ -299,9 +297,6 @@ impl Standby {
         #[cfg(test)]
         {
             let hooks = &self.plan.hooks;
-            if hooks.fell_back && live.promoted.is_none() {
-                return Some(Some(Kind::Direct));
-            }
             if hooks.relay.is_some() && live.promoted != Some(Kind::Relay) {
                 return Some(Some(Kind::Relay));
             }
@@ -835,4 +830,4 @@ pub(super) async fn drive<S: AsyncRead + AsyncWrite + Send + 'static>(
 }
 
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;

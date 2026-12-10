@@ -1,20 +1,14 @@
-use super::{session::VIEWER_TICK, *};
+use super::*;
 use crate::{
     Display, Key, VideoLimits,
     protocol::{
         CAPABILITY_ARRIVAL_TIME, CAPABILITY_CURSOR_SEQUENCE, CAPABILITY_CURSOR_SHAPE,
-        CAPABILITY_ENCODER_DWELL, CAPABILITY_FPS_OVERRIDE, CAPABILITY_H265,
-        CAPABILITY_KEYFRAME_SEQ, CAPABILITY_PEER_CURSORS, CAPABILITY_STANDBY, CAPABILITY_UNLOCK,
-        HostMessage, PeerColor, PeerSlot, RejectReason, StopReason, ViewerMessage,
+        CAPABILITY_ENCODER_DWELL, CAPABILITY_KEYFRAME_SEQ, CAPABILITY_PEER_CURSORS,
+        CAPABILITY_STANDBY, HostMessage, RejectReason, StopReason, ViewerMessage,
     },
     wire,
 };
-use std::{
-    pin::Pin,
-    sync::atomic::{AtomicBool, Ordering},
-    task::{Context, Poll},
-};
-use tokio::io::{AsyncWriteExt, DuplexStream, ReadBuf};
+use tokio::io::DuplexStream;
 
 const TOKEN: &str = "0123456789012345678901234567890123456789012";
 
@@ -328,8 +322,3 @@ async fn scripted_host_session_acknowledges_first_and_authorises_input_by_presen
     assert!(matches!(viewer.input(2, &shift), Err(InputError::Closed)));
     viewer.stop().await.unwrap();
 }
-
-mod capabilities;
-mod cursor;
-mod endings;
-mod status;

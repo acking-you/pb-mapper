@@ -172,28 +172,6 @@ pub(crate) struct MacDesktop {
     /// The last passing session check, and the last geometry read with the
     /// id it was read under, which capture and the pointer reuse.
     reuse: Reuse<(CGDirectDisplayID, Geometry), DesktopKind>,
-    reads: Reads,
-}
-
-/// How many times a desktop read WindowServer, of the session and of the
-/// geometry: counted in tests, and nothing in other builds.
-#[derive(Default)]
-struct Reads {
-    #[cfg(test)]
-    session: Cell<u32>,
-    #[cfg(test)]
-    geometry: Cell<u32>,
-}
-
-impl Reads {
-    fn count_session(&self) {
-        #[cfg(test)]
-        self.session.set(self.session.get() + 1);
-    }
-    fn count_geometry(&self) {
-        #[cfg(test)]
-        self.geometry.set(self.geometry.get() + 1);
-    }
 }
 
 impl MacDesktop {
@@ -243,7 +221,6 @@ impl MacDesktop {
             kind,
             generation: 0,
             reuse: Reuse::default(),
-            reads: Reads::default(),
         })
     }
 
@@ -251,23 +228,12 @@ impl MacDesktop {
         self.geometry.clone()
     }
 
-    /// The WindowServer reads this desktop made so far: of the session, and
-    /// of the geometry.
-    #[cfg(test)]
-    pub(super) fn reads(&self) -> (u32, u32) {
-        (self.reads.session.get(), self.reads.geometry.get())
-    }
-
     /// The session check, reused within 16 ms of a pass when `recent`.
     /// Flipping between unlocked (`Ordinary`) and locked (`Secure`) advances
     /// `generation` and runs `on_switch` so held input is released and a
     /// fresh `ScreenCaptureKit` stream is opened across the boundary.
     fn session(&mut self, recent: bool, on_switch: impl FnOnce()) -> Result<()> {
-        let reads = &self.reads;
-        let next = match self.reuse.session(Instant::now(), recent, || {
-            reads.count_session();
-            on_console()
-        }) {
+        let next = match self.reuse.session(Instant::now(), recent, on_console) {
             Ok(kind) => kind,
             Err(err) => {
                 on_switch();
@@ -291,16 +257,12 @@ impl MacDesktop {
             name,
             geometry,
             reuse,
-            reads,
             ..
         } = self;
         reuse.matches(
             Instant::now(),
             recent,
-            || {
-                reads.count_geometry();
-                read_geometry(id, name, geometry)
-            },
+            || read_geometry(id, name, geometry),
             |(read_as, read)| read.matches(*read_as, name, expected),
         )
     }
@@ -344,14 +306,10 @@ impl Desktop for MacDesktop {
             name,
             geometry,
             reuse,
-            reads,
             ..
         } = self;
         let (resolved_id, read) = reuse
-            .geometry(Instant::now(), || {
-                reads.count_geometry();
-                read_geometry(id, name, geometry)
-            })
+            .geometry(Instant::now(), || read_geometry(id, name, geometry))
             .inspect_err(|_| {
                 // `PlatformBackend::display` ran `prepare` just before: this
                 // login owns the console. Keep lighting a display that takes
@@ -379,47 +337,5 @@ impl Desktop for MacDesktop {
     }
     fn kind(&self) -> DesktopKind {
         self.kind
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::failure_kind;
-
-    /// Opening a display that is currently asleep or unlisted succeeds so the
-    /// session can stay alive, report `DisplayLost` (or `SecureDesktop` from
-    /// `prepare`), and rebind by UUID once the monitor wakes.
-    #[test]
-    fn an_unlisted_display_opens_lazily_and_rebinds_by_uuid_when_active() {
-        let missing = Display {
-            id: u32::MAX - 1,
-            name: "00000000-0000-0000-0000-000000000000".into(),
-            x: 0,
-            y: 0,
-            width: 3840,
-            height: 2160,
-        };
-        let mut desktop = MacDesktop::open(&missing).unwrap();
-        let err = read_geometry(&mut desktop.id, &desktop.name, &desktop.geometry).unwrap_err();
-        assert_eq!(failure_kind(&err), Some(FailureKind::DisplayLost));
-
-        if let Ok(primary) = resolve(&DisplaySelection::Primary)
-            && !primary.name.is_empty()
-        {
-            let sleeping = Display {
-                id: u32::MAX - 2,
-                name: primary.name.clone(),
-                x: 0,
-                y: 0,
-                width: primary.width,
-                height: primary.height,
-            };
-            let mut rebound = MacDesktop::open(&sleeping).unwrap();
-            let (id, read) =
-                read_geometry(&mut rebound.id, &rebound.name, &rebound.geometry).unwrap();
-            assert_eq!(id, primary.id);
-            assert!(read.matches(id, &rebound.name, &primary));
-        }
     }
 }

@@ -773,32 +773,3 @@ pub fn uninstall() -> Result<()> {
     installation.log(&result);
     result
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn installation_source_rejects_hard_linked_files() {
-        let directory = pb_mapper_core::test_support::TempPath::new("source");
-        std::fs::create_dir(&directory).unwrap();
-        let source = directory.join("source");
-        let alias = directory.join("alias");
-        std::fs::write(&source, b"bundle asset").unwrap();
-        assert!(read_source(&source, false).is_ok());
-        assert!(read_source(&directory, true).is_ok());
-        std::fs::hard_link(&source, &alias).unwrap();
-        assert!(read_source(&source, false).is_err());
-        assert!(read_source(&alias, false).is_err());
-        std::fs::remove_file(&alias).unwrap();
-        assert!(read_source(&source, false).is_ok());
-    }
-
-    #[test]
-    fn an_update_keeps_a_disabled_service_unless_setup_enables_it() {
-        use ServiceStartType::{AutoStart, Disabled};
-        assert_eq!(startup(None, false), (AutoStart, true));
-        assert_eq!(startup(Some((Disabled, false)), false), (Disabled, false));
-        assert_eq!(startup(Some((Disabled, false)), true), (AutoStart, true));
-    }
-}

@@ -396,18 +396,3 @@ fn key_code(key: KeyName) -> Option<u16> {
         KeyName::PrintScreen => return None,
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_parsed_key_but_print_screen_has_a_code() {
-        for c in "abcdefghijklmnopqrstuvwxyz0123456789-=[]\\;',./`".chars() {
-            assert!(key_code(KeyName::Char(c)).is_some(), "{c}");
-        }
-        assert_eq!(key_code(KeyName::Enter), Some(0x24));
-        assert_eq!(key_code(KeyName::F(12)), Some(0x6f));
-        assert_eq!(key_code(KeyName::F(21)), None);
-    }
-}

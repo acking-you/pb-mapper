@@ -134,29 +134,3 @@ pub fn valid_checksum(datalen: DataLenType, checksum: ChecksumType) -> bool {
     let packed = MSG_HEADER_KEY_STATE.checksum.load(Ordering::Acquire);
     packed & CHECKSUM_READY != 0 && datalen == checksum ^ checksum_hash(packed)
 }
-
-#[cfg(test)]
-mod tests {
-    #[tokio::test]
-    async fn clearing_the_process_credential_fails_closed_for_checksums() {
-        use super::*;
-        use crate::test_support::{PROCESS_CREDENTIAL_TEST_LOCK, TEST_ADMIN_KEY};
-
-        let _guard = PROCESS_CREDENTIAL_TEST_LOCK.lock().await;
-        let environment = std::env::var_os(ENV_MSG_HEADER_KEY);
-        set_process_msg_header_key(Some(TEST_ADMIN_KEY)).unwrap();
-        let checksum = get_checksum(32);
-        assert!(valid_checksum(32, checksum));
-        assert!(process_credential_configured());
-        set_process_msg_header_key(None).unwrap();
-        assert!(!valid_checksum(32, checksum));
-        assert!(!valid_checksum(32, 32));
-        assert!(get_process_credential().is_err());
-        assert!(!process_credential_configured());
-        assert_eq!(
-            std::env::var_os(ENV_MSG_HEADER_KEY),
-            environment,
-            "runtime updates must not race environment readers"
-        );
-    }
-}

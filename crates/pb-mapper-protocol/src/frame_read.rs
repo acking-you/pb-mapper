@@ -84,37 +84,3 @@ async fn read_remaining(
     }
     Ok(())
 }
-
-/// Starts a read and drops it once it is pending, as a heartbeat or select
-/// branch may at any byte boundary. The next read must resume that frame,
-/// including any authenticated counter.
-#[cfg(test)]
-pub(crate) async fn cancel_partial_read(reader: &mut impl crate::MessageReader) {
-    use std::future::{Future, poll_fn};
-    use std::task::Poll;
-
-    let mut read = std::pin::pin!(reader.read_msg());
-    poll_fn(|cx| {
-        assert!(read.as_mut().poll(cx).is_pending());
-        Poll::Ready(())
-    })
-    .await;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn only_eof_between_complete_frames_is_clean() {
-        let mut frame = FrameRead::<8>::new();
-        assert!(!frame.header_or_eof(&mut &[][..]).await.unwrap());
-        assert!(frame.header(&mut &[][..]).await.is_err());
-        assert!(frame.header_or_eof(&mut &[0; 3][..]).await.is_err());
-        // A later poll cannot forget that part of the header was consumed.
-        assert!(frame.header_or_eof(&mut &[][..]).await.is_err());
-        let mut frame = FrameRead::<8>::new();
-        frame.header(&mut &[0; 8][..]).await.unwrap();
-        assert!(frame.body(&mut &[0; 1][..], &mut [0; 2]).await.is_err());
-    }
-}

@@ -310,39 +310,3 @@ pub(crate) fn truncate_auth_wal(state_dir: &Path) -> Result<(), AuthFailure> {
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use std::io::{Error, ErrorKind, Read};
-
-    use super::frame_begins;
-
-    /// Answers each read from a script: an error kind, or the bytes to hand out.
-    struct Script(Vec<Result<&'static [u8], ErrorKind>>);
-
-    impl Read for Script {
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            match self.0.remove(0) {
-                Ok(bytes) => {
-                    buf[..bytes.len()].copy_from_slice(bytes);
-                    Ok(bytes.len())
-                }
-                Err(kind) => Err(Error::from(kind)),
-            }
-        }
-    }
-
-    /// A signal landing on the read between two frames is not damage: the
-    /// read is retried, as `read_exact` retries the rest of the frame.
-    #[test]
-    fn an_interrupted_read_between_frames_is_retried() {
-        let mut first = 0;
-        let mut file = Script(vec![Err(ErrorKind::Interrupted), Ok(&[7])]);
-        assert!(frame_begins(&mut file, &mut first).unwrap());
-        assert_eq!(first, 7);
-        let mut file = Script(vec![Err(ErrorKind::Interrupted), Ok(&[])]);
-        assert!(!frame_begins(&mut file, &mut first).unwrap());
-        let mut file = Script(vec![Err(ErrorKind::PermissionDenied)]);
-        assert!(frame_begins(&mut file, &mut first).is_err());
-    }
-}

@@ -82,20 +82,11 @@ windows-helper = [
 [dev-dependencies]
 # The Android platform, built and tested everywhere against a played service.
 pb-mapper-android-bridge.workspace = true
-tokio = { workspace = true, features = ["test-util"] }
-tracing-subscriber.workspace = true
 pb-mapper-client = { workspace = true, features = ["relay-quic"] }
 pb-mapper-testkit.workspace = true
-pb-mapper-server = { workspace = true, features = ["p2p"] }
 # The viewer this crate's tests connect. Path only, so that publishing strips
 # it: the viewer's own tests use this crate.
 pb-mapper-desktop-viewer = { path = "../pb-mapper-desktop-viewer" }
-
-# The cursor test loads AppKit's application, as the app has one; the
-# padded-frame test decodes what the encoder made, as a viewer does.
-[target.'cfg(target_os = "macos")'.dev-dependencies]
-objc2-app-kit = { workspace = true, features = ["NSApplication", "NSResponder"] }
-objc2-video-toolbox = { workspace = true, features = ["VTDecompressionSession"] }
 
 [lints]
 workspace = true

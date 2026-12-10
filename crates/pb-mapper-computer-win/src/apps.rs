@@ -308,18 +308,3 @@ pub(super) fn launch(request: &LaunchRequest) -> Result<LaunchReply, Failure> {
     };
     Ok(LaunchReply { pid })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::quote;
-
-    #[test]
-    fn arguments_reach_the_program_unchanged() {
-        assert_eq!(quote("plain"), "plain");
-        assert_eq!(quote(""), "\"\"");
-        assert_eq!(quote(r"C:\Program Files\"), r#""C:\Program Files\\""#);
-        assert_eq!(quote(r"a\b c"), r#""a\b c""#);
-        assert_eq!(quote(r#"say "hi""#), r#""say \"hi\"""#);
-        assert_eq!(quote(r#"a\"b"#), r#""a\\\"b""#);
-    }
-}

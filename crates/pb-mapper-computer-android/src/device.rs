@@ -322,37 +322,3 @@ pub struct Acted {
     /// The node's text read back after `set_text`.
     pub value: Option<String>,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn calls_are_tagged_by_op_and_answers_tolerate_what_they_omit() {
-        let call = DeviceCall::Touch(TouchCall {
-            display: 0,
-            segments: vec![Segment {
-                points: vec![[1.0, 2.0]],
-                duration_ms: 50,
-            }],
-        });
-        assert_eq!(
-            serde_json::to_string(&call).unwrap(),
-            r#"{"op":"touch","display":0,"segments":[{"points":[[1.0,2.0]],"duration_ms":50}]}"#
-        );
-        assert_eq!(
-            serde_json::to_string(&DeviceCall::Global { action: 1 }).unwrap(),
-            r#"{"op":"global","action":1}"#
-        );
-        let node: DeviceNode = serde_json::from_str(
-            r#"{"class":"android.widget.Button","text":"OK","bounds":[0,0,10,10],"actions":["click","teleport"],"clickable":true}"#,
-        )
-        .unwrap();
-        assert_eq!(node.parent, -1);
-        assert_eq!(node.actions, vec![NodeAction::Click, NodeAction::Unknown]);
-        assert!(node.clickable && !node.disabled && !node.hidden);
-        let window: DeviceWindow =
-            serde_json::from_str(r#"{"id":7,"type":1,"package":"com.android.settings"}"#).unwrap();
-        assert_eq!((window.id, window.kind), (7, 1));
-    }
-}

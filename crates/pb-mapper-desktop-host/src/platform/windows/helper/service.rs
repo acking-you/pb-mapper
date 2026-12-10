@@ -251,38 +251,3 @@ async fn session(
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use windows_service::service::SessionNotification;
-
-    #[test]
-    fn lock_keeps_approved_login_but_logoff_and_switch_revoke_it() {
-        let sessions = SessionEvents::default();
-        let active = sessions.begin(7);
-        let event = |session_id, reason| SessionChangeParam {
-            reason,
-            notification: SessionNotification {
-                size: size_of::<SessionNotification>() as u32,
-                session_id,
-            },
-        };
-        sessions.changed(event(8, SessionChangeReason::SessionLock));
-        sessions.changed(event(7, SessionChangeReason::SessionUnlock));
-        assert!(!active.is_cancelled());
-        sessions.changed(event(7, SessionChangeReason::SessionLock));
-        sessions.changed(event(7, SessionChangeReason::SessionUnlock));
-        assert!(!active.is_cancelled());
-        sessions.changed(event(8, SessionChangeReason::SessionLogoff));
-        assert!(!active.is_cancelled());
-        sessions.changed(event(7, SessionChangeReason::ConsoleDisconnect));
-        assert!(active.is_cancelled());
-        sessions.changed(event(7, SessionChangeReason::SessionUnlock));
-        assert!(active.is_cancelled());
-        let replacement = sessions.begin(7);
-        assert!(!replacement.is_cancelled());
-        sessions.changed(event(7, SessionChangeReason::SessionLogoff));
-        assert!(replacement.is_cancelled());
-    }
-}

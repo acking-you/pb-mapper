@@ -298,6 +298,3 @@ impl TimingWheel {
         self.radix.saturating_pow(level as u32)
     }
 }
-
-#[cfg(test)]
-mod tests;

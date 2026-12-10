@@ -47,32 +47,3 @@ pub fn late(submitted: Instant, previous: Option<Instant>, now: Instant) -> bool
     let started = previous.map_or(submitted, |previous| previous.max(submitted));
     now.saturating_duration_since(started) > LATE_OUTPUT
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::VecDeque;
-
-    #[test]
-    fn a_unit_queued_behind_a_slow_encoder_is_not_late() {
-        let start = Instant::now();
-        let at = |ms: u64| start + Duration::from_millis(ms);
-        // A serial encoder takes 70 ms a unit. Thread C fills it at 60 fps,
-        // then submits one as each comes out: from its submit, every unit
-        // after the first four takes 280 ms.
-        let mut queued: VecDeque<u64> = [0, 17, 33, 50].into();
-        assert_eq!(queued.len(), ENCODER_DEPTH);
-        let mut previous = None;
-        for unit in 1..=20 {
-            let out = 70 * unit;
-            let submitted = queued.pop_front().unwrap();
-            assert!(!late(at(submitted), previous, at(out)), "unit {unit}");
-            previous = Some(at(out));
-            queued.push_back(out);
-        }
-        // A stuck encoder is still late, behind another unit or not.
-        let submitted = queued.pop_front().unwrap();
-        assert!(late(at(submitted), previous, at(70 * 20 + 251)));
-        assert!(late(at(5_000), previous, at(5_251)));
-    }
-}

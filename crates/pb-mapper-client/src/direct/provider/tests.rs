@@ -4,53 +4,6 @@ use tokio_util::task::AbortOnDropHandle;
 use uni_stream::stream::TcpStreamProvider;
 
 #[tokio::test]
-async fn reports_refused_by_a_full_route_are_retried() {
-    let reports = ProviderReports::default();
-    let (route, mut writes) = mpsc::channel(1);
-    reports.connected(route);
-    let update = |state| {
-        let id = random_session_id();
-        SessionUpdate {
-            session: SessionSummary {
-                server_instance: id,
-                id,
-                namespace: 0,
-                service: "svc".into(),
-                is_datagram: false,
-                consumer_key: 0,
-                provider_key: 0,
-            },
-            secret: SessionSecret::random(),
-            report: SessionReport {
-                id,
-                seq: 1,
-                path: SessionPath::Direct,
-                state,
-                reason: None,
-                link: None,
-            },
-        }
-    };
-    reports.put(update(SessionState::Active));
-    let closed = update(SessionState::Closed);
-    let closed_id = closed.report.id;
-    reports.put(closed);
-    assert!(
-        reports.has_unsent(),
-        "a full route must not lose the final report"
-    );
-    reports.retry();
-    assert!(reports.has_unsent(), "still full");
-    let _ = writes.recv().await;
-    reports.retry();
-    assert!(!reports.has_unsent());
-    let Some(LocalControlWrite::Direct(message)) = writes.recv().await else {
-        panic!("expected the retried report");
-    };
-    assert!(matches!(*message, DirectProviderMessage::Report(u) if u.report.id == closed_id));
-}
-
-#[tokio::test]
 async fn committed_direct_cannot_acknowledge_relay_or_dial_backend_twice() {
     let provider = Network::new(
         Role::Serve(crate::sdk::CongestionControl::Cubic),

@@ -68,7 +68,7 @@ use std::{
 /// the others: on an M6 at a pace of 120,
 /// a 3024x1964 session's units took 41 ms (H.264) and 39 ms (H.265) from
 /// submit to output, at a median, with four in flight, and 18 and 17 ms
-/// with two, at the same frame rate (`video_toolbox_in_flight`). Where it
+/// with two, at the same frame rate. Where it
 /// encodes inside the call, one unit is in flight at a time anyway.
 pub(super) const VT_IN_FLIGHT: usize = 2;
 const _: () = assert!(

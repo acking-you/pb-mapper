@@ -325,13 +325,6 @@ where
 }
 
 impl Prepared {
-    /// Run a single-viewer session. Whoever cancels `shared.cancel`, C is woken at once.
-    #[cfg(test)]
-    pub fn start(self, shared: Arc<SessionShared>, config: WorkerConfig) -> WorkerHandle {
-        let room = RoomShared::single(&shared, &config);
-        self.start_room(room, config.admission)
-    }
-
     /// Run a shared multi-viewer room. Whoever cancels `room.cancel`, C is woken at once.
     pub fn start_room(
         self,
