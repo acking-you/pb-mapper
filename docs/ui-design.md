@@ -255,9 +255,17 @@ silent.
 
 The Remote desktop page (`pages/remote/`) holds both ends: a card for this
 computer as a host, and the computers it views. A wide page sets them side
-by side, a narrower one stacks them. A phone shows the list and a note that
-it can view and control but not be controlled: Windows and macOS share their
-desktop. On Windows without Media Foundation the host card is replaced by a
+by side, a narrower one stacks them. An Android phone (Android 11 or later)
+shows the list and then a card for **This phone** (`host_card.dart`'s phone
+setup, `phone_widgets.dart`): view only or control, **Share this phone**,
+which asks Android's consent through the `pb_mapper/phone` channel
+(`ffi/phone_channel.dart`) and then starts the host, and, while control
+needs the app's accessibility service, a notice with the way to
+Accessibility settings and App info. While it shares, the card is the
+sharing card without a display, a helper or a mode to restore, with a hint
+to let the app run unrestricted, and **More** renames and revokes. An older
+Android, and an iPhone or iPad, show a note that the device can view and
+control but not be controlled. On Windows without Media Foundation the host card is replaced by a
 note saying sharing needs the Media Feature Pack; viewing still works, over
 JPEG. On a Mac the card has no helper steps: one **Share this computer**
 button, disabled until Screen Recording is granted, and a row for each
@@ -323,8 +331,11 @@ show may have changed (the `computerUse` change event), the host view beside
 it says when sharing changed, and while the page is on screen the store reads
 every 10 s, for whether agents are connected, which nothing announces. At
 start-up the app calls `computer_use_restore` once, so an endpoint left on
-listens before anyone opens the page. Where the platform does neither
-(Android, iOS) the section is not drawn and Rust is not asked.
+listens before anyone opens the page. On Android the section is one card,
+**This phone**: the switch that lets agents use the phone through the app's
+accessibility service, its invitation, and the same notice while that
+service is off; there is no endpoint and no added computers, since agents
+run elsewhere. On iOS the section is not drawn and Rust is not asked.
 
 - **This computer** (`agent_host_card.dart`, macOS and Windows): the switch
   letting agents use it. Agents ride on this app's own desktop host and its
@@ -739,7 +750,7 @@ CPU and memory without starting tunnels or reading settings.
 - AI agents, against the desktop fake's computer use
   (`test/fake_computer_use.dart`), which rides on its desktop host as Rust's
   does, and refuses what Rust refuses: `computer_use_store_test.dart` (one
-  restore at start, nothing asked on a phone, what the ops send and read
+  restore at start, nothing asked on an iPhone, what the ops send and read
   in Rust's own shapes, writes that keep each other's changes, a read that
   began before a change dropped, a check dropped with its computer, a
   session offered until its computer is listed and again once it is
@@ -752,6 +763,14 @@ CPU and memory without starting tunnels or reading settings.
   what a platform without a host shows, nothing overflowing in the
   narrowest window in Chinese). Their previews are the `ai agents` group
   of `preview_test.dart`.
+- An Android phone as a host, against a fake phone (`test/fake_phone.dart`:
+  Rust refusing a host without Android's consent, the share ending by
+  itself, and the `pb_mapper/phone` channel): `phone_host_test.dart` (the
+  share flow and what `host_start` is sent, a declined consent, a host that
+  fails after the consent giving it back, the accessibility notice and its
+  two ways out, the share ending under the card, the battery hint, an
+  Android too old to share, the vault unlocked before the consent, and
+  revoking).
 
 To look at the design without a device, render the pages with their real
 typefaces to PNGs:

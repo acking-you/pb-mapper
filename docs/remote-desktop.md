@@ -1,7 +1,8 @@
 # Embedded remote desktop (issue #50)
 
 The optional Rust SDK component and existing Flutter UI share a Windows or Mac
-screen through an existing pb-mapper deployment. The implementation includes
+screen, or an Android phone's, through an existing pb-mapper deployment. The
+implementation includes
 GPU H.265 and H.264 video, native decoding and rendering on every viewer
 platform the app runs on, an opt-in Windows helper, and explicitly remembered
 host authorization. The relay needs no desktop-specific upgrade or additional
@@ -13,7 +14,8 @@ policy. The development process is not elevated; it cannot approve its own UAC
 prompt. Android validation uses the Windows machine's Android VM, as requested
 by the user. This does not establish physical-phone or iOS support, independent
 cross-NAT operation, or the same presentation rate on every target device. The
-macOS host and viewer have streamed on an M3 Pro. iOS device testing remains
+macOS host and viewer have streamed on an M3 Pro. The Android host has run
+on no phone or emulator. iOS device testing remains
 outstanding, and the Linux viewer has run
 only in WSL2 (see
 [Measurements and remaining acceptance](#measurements-and-remaining-acceptance)).
@@ -63,7 +65,9 @@ is the Remote tab. How the page and the viewer are laid out is in
    page and resumes the saved operation. **Share the ordinary desktop only**
    skips the helper, and with it UAC and the lock screen. On a Mac, see
    [Sharing a Mac](#sharing-a-mac): the card has one **Share this computer**
-   button and first asks for the permissions macOS requires. The card selects
+   button and first asks for the permissions macOS requires. On an Android
+   phone, see [Sharing a phone](#sharing-a-phone): Android asks for its
+   consent each time sharing starts. The card selects
    the shared display; switching it reconnects the current viewer. While it
    shares, **More** renames the service, for example to
    `desktop:my-computer`. Names start with `desktop:` and contain only ASCII
@@ -84,7 +88,8 @@ is the Remote tab. How the page and the viewer are laid out is in
 5. Drive it with a mouse and keyboard, or by touch; see
    [Gestures, keys and modifiers](#gestures-keys-and-modifiers). The
    **Shortcuts** menu sends the system shortcuts this computer would keep
-   for itself.
+   for itself, and toward an Android phone its navigation: Back, Home,
+   Recent apps and Notifications.
 6. **Display** (on a phone, **More**) chooses the resolution and the maximum
    frame rate for this computer, and the codec for this device; each
    connects again at once. It also turns on the quality monitor, a small
@@ -185,6 +190,51 @@ off the main thread in a window-server session. The app with the FFI library
 that carries this host also builds there. Permission prompts, input injection, mode changes and Keychain persistence
 still need separate hardware acceptance.
 
+### Sharing a phone
+
+An Android phone shares from the app on Android 11 or later; on a phone the
+Remote page leads with **This phone**. There is no helper or background
+service, and nothing starts by itself: Android asks for the owner's consent
+each time sharing starts, and the host runs only while that consent lasts.
+
+- Choose view only or control, share, and agree when Android asks. Android
+  then shows that the screen is shared, and the share's notification carries
+  **Stop sharing** (on Android 13 and later it needs the app's notification
+  permission). Stopping there, or from Android's own indicator, stops the
+  host, and the viewer is told sharing stopped.
+- Control needs pb-mapper's accessibility service, listed as **pb-mapper
+  remote control** in Settings → Accessibility. Until it is on, viewers can
+  only watch, and the card says so and opens the way there. On Android 13
+  and later Android refuses to turn on the accessibility service of an app
+  installed outside a store until its App info allows restricted settings;
+  the card opens App info too.
+- The card shows the invitation, its QR code and who is viewing, as on a
+  computer. The phone is shared as `desktop:android-` and eight hex digits
+  of its certificate's fingerprint unless renamed, and keeps one identity
+  across restarts, so its invitation stays the same until **More → Revoke
+  invitation and stop sharing**, which gives the phone a new identity:
+  whoever held the old invitation, a viewer's or an agent's, loses access.
+- Android may cut a sleeping phone's connection while it restricts the app in
+  the background; while the screen is shared the card offers to let the app
+  run unrestricted.
+- Sharing goes on behind other apps and with the screen off. Swiping
+  pb-mapper away from Recents stops it.
+- A dark screen lights when a viewer connects, and the screen stays lit
+  while someone watches. On Android 15 and later Android lights it only
+  while the accessibility service is on, or once the app is allowed under
+  Settings → Apps → Special app access → Turn screen on; a screen that
+  stays dark shows the viewer black. A window an app marks secure shows
+  black.
+- A viewer drives the phone with its mouse: the left button is a finger (a
+  click taps, holding it long-presses, a drag drags), the right button is
+  Back, the middle button Home, and the wheel or a touchpad scrolls by
+  dragging a finger. Keys and text go to the focused field.
+
+How the host works, and what it cannot do, is in
+[An Android phone as a host](#an-android-phone-as-a-host). It has run on an
+Android 14 emulator in CI and on no phone yet; the device acceptance is
+[`scripts/test/android-host-acceptance.md`](../scripts/test/android-host-acceptance.md).
+
 ## Gestures, keys and modifiers
 
 ### Touch
@@ -266,7 +316,8 @@ the runner reads as it starts and answers as `wheel_lines` on
 viewer took 30 px for a notch, so one notch of a Windows viewer at 100 %
 reached the host as 3 or 4 notches, and those of Mac and Linux viewers in
 1, 1, 2 and 1, 2, 2, 2 patterns. A touchpad's travel goes as it moves to a
-host that lists `wheel_hires` (Windows and macOS after 0.12.1):
+host that lists `wheel_hires` (Windows and macOS after 0.12.1, and an
+Android phone):
 `Input::Scroll` in 1/120 of a notch, 1.2 units a logical pixel, so a notch is
 100 px of travel, marked `continuous`; a wheel's notch goes there as 120
 units, not continuous. Toward an older host the travel goes in notches of
@@ -414,6 +465,14 @@ In either mode:
   whose Mac shortcut is a function key that laptops send as a media key and
   owners rebind, and Ctrl+Alt+Del, which a Mac does not have. A host that
   names no system gets the Windows chords.
+- Toward an Android phone (`os_android`) the menu offers the phone's
+  navigation instead of a computer's chords: **Back** (Esc), **Home**
+  (Meta+H), **Recent apps** (Alt+Tab) and **Notifications** (Meta+N), which
+  the phone's host turns into Android's own global actions (see
+  [An Android phone as a host](#an-android-phone-as-a-host)), and **Lock
+  phone** where the host lists `lock`. Cmd and Ctrl never swap toward a phone, and
+  since a phone lists no `physical_keys`, the remote computer's input method
+  has nothing to type with: this device's composes.
 - Everything held is released when the picture loses the keyboard; a
   modifier still waiting was never sent and needs no release.
 
@@ -1418,11 +1477,12 @@ firewalls are still to be run.
 
 The host is split by platform at compile time; the engine, the session,
 QoS, credit, the protocol, the viewer and the SDK name no operating system.
-Windows and macOS are implemented. The macOS host is tested in CI, with
-capture and view-only streaming also exercised on an M3 Pro. This
-section is the guide for the next ones (Linux, Android), in the spirit of
-RustDesk's per-platform services but monomorphised: no per-frame dynamic
-dispatch.
+Windows, macOS and Android are implemented. The macOS host is tested in CI,
+with capture and view-only streaming also exercised on an M3 Pro; the
+Android host is tested on every platform against a phone played by threads,
+and has run on no phone. This section is the guide for the next one
+(Linux), in the spirit of RustDesk's per-platform services but
+monomorphised: no per-frame dynamic dispatch.
 
 ### The two seams
 
@@ -1468,15 +1528,17 @@ dispatch.
   scales a larger one down).
 
 `platform::Current` is the build's platform: `windows::Windows`,
-`macos::Macos`, else `unsupported::Unsupported`, whose parts are uninhabited
-and which refuses before a host registers (`HostSupport::reason` is
-`platform`). The only platform `cfg`s above `platform/` are the viewer's
+`macos::Macos`, `android::Android`, else `unsupported::Unsupported` (Linux),
+whose parts are uninhabited and which refuses before a host registers
+(`HostSupport::reason` is `platform`). The only platform `cfg`s above
+`platform/` are the viewer's
 Android 60 FPS rule, the public `windows` module, the `privileged` facade's
 Windows operations, the macOS Keychain sealer in `trust`, and lint
 allowances for neutral code (`codec`, `oop`, the cursor scaler) that not
 every platform uses. The pure parts of `platform/macos/` (points and pixels,
 key codes, click counts, mode lists, un-premultiplying, when a sleeping
-display is lit) build and are tested on every platform.
+display is lit) build and are tested on every platform, and so does all of
+`platform/android/`, which names no Android API but a system property.
 
 ```
 crates/pb-mapper-desktop-proto/src/
@@ -1494,17 +1556,23 @@ crates/pb-mapper-desktop-host/src/
   platform/macos/{mod,cf,capture,encoder,video,desktop,geometry,input,clicks,
     keys,pixels,pointer,cursor,modes,mode_list,still,timer,unlock,waiter,power,wake,
     keychain}.rs
+  platform/android/{mod,video,input,keys,tests}.rs  the phone, over the bridge
   privileged/                                    public helper facade
+crates/pb-mapper-android-bridge/src/
+  {calls,capture,input,keycodes}.rs              the queues the app's Android services drain
 ```
 
-| Part | Windows | macOS |
-| --- | --- | --- |
-| `Desktop` | `WinDesktop`: `OpenInputDesktop` checks on the ordinary desktop, or the helper worker's Winlogon binding; `GetMonitorInfoW` geometry, found again by `\\.\DISPLAYn` when the handle went stale; per-monitor DPI scope | `CGDirectDisplayID` from `CGGetActiveDisplayList`, named by its UUID, which finds it again; `CGDisplayBounds` × the current mode's pixels per point; a session that is not on the console, or a locked screen, is the secure desktop; capture and the pointer reuse a check that passed within 16 ms until the session's own mode change, input never |
-| `Video` | the DXGI → D3D11 video processor → Media Foundation encoder, one fused object (`platform/windows/video/`) that pushes: a capture thread that thread C arms when its tick finds nothing new waits in `AcquireNextFrame` for the next present, converts it at once and wakes thread C (`capture_poll()` is `None`), and a watcher thread waits for the MFT's events and wakes thread C for each output and for an input request it waits for (`drain_poll()` is `None`; an MFT without `IMFShutdown` is drained every 2 ms instead) | ScreenCaptureKit (NV12, scaled by the system to the encoder's size, no cursor, queue depth 6, its minimum interval between pictures from the display's refresh and the pace) → `VTCompressionSession`, zero copy, one fused object that pushes (`DRAIN = None`): the output callback queues the unit and wakes thread C |
-| `Input` | enigo; `SendInput` with `KEYEVENTF_SCANCODE` for physical keys (a HID usage to its set-1 scancode); absolute moves as one `SendInput` event each (see [Pointer moves on Windows](#pointer-moves-on-windows)); `Input::Scroll` as one `SendInput` of `MOUSEEVENTF_WHEEL` (the vertical units, negated) and `MOUSEEVENTF_HWHEEL` (the horizontal) for the axes that move, its units Windows' own (`WHEEL_DELTA` 120 a notch); `LockWorkStation` | `CGEvent` at the HID tap: pointer and wheel in the bound display's points, `Input::Scroll` that is continuous as a pixel scroll of a point per 1.2 units marked `kCGScrollWheelEventIsContinuous`, and otherwise as lines, a line per 120 units, what falls short of a point or a line kept until a release, click counts for double clicks, named letters and digits at the key the Mac's layout types them with, other keys and physical keys by `kVK_*` place, modifiers as flag changes with left and right apart, text as Unicode string events of at most 20 UTF-16 units; no lock (`LOCK = false`) |
-| `Cursor` | `GetCursorInfo`, separate, the injected pixel until it shows a move; the shape once per new `HCURSOR`: its kind from the `LoadCursorW` standard handles, its bitmap from `GetIconInfo` and `GetDIBits` (colour, alpha or AND mask; monochrome AND/XOR, an inverting pixel drawn black outlined in white) | `CGEventGetLocation`, separate, the injected pixel until it shows a move; the shape when the window server's cursor seed moves (a private `CGSCurrentCursorSeed`, looked up with `dlsym`; without it at most every 500 ms): `NSCursor.currentSystemCursor` drawn at the display's scale, a kind only where it equals a standard cursor pixel for pixel, else `custom` |
-| `Modes` / `Still` | `WinModes` (dynamic changes only; see [Remote resolution](#remote-resolution)) / xcap JPEG | Core Graphics modes for this app only (`kCGConfigureForAppOnly`) / `SCScreenshotManager` and ImageIO JPEG, macOS 14 and later |
-| `Grant` | none | the Screen Recording grant; Accessibility is checked at each input |
+| Part | Windows | macOS | Android |
+| --- | --- | --- | --- |
+| `Desktop` | `WinDesktop`: `OpenInputDesktop` checks on the ordinary desktop, or the helper worker's Winlogon binding; `GetMonitorInfoW` geometry, found again by `\\.\DISPLAYn` when the handle went stale; per-monitor DPI scope | `CGDirectDisplayID` from `CGGetActiveDisplayList`, named by its UUID, which finds it again; `CGDisplayBounds` × the current mode's pixels per point; a session that is not on the console, or a locked screen, is the secure desktop; capture and the pointer reuse a check that passed within 16 ms until the session's own mode change, input never | `AndroidDesktop`: the default display (`android:0`) in its current rotation, as the screen-share service reports it; the consent must still hold, and another one in its place is another desktop |
+| `Video` | the DXGI → D3D11 video processor → Media Foundation encoder, one fused object (`platform/windows/video/`) that pushes: a capture thread that thread C arms when its tick finds nothing new waits in `AcquireNextFrame` for the next present, converts it at once and wakes thread C (`capture_poll()` is `None`), and a watcher thread waits for the MFT's events and wakes thread C for each output and for an input request it waits for (`drain_poll()` is `None`; an MFT without `IMFShutdown` is drained every 2 ms instead) | ScreenCaptureKit (NV12, scaled by the system to the encoder's size, no cursor, queue depth 6, its minimum interval between pictures from the display's refresh and the pace) → `VTCompressionSession`, zero copy, one fused object that pushes (`DRAIN = None`): the output callback queues the unit and wakes thread C | `AndroidVideo`: the mirrored display drawn by the app's GL into a `MediaCodec` encoder's input surface, one picture per submit, over the bridge's `capture`; it pushes (`DRAIN = None`) |
+| `Input` | enigo; `SendInput` with `KEYEVENTF_SCANCODE` for physical keys (a HID usage to its set-1 scancode); absolute moves as one `SendInput` event each (see [Pointer moves on Windows](#pointer-moves-on-windows)); `Input::Scroll` as one `SendInput` of `MOUSEEVENTF_WHEEL` (the vertical units, negated) and `MOUSEEVENTF_HWHEEL` (the horizontal) for the axes that move, its units Windows' own (`WHEEL_DELTA` 120 a notch); `LockWorkStation` | `CGEvent` at the HID tap: pointer and wheel in the bound display's points, `Input::Scroll` that is continuous as a pixel scroll of a point per 1.2 units marked `kCGScrollWheelEventIsContinuous`, and otherwise as lines, a line per 120 units, what falls short of a point or a line kept until a release, click counts for double clicks, named letters and digits at the key the Mac's layout types them with, other keys and physical keys by `kVK_*` place, modifiers as flag changes with left and right apart, text as Unicode string events of at most 20 UTF-16 units; no lock (`LOCK = false`) | `AndroidInput`: one finger, Back, Home, keys and text, queued for the accessibility service to play; the lock-screen global action |
+| `Cursor` | `GetCursorInfo`, separate, the injected pixel until it shows a move; the shape once per new `HCURSOR`: its kind from the `LoadCursorW` standard handles, its bitmap from `GetIconInfo` and `GetDIBits` (colour, alpha or AND mask; monochrome AND/XOR, an inverting pixel drawn black outlined in white) | `CGEventGetLocation`, separate, the injected pixel until it shows a move; the shape when the window server's cursor seed moves (a private `CGSCurrentCursorSeed`, looked up with `dlsym`; without it at most every 500 ms): `NSCursor.currentSystemCursor` drawn at the display's scale, a kind only where it equals a standard cursor pixel for pixel, else `custom` | `NoCursor` (`CursorMode::None`): a touch screen shows none |
+| `Modes` / `Still` | `WinModes` (dynamic changes only; see [Remote resolution](#remote-resolution)) / xcap JPEG | Core Graphics modes for this app only (`kCGConfigureForAppOnly`) / `SCScreenshotManager` and ImageIO JPEG, macOS 14 and later | `NoModes` / `AndroidStill`, one picture read back from the screen share as a JPEG |
+| `Grant` | none | the Screen Recording grant; Accessibility is checked at each input | the owner's consent, held by the screen-share service, which `acquire` claims; the accessibility service is checked at each input |
+
+The Android column is described in
+[An Android phone as a host](#an-android-phone-as-a-host).
 
 ### Pointer moves on Windows
 
@@ -1553,6 +1621,339 @@ placing would not change. A program that puts the pointer back itself, as a
 game that recentres it does, can look the same; its window then gets placed
 moves, as every window did before. The desktop service's worker runs as
 SYSTEM, above every window's integrity level, with the same injector.
+
+### An Android phone as a host
+
+A phone hosts on Android 11 or later (`MIN_SDK`, 30: the first Android whose
+accessibility service takes screenshots, which computer use on the same
+service needs). Android gives native code neither the screen nor input:
+capture is `MediaProjection` feeding `MediaCodec`, and input is an
+`AccessibilityService`, Java objects in services the system starts and
+binds. So the host has two halves. Rust plans and paces: thread C's video
+source and injector (`platform/android/`). The app's two services (Kotlin,
+`ui/android/app/src/main/kotlin/com/pb_mapper/ui/`) only call Android and
+report what Android said. They meet in `pb-mapper-android-bridge`, a crate
+with no OS API and no JNI, built and tested on every platform and published
+with the SDK, whose queues are pull-only, as the viewer's video feeder is: a
+service's thread asks for its next piece of work and reports back, so Rust
+holds no `JavaVM`, no global reference and no Android context, and never
+calls into Java. The JNI that forwards to it is the FFI's `phone_jni.rs`,
+the static natives of `PhoneNative.kt`.
+
+```text
+thread C ─ PlatformBackend<Android>
+  AndroidDesktop  the display and its rotation, the consent still held
+  AndroidVideo    open · submit · rate ─▶ capture ◀─ the screen-share service
+  AndroidInput    finger · keys · text ─▶ input   ◀─ the accessibility service
+  AndroidStill    one JPEG             ─▶ capture
+computer use      calls                ─▶ calls   ◀─ the accessibility service
+```
+
+The screen-share service is `ScreenShareService` with its capture
+(`ScreenCapture`, `CaptureLoop`, `ScreenGl`, `ScreenEncoder`). The
+accessibility service, `PhoneAccessibilityService`, runs two workers on
+threads of their own: `InputWorker` plays a controlling viewer's input
+(`PhoneInput`, `PhoneTyping`), and `CallsWorker` answers an agent's calls
+(`PhoneCalls`, `PhoneTree`; see [computer use](computer-use.zh-CN.md)),
+since a tree walk or a screenshot may take seconds and a finger must not
+wait behind it. Each attaches a session to its queue; a service that goes
+away detaches it, and what it held fails.
+
+**Consent and lifecycle.**
+
+- The owner shares from the app, and Android asks in its own dialog each
+  time; nothing is remembered and nothing starts by itself. On Android 14
+  and later the app asks for the default display, the whole screen, since
+  the host's geometry and a controller's taps are the display's. The
+  consent goes to `ScreenShareService`, a foreground service of type
+  `mediaProjection` (Android takes the consent only from a service already
+  in the foreground as one), which registers the consent's callback before
+  it makes the one virtual display the consent allows (Android 14 requires
+  that order), then attaches the bridge's capture session. Only then does
+  the app start the host: `acquire` claims that session, and without one it
+  fails `PermissionMissing` (`ScreenCapture`). A session no host claims
+  detaches after 30 s (`CLAIM_WAIT`), so a host that never started does not
+  leave Android showing that the screen is captured.
+- While the service runs, Android shows that the screen is shared, and its
+  notification carries **Stop sharing**. When the host stops, the FFI
+  releases the session and the service stops itself. When the owner or
+  Android ends the consent (the notification, Android's own indicator, or
+  the phone locking on an Android that ends a share there), the service
+  detaches, every call fails `ConsentRevoked`, and the FFI's ended hook
+  stops the host, tells the window, and puts computer use right, which
+  stood beside that host: the viewer is told sharing stopped and does not
+  reconnect. The hook is set before the host starts, so a consent that ends
+  while the host is starting stops it as soon as it is held. A host keeps
+  the one session it claimed: a consent given later, in its place, is not
+  that host's but the next one's, and letting go releases only a session a
+  host claimed.
+- The share ends with the app's window: swiping the app away from Recents
+  stops the service (`onTaskRemoved`), since the window that showed the
+  share and could stop it is gone. Android can also tear the window down
+  and make it again, with a new FFI handle, while the process and the
+  service live on; a share that a host of the earlier handle still rests on
+  is then ended before another host starts on it (`end_stale_share`), that
+  host stops through its own hook, and the owner shares again. Pressing
+  Home, switching apps and the screen turning off leave the share running.
+- Control is a second permission: pb-mapper's accessibility service, listed
+  as **pb-mapper remote control** in Settings → Accessibility, which the
+  owner turns on. Without it the phone is watched, not controlled: an input
+  fails `PermissionMissing` (`Input`) and ends control, as on a Mac without
+  Accessibility, and viewing goes on. `HostSupport.permissions` carries
+  both: `screen_capture` while the screen is shared now, `input` while the
+  service is on. A host cannot raise Android's screens, so
+  `request_permission` only answers whether each is granted; the app's card
+  opens them. On Android 13 and later an app installed outside a store must
+  first be allowed restricted settings in its App info before Android lets
+  its accessibility service be turned on. A release through the Play Store
+  would need Google's accessibility declaration.
+
+**Video.** The service mirrors the display into one external texture on its
+capture thread's GL context, and for each submit thread C makes, draws the
+newest picture once into the video encoder's input surface on the GPU
+(a hardware encoder where the phone has one), with the sample time thread C
+gave it (`ScreenGl`, `ScreenEncoder`).
+Drawing each picture in the app, rather than letting the virtual display
+write into the encoder's surface, is what lets the host pace pictures, date
+them, repeat the last one for a keyframe or liveness on a still screen, and
+pause without restarting the encoder: a display writing into the encoder
+would encode each composition at the display's rate, and nothing while the
+screen stands still. Nothing is encoded that thread C did not ask for, so a
+QoS pace below the display's refresh costs no encoder restart and no
+keyframe.
+
+- The source pushes (`DRAIN = None`): the service's threads hand over each
+  picture's arrival and each encoded unit, and wake thread C. A new picture
+  is dated by when it reached the service, which thread C anchors its pacing
+  on (`presented`). Commands to the service wait in one slot each (open,
+  submit, rate, pause, close): a newer submit or rate replaces the one not
+  yet taken, so nothing queues per picture. Stills are the exception, since
+  thread C and an agent's screenshot may each ask for one: up to four wait
+  in turn, each answered by its id. An encoder is an epoch, and what the
+  service reports of an older one is dropped.
+- A submit encodes the newest picture, or the last one again for a
+  keyframe, for a unit the encoder kept back, or every 250 ms
+  (`LIVENESS_INTERVAL`) while the screen stands still. An encoder that keeps
+  its newest unit back until the next one comes would hold a still screen's
+  last picture until that repeat, so a picture whose unit has not come out
+  two frame periods after its submit (`NUDGE_PERIODS`, and no sooner than
+  30 ms), with nothing submitted since, is submitted once more, which pushes
+  it out.
+- A unit comes back with its submit's sample time. Units that never come
+  back were dropped by the encoder's rate control, or merged by a service
+  that fell behind; a later unit shows it, a keyframe among them is asked
+  for again unless that later unit is one (an encoder that drops a picture
+  may make the next the keyframe, and a merged unit is a keyframe when
+  either submit asked), and a picture that only a dropped unit carried is
+  the viewer's first sight of it when a repeat carries it out, not a
+  duplicate. A unit that comes out late is discarded, and output resumes at
+  an IDR; late is more than 250 ms (`LATE_OUTPUT`) on thread C's clock
+  after the newest submit, the unit's own or a later one, since what an
+  encoder keeps back comes out only when the next is submitted, and a still
+  screen's repeats are 250 ms apart. The stall rule is judged by the unit
+  after the oldest: an encoder
+  that took a later unit and still holds an earlier one 2 s (`OUTPUT_WAIT`)
+  after is stuck, but one holding a still screen's last unit while nothing
+  is submitted is not.
+- When the service attaches it describes the phone: its Android level, the
+  display (size, rotation, density, refresh) and its best H.264 and H.265
+  encoder, hardware first, with their largest sides and alignment. H.264
+  may use any encoder, H.265 only a hardware one. `EncoderPlan` tries hardware
+  encoders before Android's software one, each first with the hints a live
+  picture wants (no B-frames, realtime priority, the frame rate as the
+  operating rate, a latency of one frame, parameter sets with every
+  keyframe, and a constant bitrate and H.264's High profile where the
+  encoder lists them) and then without them, since an encoder may refuse a
+  format that carries a key it lists and still encode a plain one. The
+  software encoder is asked only for H.264 and only for a picture no longer
+  than 1280 on its longer side (`SOFTWARE_LONG_SIDE`, the smallest size the
+  host falls back to): above that the size is refused, so the host asks for
+  a smaller one that a hardware encoder may take.
+  Keyframes come only when thread C asks (the encoder's own interval is an
+  hour), and the bitrate changes live. Parameter sets are kept as the
+  encoder gives them, alone or in band, and go in front of a keyframe that
+  comes without them; an H.264 SPS that leaves reordering open goes out
+  rewritten, as on the other hosts.
+- The encoded size is the display fitted inside the viewer's limits and the
+  encoder's largest picture, never upscaled, its sides multiples of the
+  encoder's alignment, even and at least 64. Where no encoder lists the
+  size, or every one that lists it refuses it (their limits are per side,
+  and some also bound the picture's area or its rate), the display fitted
+  inside a long side of 1920, then 1280, is tried (`sizes`). New limits that
+  keep the encoded size keep the encoder
+  (`retune`): thread C paces, so a frame-rate limit needs nothing of it. A
+  rotation changes the display, and thread C builds a new source at the new
+  size. The service resizes its one virtual display to the encoded size
+  rather than making another.
+- A failure of the consent ends the session (`ConsentRevoked`); one of the
+  encoder (not built, no size taken, no answer) is the codec's, so an H.265
+  one turns H.265 off as on the other hosts; one of the capture is retried.
+- With no encoder open, and while every viewer is paused, the service does
+  not mirror the display at all, which costs the phone nothing meanwhile; a
+  resume mirrors it again, and thread C's keyframe follows.
+- A still, for a viewer without a decoder and for an agent's fallback, is
+  the same texture drawn into a framebuffer and read back as a JPEG
+  (`AndroidStill`, quality 80, at most 4096 a side); with no encoder open
+  the service mirrors the display for that one picture.
+
+**Input.** The injector waits for nothing: every op is queued, and the
+accessibility service's input worker plays it with Android's gestures,
+global actions and input method.
+
+| From a controlling viewer | On the phone |
+| --- | --- |
+| Left button pressed, moved, released | A finger lands at the pointer, follows each move and lifts: a click is a tap, a held button a long press, and a drag keeps every point drawn. A piece of the stroke plays the time since the one before it, at most 24 ms (`MOVE_MAX_MS`), so the finger keeps the controller's speed |
+| A move with no button down | Nothing: a finger has no hover |
+| Right button | Back |
+| Middle button | Home |
+| Wheel notch | A scroll finger drags the page 64 dp (`NOTCH_DP`) against the scroll, as Android scrolls for a mouse wheel's notch |
+| Touchpad travel (continuous `Input::Scroll`) | 100 dp a notch (`CONTINUOUS_NOTCH_DP`), the viewer's 100 logical pixels |
+| A key | An Android key code under the modifiers held, as a meta state, to the focused field; a modifier alone sends nothing, and Android's system shortcuts are global actions (below) |
+| Text | Committed to the focused field |
+| **Lock remote computer** | Android's lock-screen action, while the accessibility service is on |
+
+- The finger is one stroke Android continues piece by piece
+  (`StrokeDescription.continueStroke`), on whole pixels: Android continues a
+  stroke only from the exact point the last piece ended at. Moves that
+  queue behind a busy service merge into one piece (16 points and 32 ms at
+  most), so a slow service plays fewer, longer pieces instead of falling
+  further behind; 64 ops waiting empty the queue and lift the finger.
+  Someone touching the phone cancels the stroke; the next op finds that out,
+  and the finger counts as lifted.
+- The scroll finger lands at the pointer inside a box kept 10 % (`EDGE`) off
+  each edge, where a swipe would go back or open the shade, and far enough
+  from the side it travels toward to go as far as it is asked. At the box's
+  far side it rests 60 ms (`LIFT_REST_MS`), lifts and lands again. It lifts
+  120 ms (`SCROLL_IDLE`) after the scrolling stops, by then still for longer
+  than the 40 ms after which Android's velocity tracker takes a pointer as
+  stopped, so the page does not fling. That lift is the bridge's one
+  deferred op, handed over at its time unless more scrolling or a press
+  comes first, so no timer thread waits for it. A viewer's touchpad fling
+  arrives as more scrolling, which the viewer carries on itself.
+- A landing waits until Android has played every piece dispatched before
+  it, a second at most (`PhoneInput.settle`): a gesture that continues
+  nothing cancels whatever Android has not played yet, this service's own
+  pieces included, so a tap's lift would reach the app as a cancel when the
+  next tap followed at once, and a scroll's finger would not lift before it
+  landed again.
+- The host's drag-start guard keeps the press of a drag that follows a tap
+  outside Android's own double-tap time and slop, which the service
+  reports.
+- The host lists `wheel_hires`, and `lock` while the accessibility service
+  is on; never `physical_keys`, `cursor_shape` or `display_mode`. It has one
+  display to share.
+
+| Pressed | Does |
+| --- | --- |
+| Esc, Meta+Backspace | Back |
+| Meta+H, Meta+Enter | Home |
+| Alt+Tab, Meta+Tab | Recent apps |
+| Meta+N | Notifications |
+
+These are Android's own hardware-keyboard shortcuts, done as global actions
+at the press; the release sends nothing, and the same keys under other
+modifiers go to the field (Esc under a modifier is the field's Esc). Every
+other key goes to the focused field. On Android 13 and later the
+accessibility service has a keyboard's connection to that field
+(`FLAG_INPUT_METHOD_EDITOR`): text is committed and keys are key events,
+whatever the app. Before that, and while no field is bound, the field's
+whole text is replaced at the selection (`ACTION_SET_TEXT`), and only Enter
+(the field's action), Backspace and Delete (one code point, so an emoji at
+once) work; the arrows need Android 13. The viewer's own input method
+composes, since a phone lists no `physical_keys`.
+
+**The screen.** A viewer arriving lights a dark screen for a moment, as
+someone picking the phone up would, and so does a finger landing, which then
+waits up to a second for the screen, since Android drops what is played
+onto a dark one (`PhoneScreen`). The screen is lit two ways at once, since
+neither works everywhere: a wake lock that turns the screen on, which
+Android 15 and later ignore for an app its owner has not allowed to turn
+the screen on (Settings → Apps → Special app access → Turn screen on, which
+lists the app because it declares `TURN_SCREEN_ON`); and an activity that
+turns the screen on as it resumes, shows nothing and finishes
+(`WakeActivity`), which Android lets the app start from the background only
+while its accessibility service is bound. So a phone shared view-only on
+Android 15 or later, with neither, stays dark until its owner lights it. A
+screen that stays dark composes nothing: the viewer is shown black, and a
+still of it is black, rather than the missing picture being taken for a
+failure. While an encoder is open and not paused, a dim screen wake lock
+keeps the screen lit, taken anew every 15 s as pictures are submitted and
+held 60 s at most without one, so a service that died does not leave it on.
+A pause lets it sleep on its own timeout, and a resume lights it again. The
+lock screen is shared and worked like any
+other screen where Android leaves the projection running; a window an app
+marks secure (`FLAG_SECURE`) is black in the picture, by Android's doing. An
+agent's touches are refused while the phone is locked (computer use's
+service types no PIN), a controlling viewer's are not.
+
+**Name and identity.** The FFI's `capabilities` answers `default_service` on
+a phone: `desktop:android-` and eight hex digits of its certificate's
+fingerprint, since a phone's host name is `localhost` and would tell no two
+phones apart. The phone's desktop host and its computer-use host share one
+identity, kept across restarts in `phone-identity.bin` beside the remembered
+computers' vault and sealed under that vault's data key, which an Android
+Keystore key wraps (`desktop/phone.rs`). So a viewer's pinned certificate
+and an agent's invitation stay good, and the agents' host is named after
+the phone (`computer:android-…`) whatever the shared screen is called, so
+its invitation does not change as sharing starts and stops. While the vault
+is locked the identity is the process's own, and the next start after it is
+unlocked takes the kept one; a file the Keystore's key no longer opens is
+replaced by a new identity. Nothing else of a host is remembered: no grant
+is kept, and no host restores after a restart. **Revoke invitation and stop
+sharing** (More, on the card) forgets the identity: the host stops, the
+next one answers with another certificate and token, and the agents' host,
+which shared it, starts again under the new one, so both invitations stop
+working.
+
+**Power.** Android may cut a sleeping phone's connection while it restricts
+the app in the background, so while the screen is shared the card offers
+Android's dialog that lets the app run unrestricted
+(`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`). The share's notification needs the
+notification permission on Android 13 and later.
+
+**Limits.** Only the default display, in its current rotation. No pointer
+(`CursorMode::None`): a touch screen shows none. No physical keys. No display
+modes and no remote resolution: a phone's mode is not an app's to change.
+One finger, so no pinch. A secure window is black. Nothing is remembered and
+nothing starts by itself: Android asks each time sharing starts. H.265 only
+with a hardware encoder. On Android 13 and later a sideloaded app needs
+**Allow restricted settings** before its accessibility service can be turned
+on, and the Play Store would need the accessibility declaration.
+
+**What is verified.** Nothing here has run on a phone: no device was at
+hand. Three things stand in for one, each short of it:
+
+- The platform is tested on every OS against a phone played by threads, a
+  screen-share service that answers the capture bridge as the app's does
+  and an accessibility service whose input queue the test reads
+  (`platform/android/tests.rs`), including one whole session in which a
+  viewer watches and works the phone over a real relay; the bridge,
+  `pb-mapper-computer-android` and the FFI's phone modules have their own
+  unit tests.
+- CI's `android-check` runs clippy on the FFI's Android build, which
+  compiles the host's Android platform, and the Kotlin side's JVM unit
+  tests (`CallsWorkerTest`, `InputWorkerTest`, `CaptureLoopTest`,
+  `EncoderPlanTest`, `PhoneTextTest`), which fake every Android call.
+- CI's `android-emulator` runs the app's instrumented tests on an API 34
+  emulator. `ScreenPipelineTest` draws through the app's GL into a
+  MediaCodec encoder and reads a still back. `PhoneEndToEndTest` shares the
+  emulator's screen (the consent given by an app-op and the accessibility
+  service turned on over the shell, as only a test may) and plays a viewer
+  and an agent against it inside the app (`phone_probe.rs`): a viewer is
+  sent H.264 from a keyframe on at the display's shape, its tap arrives as
+  a finger's down and up where aimed, a viewer without a decoder is sent a
+  JPEG of the screen the right way up, an agent's screenshot, tap and typed
+  text arrive, and a dark screen is lit. That is thread C, the bridge, the
+  JNI, both services, and Android's own capture, encoder, gestures and
+  keyboard, on Android 14.
+
+What the emulator cannot say: anything of a hardware encoder (its encoder
+and its GPU are software, so no frame rate, bitrate or latency is claimed
+anywhere), of a vendor's Android, of Android 11, 13, 15 or 16, of a real
+touch screen under the finger, of restricted settings for a sideloaded app,
+of battery restrictions, or of Android's own dialogs, which the test goes
+around. [`scripts/test/android-host-acceptance.md`](../scripts/test/android-host-acceptance.md)
+is the device acceptance for those, on Android 11, 13, 14, 15 and 16.
 
 ### Adding an operating system
 
@@ -1612,10 +2013,18 @@ trait Encoder { type Frame; type Device; const DRAIN: Option<Duration>;
   timer marked critical (`platform/macos/waiter.rs`), as it waits on a
   high-resolution waitable timer on Windows: see
   [Timers on a Mac host](#timers-on-a-mac-host).
-- **Android**: MediaProjection's VirtualDisplay writes into MediaCodec's input
-  surface, so the platform implements `VideoSource` directly and has no
-  still (`NoStill`) and no modes; input through an AccessibilityService;
-  no cursor (`CursorMode::None`); consent once per host, as the `Grant`.
+- **Android** is implemented
+  ([An Android phone as a host](#an-android-phone-as-a-host)). As planned
+  here, it implements `VideoSource` directly, with no modes, input through
+  an AccessibilityService, no cursor (`CursorMode::None`) and the owner's
+  consent as the `Grant`. Unlike the plan, the virtual display does not
+  write into MediaCodec's input surface: the app draws each picture thread C
+  asks for from the mirrored display into it with GL, which is what lets
+  thread C pace, date and repeat pictures, and a still is read back from the
+  same texture (`AndroidStill`). The platform names no Android API but a
+  system property: the app's services make every Android call, pulling
+  their work through `pb-mapper-android-bridge`, so it builds and is tested
+  on every platform.
 
 A privileged agent on another OS (a root systemd unit for the greeter, a
 LaunchDaemon with a LaunchAgent) serves `PlatformBackend<P>` through `oop`
@@ -4938,6 +5347,22 @@ What each platform's new code has been through:
   - Pinch zoom could not be injected, so the bitmap's growth with zoom was
     not seen; its 32-logical-pixel minimum was.
   - Not run: composition by a Pinyin soft keyboard, which adb cannot drive.
+- **Android host.** Not run on a phone or an emulator: no Android SDK was
+  available where it was written.
+  - Run: the platform against a phone played by threads on every OS, with
+    one whole session over a real relay; the bridge's, the computer-use
+    backend's and the FFI's phone modules' unit tests; clippy of the FFI's
+    Android build in CI (`android-check`), and there the Kotlin side's JVM
+    unit tests (the services' workers, the capture loop, the encoder plan,
+    text edits).
+  - Not run: everything that calls Android, which
+    [the Android host acceptance](../scripts/test/android-host-acceptance.md)
+    covers on Android 11, 13, 14, 15 and 16: consent and its ending, the
+    picture through a hardware H.264 and H.265 encoder, rotation, pause,
+    liveness, stills, gestures, keys and text with and without the
+    accessibility input method, secure windows, the screen kept lit, battery
+    optimisation, agents alone and beside the share, and the identity across
+    restarts. No figure of it exists.
 - **Helper.** The helper at protocol 8 is tested over an in-memory pipe
   with a synthetic worker, not installed.
 - **Linux viewer.** It ran in WSL2 (WSLg) on this machine, through the RTX
@@ -5322,6 +5747,7 @@ routing; QUIC carrier and independent cross-network UI acceptance remain separat
 | macOS viewer | VideoToolbox hardware decoding of H.264 and H.265 on an M3 Pro; thumbnail written on disconnect; the opt-in layer presenter's commits and receipts in replays on an M6 with its display asleep, and its picture enhancement's GPU passes and presents in a harness there; the layer on screen outstanding |
 | Linux viewer | Native GStreamer path ran in WSL2 (WSLg) with NVDEC and gst-libav, against a host replaying recorded clips; CI builds the app and decodes clips with software decoders; VA-API, V4L2 and a real Linux desktop outstanding |
 | macOS host | Compiled, linked and unit-tested in CI on a macOS runner (the encoder, the display list, the pointer read in a window-server session, thread C's waiter, a 60 fps session paced at 60 frames a second); view-only 1080p H.265 streaming on an M3 Pro |
+| Android host | Unit-tested on every platform against a phone played by threads, one session over a real relay included; the FFI's Android build linted and the Kotlin JVM tests run in CI; nothing run on a phone or an emulator ([acceptance](../scripts/test/android-host-acceptance.md)) |
 | Pointer shapes | Windows host's shapes read over an owned window through a viewer, the custom one pixel for pixel; the Windows app and the Android emulator paint the host's shapes; in the Windows app, against a host replaying a clip, the real local pointer took the host's shapes in control, one pointer showing; the bitmap's growth with Android pinch zoom not seen; macOS cursor shape fidelity awaits hardware comparison |
 | Keyboard modes and physical keys | Windows host injection, line breaks and the active input method's (WeType) composition through physical keys checked in an owned window; in the Windows app, against a host replaying a clip, real keystrokes through WeType checked: composition at the remote pointer to exactly the committed text, Enter and Backspace while composing, punctuation, the modifier rules, the remote mode's physical keys with the local input method detached, and the input method coming back; the Shortcuts menu checked with input posted to the app's view; a real second computer, Microsoft Pinyin and other input methods, and a Pinyin soft keyboard on Android outstanding |
 | Elevated windows / secure-desktop UAC | Helper implemented; default-policy administrator and standard-user prompt acceptance outstanding |
@@ -5334,7 +5760,7 @@ routing; QUIC carrier and independent cross-network UI acceptance remain separat
 | Same owner's locked login / password entry | Session identity and desktop transition handling implemented; actual password-entry acceptance pending |
 | Pre-login boot, SAS, control across user switching | Unsupported; service waits for its approved owner's login |
 | Rotated displays on a Windows host | Turned upright by the video processor where it has the rotation cap; how the mode's size is read and the region each turn keeps are unit-tested on every platform; each angle upright, clicks landing where aimed, the converter's ignored GPU test and a GPU without the cap outstanding on a device |
-| Linux hosts, macOS before 12.3, Windows hosts without Media Foundation | Unsupported |
+| Linux hosts, macOS before 12.3, Android before 11, Windows hosts without Media Foundation | Unsupported |
 | Audio, clipboard, file transfer, recording, multiple viewers | Not implemented |
 
 Background operation follows each platform's own constraints. Linux needs its
@@ -5343,11 +5769,13 @@ hosts from the app only: lock-screen and login-window hosting would need a
 LaunchDaemon and LaunchAgent pair serving `PlatformBackend` over `oop`, and
 unattended hosting on macOS 15, which asks the owner to confirm screen
 capture again periodically, would need Apple's persistent-content-capture
-entitlement; neither is implemented. Android remains
-a controller here. Mobile hosting is not implemented: Android screen projection
-requires session consent and a media-projection foreground service, and iOS
-does not provide unlimited general background execution for a remote-control
-host. See [Android media projection](https://developer.android.com/media/grow/media-projection)
+entitlement; neither is implemented. An Android phone hosts only while its
+owner's consent lasts: Android's screen projection needs that consent for
+each share and a media-projection foreground service while it lasts, so
+nothing hosts unattended or after a restart
+([An Android phone as a host](#an-android-phone-as-a-host)). iOS does not
+host: it does not provide unlimited general background execution for a
+remote-control host. See [Android media projection](https://developer.android.com/media/grow/media-projection)
 and [Apple background execution](https://developer.apple.com/documentation/BackgroundTasks/choosing-background-strategies-for-your-app).
 No all-platform background-host acceptance is claimed.
 

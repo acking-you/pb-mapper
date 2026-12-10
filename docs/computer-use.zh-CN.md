@@ -42,7 +42,8 @@ pb-mapper-computer serve                              pb-mapper-computer mcp  �
 | `pb-mapper-computer-proto` | 请求、回复、按键组合、坐标几何、`pbc1.` 邀请；无 I/O |
 | `pb-mapper-computer-backend` | 各系统要实现的接缝：`ComputerBackend`、截图尺寸规划 |
 | `pb-mapper-computer-mac` / `-win` | macOS（AX、CGEvent、ScreenCaptureKit）与 Windows（UIA、`SendInput`）后端 |
-| `pb-mapper-computer-android` | Android 后端：把请求规划成 App 无障碍服务的调用（点按、手势、全局动作、控件树），本身不调用系统 API |
+| `pb-mapper-computer-android` | Android 后端：把请求规划成 App 无障碍服务的调用（点按、手势、全局动作、控件树），经 `pb-mapper-android-bridge` 交给服务，本身不调用系统 API |
+| `pb-mapper-android-bridge` | Rust 主机与 App 的 Android 服务之间的接缝：只拉取的队列（computer use 的调用、远程桌面控制者的输入、屏幕共享的采集与编码），无系统 API、无 JNI；远程桌面主机的 Android 平台也用它 |
 | `pb-mapper-computer-shell` | 命令、后台任务、文件；每条命令一棵进程树，整体杀掉 |
 | `pb-mapper-computer-host` | 被操作端：服务、GUI 线程、转发；本身不调用系统 API |
 | `pb-mapper-computer-ocr` | 文字识别（macOS 控制端用 Vision）与点击匹配规则 |
@@ -54,8 +55,9 @@ pb-mapper-computer serve                              pb-mapper-computer mcp  �
 
 computer 服务与远程桌面共用一个 `HostIdentity`：同一张证书、同一个令牌，靠不同的 ALPN
 （`pb-mapper/computer/1` 与 `pb-mapper/desktop/2`）区分，互相握手即失败。`pbc1.` 邀请里装着
-服务名、证书指纹、令牌，以及（开启回退时）同一主机的 `pbd1.` 桌面邀请。新增的 crate 暂不发布
-（`publish = false`），`pb-mapper` 中继 CLI 不链接任何采集、输入代码。
+服务名、证书指纹、令牌，以及（开启回退时）同一主机的 `pbd1.` 桌面邀请。computer 的 crate 暂不发布
+（`publish = false`）；`pb-mapper-android-bridge` 随 SDK 发布，因为远程桌面主机依赖它。`pb-mapper`
+中继 CLI 不链接任何采集、输入代码。
 
 ## 回退链
 
@@ -200,39 +202,84 @@ Android 上只有“让 agent 使用这部手机”，见下一节；iOS 上 sta
   电脑）。添加的电脑封存在单独的文件里（macOS 钥匙串、Windows DPAPI；其他平台只保留到本次运行）。
 - 状态变化（本机服务启停、网关启停、列表变化）发 `computerUse` 变更事件。
 
-## Android：无障碍服务（原型）
+## Android：无障碍服务
 
-手机不共享桌面，所以 Android 上的 computer 服务独立运行，GUI 能力来自 App 自带的无障碍服务
-（`ComputerAccessibilityService`）。思路与 RustDesk 控制手机相同（`dispatchGesture` 注入触摸、
+Android 上的 computer 服务经 App 自带的无障碍服务（`PhoneAccessibilityService`，系统设置里名为
+“pb-mapper 远程控制”）看屏幕、操作手机。思路与 RustDesk 控制手机相同（`dispatchGesture` 注入触摸、
 `performGlobalAction` 做返回/主屏幕/最近任务），区别是截图用无障碍服务自己的 `takeScreenshot`
-（Android 11+），不需要 MediaProjection 的录屏授权与前台服务，并且多了控件树：
+（Android 11+），所以 agent 使用这部手机不需要共享屏幕，并且多了控件树。远程桌面主机的 Android 平台用的
+是同一个服务（播放控制者的输入），见 [An Android phone as a host](remote-desktop.md#an-android-phone-as-a-host)
+（英文）：
 
 ```text
-GUI 线程：AndroidComputer ──DeviceCall──▶ Bridge ◀──next / reply── 无障碍服务的工作线程（Kotlin）
-  规划：点击=点按，右键=长按，                 （只拉取）        takeScreenshot · dispatchGesture
-  拖动先停再抬，滚动=避开边缘的反向滑动                          performGlobalAction · InputMethod
-  控件树扁平化与快照                                             getWindows · 节点动作
+GUI 线程：AndroidComputer ──DeviceCall──▶ calls   ◀──next / reply── CallsWorker（PhoneCalls、PhoneTree）
+  规划：点击=点按，右键=长按，             （pb-mapper-android-bridge，  takeScreenshot · dispatchGesture
+  拖动先停再抬，滚动=避开边缘的反向滑动      只拉取）                     performGlobalAction · 输入法连接
+  控件树扁平化与快照            ──Still──▶ capture ◀── 屏幕共享服务（截图回退）   getWindows · 节点动作
 ```
 
-- **规划在 Rust**：`pb-mapper-computer-android` 把鼠标与键盘动作规划成触摸（所有动作先规划，做不到的
-  在动手前就失败），按键组合里单独的 `back`/`escape`、`home`、`recents`、`notifications`、
-  `quick_settings`、`power`、`lock` 是全局动作，其余组合是发给焦点输入框的按键事件（`shift+home`
-  是行首）；控件树按其他主机的规则扁平化（共用角色名、无名包装不占层级、屏幕外节点不列出），快照
-  保留 4 个。它不调用任何系统 API，在所有系统上编译和测试。
-- **Kotlin 只做调用**：服务的工作线程经 JNI（`computer_jni.rs`，与 `desktop_jni.rs` 一样只拉取，
-  Rust 不持有 `JavaVM`）取一个调用、执行、回复。文字与按键在 Android 13+ 走无障碍服务自带的输入法
-  连接（`commitText`、`sendKeyEvent`），更早的系统用 `ACTION_SET_TEXT` 改写整段文字，只支持回车、
-  退格、删除与方向键。手机锁屏时触摸、按键、文字与节点动作都回 `secure_desktop`，不替主人输入
-  密码；截图遇到安全窗口（`FLAG_SECURE`）同样回 `secure_desktop`。
-- **App**：`computer_use_set_host` 打开时以本进程生成的身份发布 `computer:android-<随机>`，经 App
-  配置的 relay（LAN 优先，其次直连）；STATUS 的 `host.accessibility` 说明无障碍服务是否已打开。服务
-  未打开时命令与文件照常可用，GUI 调用回 `permission_denied` 并说明打开路径；卡片给出“打开无障碍
-  设置”和“应用信息”（Android 13+ 侧载安装的 App 要先在应用信息里“允许受限设置”）。
+- **接缝是 `pb-mapper-android-bridge`**：主机与 App 的 Android 服务之间只拉取的队列——`calls`（computer
+  use 的调用，JSON，带回复与截图字节）、`input`（远程桌面控制者的输入，不回复）、`capture`（屏幕共享的
+  采集与编码）。服务的线程取下一件事、做完回报，所以 Rust 不持有 `JavaVM`、不持有 Android context，
+  从不调用 Java；服务离开即断开它的会话，它手上的调用失败。这个 crate 不调用系统 API、不含 JNI，在所有
+  系统上编译和测试。JNI 在 FFI 的 `phone_jni.rs`，即 `PhoneNative.kt` 的静态 native。
+- **两个工作线程**：无障碍服务连上后启动两个线程：`CallsWorker` 一次答一个 agent 的调用（由
+  `PhoneCalls.kt`、`PhoneTree.kt` 调用 Android）；`InputWorker` 播放远程桌面控制者的输入。两者分开，
+  因为遍历控件树或截图可能要几秒，手指不能排在它后面。服务不监听事件、不自行读取任何东西，只做主人启动的
+  主机请求的事。
+- **规划在 Rust**：`pb-mapper-computer-android` 把鼠标与键盘动作规划成触摸，所有动作先规划，做不到的在
+  动手前就失败：点击是 50 ms 的点按，两三次点击在双击时限内连成一个手势；右键是超过手机长按时限的长按；
+  拖动先停再抬，视图读不到甩动速度；滚动是避开屏幕边缘的反向滑动，每格固定距离。同一个请求里按下、移动、
+  松开的按键是一根手指：落在指针处，跟随每次移动，每个等待都停住，松开时抬起；触屏在请求之间按不住任何
+  东西，所以只有按下没有松开的请求被拒绝。指针位置按实际执行完的动作记录，失败的动作不移动它。按键组合里
+  单独的 `back`/`escape`、`home`、`recents`、`notifications`、`quick_settings`、`power`、`lock` 是
+  全局动作，其余组合是发给焦点输入框的按键事件（`shift+home` 是行首，`primary` 是 Ctrl）；控件树按其他
+  主机的规则扁平化（共用角色名、无名包装不占层级、屏幕外节点不列出），快照保留 4 个。
+- **Kotlin 只做调用**：文字与按键在 Android 13+ 走无障碍服务自带的输入法连接（`commitText`、
+  `sendKeyEvent`），不管是哪个 App；更早的系统，以及没有绑定输入框时，用 `ACTION_SET_TEXT` 在选区处
+  改写整段文字，按键只有回车（输入框的动作）、退格与删除可用，方向键需要 Android 13。手机锁屏时触摸、
+  按键、文字与节点动作都回 `secure_desktop`，不替主人输入密码；黑屏但未锁时先点亮屏幕并等它亮起
+  （最多 1.5 秒），因为 Android 会丢弃打在黑屏上的输入。点亮屏幕的两条路见
+  [An Android phone as a host](remote-desktop.md#an-android-phone-as-a-host) 的 “The screen”。
+- **截图回退到屏幕共享**：无障碍服务拍不到（服务没开、Android 拒绝、超时、忙）而主人正在共享屏幕时，
+  截图改从屏幕共享读回一张 JPEG；安全窗口（`FLAG_SECURE`）两条路都回 `secure_desktop`，不回退，屏幕
+  共享对它没有更多权利。
+- **App**：`computer_use_set_host` 打开后，主机跟随自己的开关，与是否共享屏幕无关。它用手机唯一的身份，
+  与远程桌面主机共用，封存在已记住电脑的保险库旁（`phone-identity.bin`，用同一把由 Android Keystore
+  包裹的数据密钥），所以 App 重启后邀请不变。服务名始终是手机自己的
+  `computer:android-<证书指纹前 4 字节的十六进制>`，不随共享屏幕的名字变化（名字是邀请的一部分），所以
+  开始或停止共享屏幕都不会让 agent 手里的邀请失效：
+  - **屏幕未共享**：独立运行，经 App 配置的 relay（LAN 优先，其次直连）。
+  - **屏幕正在共享**：与远程桌面主机并列，用它的 relay 会话；远程桌面主机允许控制时，邀请 `pbc1.`
+    带上它的 `pbd1.`，原生路径被拒时 agent 回退到远程桌面。主人或 Android 结束屏幕共享时，远程桌面
+    主机随之停止，computer 主机重新独立运行。
 
-原型的限制：身份只在本进程内有效，App 重启后 agent 要用新邀请重新添加；没有远程桌面回退；只服务
-默认显示屏，屏幕坐标即其物理像素（随旋转变化）；窗口没有 pid，用窗口 id 或应用名指定；命令以
-`/system/bin/sh` 在 App 的沙箱里运行，相对路径与默认工作目录取决于 App 进程的 `HOME`；尚未在真机上
-验收。
+  主机属于进程而不属于某个 FFI 句柄：Android 可能销毁 App 的窗口（从最近任务划掉）而进程因无障碍服务
+  仍然存活，重新打开 App 时新句柄看到的是同一个主机，能显示它、也能关掉它，不会在旁边再起一个关不掉的。
+  进程被系统杀掉或手机重启后，要再打开一次 App，主机才会按保存的开关重新启动。
+
+  只有服务名、身份、relay 会话、命令与文件开关或所带的桌面邀请变化时才重新启动主机；没能启动的，在保存
+  relay 设置或远程桌面主机变化时再试。STATUS 的 `host.accessibility` 说明无障碍服务是否已打开；未打开时
+  命令与文件照常可用，GUI 调用回 `permission_denied` 并说明打开路径，卡片给出“打开无障碍设置”和“应用
+  信息”（Android 13+ 在商店之外安装的 App 要先在应用信息里“允许受限设置”）。手机只服务 agent、不运行
+  agent：`computer_use_status`、`_set_host`、`_restore` 之外的 op 回 `UNSUPPORTED`，没有网关，也不添加
+  电脑。
+
+限制：只服务默认显示屏，屏幕坐标即其物理像素（随旋转变化）；窗口没有 pid，用窗口 id 或应用名指定；
+只有一根手指，没有双指缩放；安全窗口截不到；命令以 `/system/bin/sh` 在 App 的沙箱里运行，相对路径与
+默认工作目录取决于 App 进程的 `HOME`；更换手机的身份只有一条路：远程桌面卡片“更多”里的“撤销邀请并
+停止共享”，它让远程桌面与 agent 的两份邀请一起失效（两者共用一个身份）；上架 Play 商店需要提交无障碍
+服务的声明。
+
+验证情况：以上都没有在真机上运行过（手边没有设备）。Rust 部分在各系统的单元测试里跑过，手机的服务由
+线程扮演；CI 的 `android-check` 对 FFI 的 Android 构建跑 clippy，并跑 Kotlin 部分的 JVM 单元测试
+（`CallsWorkerTest`、`InputWorkerTest`、`PhoneTextTest` 等，Android 调用全部是假的）；CI 的
+`android-emulator` 在 API 34 模拟器上跑 instrumented 测试，其中 `PhoneEndToEndTest` 用 shell 打开无障碍
+服务，在 App 进程里扮演一个 agent（`phone_probe.rs`）直接调用手机的 computer 后端：`takeScreenshot`
+截图方向正确、点按落在指定位置并以抬起结束、点进输入框后打出的文字到达。模拟器说明不了的：各厂商的
+Android、Android 11/13/15/16、受限设置、`takeScreenshot` 节流的边界、控件树在真实 App 上的表现、截图
+回退到屏幕共享，真机验收步骤见
+[scripts/test/android-host-acceptance.md](../scripts/test/android-host-acceptance.md)（英文）。
 
 ## 权限与限制
 
@@ -287,8 +334,8 @@ macOS 27.0，Apple M6，debug 构建，本机 relay（`--relay-only`），同一
 
 ## 后续
 
-1. Android 原型在真机上验收（手势、`takeScreenshot` 节流、输入法连接、受限设置），把身份存入
-   Android Keystore 让邀请跨重启有效，相对路径落到 App 的文件目录，多显示屏。
+1. Android 在真机上验收（[验收步骤](../scripts/test/android-host-acceptance.md)：手势、`takeScreenshot`
+   节流、输入法连接、受限设置、截图回退），相对路径落到 App 的文件目录，多显示屏。
 2. 在 Windows 设备上验收：UIA 树与动作、`SendInput` 坐标、`--privileged` 回退到 UAC。
 3. App 内 computer 服务尚未在 Windows 设备上实测；App 在 Linux 上的网关与电脑列表尚未实测；
    Windows 后台服务共享桌面时还不能同时提供 computer 服务。

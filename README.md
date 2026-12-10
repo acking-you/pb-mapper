@@ -63,7 +63,7 @@ service appears on a local port. Each connection picks its own path: a shared
   from another computer or a phone, with hardware H.265/H.264 video and real
   keyboard and mouse. Each session is TLS 1.3 pinned to the host's certificate
   by its invitation, so a relay credential alone can neither watch nor
-  control. Windows and macOS computers can be shared
+  control. Windows and macOS computers and Android phones can be shared
   ([what runs where](#remote-desktop)).
 - **One SDK for all of it** — the Rust crate `pb-mapper` carries the tunnels
   and, with its `desktop` feature, the whole remote desktop: a host in a few
@@ -175,18 +175,20 @@ credentials and paths your tunnels already use; the relay needs nothing new.
 The aim is that every device can be controlled from any other. Everything
 above the operating system (the protocol, the session, QoS, the viewer and
 the SDK) is shared; a host adds only its own capture, encoder and input.
-Windows was the first and macOS the second; this is what runs where today:
+Windows was the first, macOS the second and Android the third; this is what
+runs where today:
 
 | Role | Where it runs today |
 | --- | --- |
-| Host | Windows with Media Foundation: GPU H.265 or H.264; the ordinary desktop, or also UAC prompts and the owner's lock screen through the opt-in helper. macOS 12.3 or later, from the app: ScreenCaptureKit into VideoToolbox, with Screen Recording for sharing and Accessibility for control. [1080p view-only measurements on an M3 Pro](docs/benchmarks/2026-11-17-macos-desktop/README.md#november-18-data-path-follow-up) |
+| Host | Windows with Media Foundation: GPU H.265 or H.264; the ordinary desktop, or also UAC prompts and the owner's lock screen through the opt-in helper. macOS 12.3 or later, from the app: ScreenCaptureKit into VideoToolbox, with Screen Recording for sharing and Accessibility for control. [1080p view-only measurements on an M3 Pro](docs/benchmarks/2026-11-17-macos-desktop/README.md#november-18-data-path-follow-up). Android 11 or later, from the app: the screen share drawn into the phone's video encoder, H.265 or H.264, with Android's consent each time and pb-mapper's accessibility service for control; run on an Android 14 emulator in CI, not yet on a phone |
 | Viewer in the app | Every platform decodes H.265/H.264 natively: Windows and Android (run on hardware and in an Android VM), Linux through GStreamer (run in WSL2 only), macOS and iOS through VideoToolbox (hardware decoding tested on an M3 Pro; iOS device testing pending); without a decoder the picture is JPEG, up to 8 FPS |
 | Viewer in the SDK | Any OS, with the decoder you bring |
 
 **In the app:** on the computer to share, open **Remote desktop** and choose
 **Turn on remote control** (or **Share the ordinary desktop only**, without
-the helper) on Windows, or **Share this computer** on a Mac, after allowing
-what the card asks for. Copy the `pbd1.` invitation privately, or
+the helper) on Windows, **Share this computer** on a Mac, after allowing
+what the card asks for, or share **This phone** on Android and agree when
+Android asks. Copy the `pbd1.` invitation privately, or
 show its QR code to a phone: whoever holds it can view, and control is a
 separate permission the host grants. On the other device, choose **Add
 computer** (**Scan to add** or **Paste invitation** on a phone) and
@@ -209,13 +211,15 @@ The API and how to decode are in the SDK's
 helper, the video pipeline and measurements are in
 [docs/remote-desktop.md](docs/remote-desktop.md).
 
-Not yet: hosts on Linux or phones, a Mac's lock screen, audio, clipboard,
-file transfer, and more than one viewer at a time. The hosts are the way to
-every device: each is one backend behind a seam that already exists, and
-[Platforms](docs/remote-desktop.md#platforms) is the guide to writing the
-ones for Linux and Android. The helper's acceptance for UAC prompts
+Not yet: hosts on Linux, iPhones or iPads, a Mac's lock screen, audio,
+clipboard, file transfer, and more than one viewer at a time. The hosts are
+the way to every device: each is one backend behind a seam that already
+exists, and [Platforms](docs/remote-desktop.md#platforms) is the guide to
+writing the one for Linux. The Android host has run on an emulator in CI and on no phone yet; its
+[device acceptance](scripts/test/android-host-acceptance.md) is
+outstanding, as is the helper's acceptance for UAC prompts
 under Windows' default secure-desktop policy, and for password entry on a
-locked screen, is still outstanding.
+locked screen.
 
 ## SDKs
 
