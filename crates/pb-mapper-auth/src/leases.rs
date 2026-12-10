@@ -333,12 +333,6 @@ impl Leases {
         due.len() as u64
     }
 
-    /// How many keys the schedule still has an entry for.
-    #[cfg(test)]
-    pub(super) fn tracked_keys(&self) -> usize {
-        self.stages.len()
-    }
-
     /// Replaces the whole schedule, running every callback the old one held.
     /// The new one starts at the wall clock's second `now`, which may be
     /// behind the old one's: nothing is on it yet.

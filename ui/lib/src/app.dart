@@ -111,6 +111,7 @@ class _PbMapperAppState extends State<PbMapperApp> with WindowListener {
     api: widget.api.desktop,
     changes: widget.changes ?? PbMapperService.changeStream,
     hostView: _store.desktop.hostView,
+    unlockVault: _store.unlockPhoneIdentity,
   );
   late final AppPrefs _prefs = widget.prefs ?? AppPrefs();
   late final ViewerPrefs _viewerPrefs = widget.viewerPrefs ?? ViewerPrefs();

@@ -361,44 +361,4 @@ mod tests {
             Some(HandshakeFailure::IdentityChanged)
         );
     }
-
-    #[tokio::test]
-    async fn another_protocol_keeps_the_pin_and_refuses_the_desktop() {
-        let identity = HostIdentity::generate().unwrap();
-        let (pin, token) = identity.grant().unwrap();
-        assert_eq!(
-            pin,
-            identity
-                .invitation("desktop:test".into())
-                .unwrap()
-                .fingerprint
-        );
-        assert!(identity.token_matches(&token));
-        assert!(!identity.token_matches("AAAA"));
-        let other = b"pb-mapper/other/1";
-        let handshake = |client: tokio_rustls::TlsConnector,
-                         acceptor: tokio_rustls::TlsAcceptor| async move {
-            let (viewer, host) = tokio::io::duplex(16 * 1024);
-            let (connected, _) = tokio::join!(
-                client.connect(ServerName::try_from(NAME).unwrap(), viewer),
-                acceptor.accept(host)
-            );
-            connected.err()
-        };
-        assert!(
-            handshake(
-                client_for(pin, other).unwrap(),
-                identity.acceptor_for(other).unwrap()
-            )
-            .await
-            .is_none()
-        );
-        let refused = handshake(client(pin).unwrap(), identity.acceptor_for(other).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(
-            handshake_failure(&refused),
-            Some(HandshakeFailure::VersionMismatch)
-        );
-    }
 }

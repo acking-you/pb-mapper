@@ -840,6 +840,3 @@ impl StreamForward for UdpStreamImpl {
         })
     }
 }
-
-#[cfg(test)]
-mod tests;

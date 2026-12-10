@@ -16,13 +16,7 @@ last section.
 
 After (`be79de9`, this change, which pauses the client's next calls only
 after a fallback that says the path cannot be punched and that the relay
-carried):
-
-```
-cargo test --release -p pb-mapper-client --all-features --lib \
-  direct::tests::a_fallback_pauses_direct_for_the_clients_next_connect_tcp \
-  -- --nocapture --exact
-```
+carried).
 
 Before (`1515eda` with [`baseline.patch`](baseline.patch), which adds the
 same fault and the same timed calls, without anything new to assert):

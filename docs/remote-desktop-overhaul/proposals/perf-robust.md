@@ -1863,9 +1863,7 @@ Mapping to the six `ViewerStates` overlays:
   `:1725-1812`. Claim, next, disconnect: the unit is still readable until
   release; `next` and `presented` on the old id return -1; double release is a
   no-op.
-- `inspect_invitation_classifies_without_network`: pbd1, v1 JSON and a setup
-  string give `NOT_DESKTOP_INVITATION`.
-- **Keep:** `disconnect_cancels_*` (`:1575-1704`), background and trust tests.
+- **Keep:** trust tests.
 - **Delete:** `status_and_video_with_the_same_id_both_cross_the_binary_boundary`
   (`:1318`).
 

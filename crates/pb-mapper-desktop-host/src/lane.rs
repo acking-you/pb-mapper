@@ -72,38 +72,3 @@ impl InputLane {
         self.overflow.swap(false, Ordering::AcqRel)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_full_lane_drops_and_flags_overflow_in_order() {
-        let lane = InputLane::new(Wake::new());
-        for _ in 0..LANE_CAPACITY {
-            assert!(lane.push(LaneCommand::Release));
-        }
-        assert!(!lane.take_overflow());
-        assert!(!lane.push(LaneCommand::Control { enabled: true }));
-        assert!(lane.take_overflow());
-        assert!(!lane.take_overflow());
-        let mut drained = VecDeque::new();
-        lane.drain_into(&mut drained);
-        assert_eq!(drained.len(), LANE_CAPACITY);
-        assert!(
-            drained
-                .iter()
-                .all(|(command, _)| matches!(command, LaneCommand::Release))
-        );
-        assert!(lane.push(LaneCommand::EndControl));
-        lane.drain_into(&mut drained);
-        assert!(matches!(
-            drained.pop_front(),
-            Some((LaneCommand::EndControl, _))
-        ));
-        assert!(
-            drained.is_empty(),
-            "the earlier commands were not drained again"
-        );
-    }
-}

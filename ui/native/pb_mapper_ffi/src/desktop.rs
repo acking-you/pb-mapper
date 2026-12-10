@@ -22,6 +22,10 @@ use std::sync::atomic::AtomicU64;
 
 mod background;
 mod host;
+// What only a phone's hosts need. It names no Android API, so every
+// platform builds and tests it.
+#[cfg(any(target_os = "android", test))]
+pub(crate) mod phone;
 mod power;
 pub(crate) mod trust;
 mod viewer;
@@ -30,17 +34,25 @@ use background::{
     BackgroundCache, BackgroundVerb, HelperVerb, background_action, enable_host, helper_action,
     revoke_background, start_background,
 };
-#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+#[cfg(any(
+    target_os = "macos",
+    windows,
+    target_os = "linux",
+    target_os = "android"
+))]
 pub(crate) use host::DesktopShare;
-#[cfg(all(test, any(target_os = "macos", windows)))]
+#[cfg(any(target_os = "android", all(test, any(target_os = "macos", windows))))]
 pub(crate) use host::HostRelay;
+// A phone's computer use reads it as a share; its tests build one.
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) use host::LocalShare;
+#[cfg(any(target_os = "macos", windows, target_os = "android"))]
+pub(crate) use host::RelayIdentity;
 use host::{
     HostChange, HostSlot, HostStart, Start, host_end_session, host_permission, host_restore,
     host_restore_display_mode, host_status, host_stop, restart_host, revoke_trust_with_background,
     start_local, trust_status,
 };
-#[cfg(any(target_os = "macos", windows))]
-pub(crate) use host::{LocalShare, RelayIdentity};
 pub(crate) use viewer::Connected;
 use viewer::{ConnectRequest, Live, PendingConnect, connect_request, inspection, invitation_error};
 pub use viewer::{
@@ -65,6 +77,10 @@ pub(crate) struct DesktopState {
     /// The settings' relay scope as last read, for a status poll that finds
     /// the settings locked: it never waits for them.
     relay: parking_lot::Mutex<Option<RelayScope>>,
+    /// A phone's host is stopped when its screen share ends
+    /// (`phone::follow_screen_share`): set once for this state.
+    #[cfg(any(target_os = "android", test))]
+    share_followed: std::sync::atomic::AtomicBool,
 }
 /// The relay and credential namespace the settings name: where a host
 /// started now is published, and what `matches_relay` compares with.
@@ -360,10 +376,36 @@ fn capabilities_json(support: desktop::HostSupport) -> Value {
     })
 }
 
-/// The `capabilities` op: what this computer can do, its displays and the
-/// helper's state.
-async fn capabilities() -> Result<Value, CtlError> {
-    blocking(|| {
+/// The name a host on this device is shared under unless its owner gives
+/// another. A phone's own: its host name is `localhost`, so the app could
+/// tell no two phones apart by it. `None` elsewhere: the app names the
+/// computer by its host name.
+#[cfg(target_os = "android")]
+async fn default_service(handle: &PbMapperHandle) -> Option<String> {
+    let directory = handle.state.lock().await.desktop_config_dir();
+    let named = blocking(move || {
+        let identities = phone::identities(&directory)?;
+        phone::default_name(&identities.screen)
+    })
+    .await;
+    match named {
+        Ok(Ok(name)) => Some(format!("desktop:{name}")),
+        Ok(Err(failure)) | Err(failure) => {
+            tracing::warn!(event = "phone_name_unavailable", %failure);
+            None
+        }
+    }
+}
+#[cfg(not(target_os = "android"))]
+async fn default_service(_: &PbMapperHandle) -> Option<String> {
+    None
+}
+
+/// The `capabilities` op: what this computer can do, its displays, the
+/// helper's state and, on a phone, the name it is shared under by default.
+async fn capabilities(handle: &PbMapperHandle) -> Result<Value, CtlError> {
+    let default_service = default_service(handle).await;
+    blocking(move || {
         // The app's first question: once per process, put back a
         // display mode a host of this app left changed when it died.
         static RECOVERED: std::sync::Once = std::sync::Once::new();
@@ -382,6 +424,7 @@ async fn capabilities() -> Result<Value, CtlError> {
             "helper": helper,
             "displays": displays.as_ref().ok(),
             "message": displays.err().map(|e| e.to_string()),
+            "default_service": default_service,
         })
     })
     .await
@@ -389,7 +432,7 @@ async fn capabilities() -> Result<Value, CtlError> {
 
 async fn call(handle: &PbMapperHandle, request: Request) -> Result<Value, CtlError> {
     match request {
-        Request::Capabilities => capabilities().await,
+        Request::Capabilities => capabilities(handle).await,
         Request::SetKeepAwake { enabled } => power::set_keep_awake(handle, enabled).await,
         Request::HelperAction { action } => helper_action(handle, action).await,
         Request::TrustStatus => trust_status(handle).await,

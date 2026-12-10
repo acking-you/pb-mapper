@@ -4,6 +4,23 @@ Rules for changing this repository. `CLAUDE.md` is a symlink to this file.
 [docs/architecture.md](docs/architecture.md) maps the code;
 [docs/README.md](docs/README.md) indexes the design docs.
 
+## Iron rules
+These two hold for every change, and a change that breaks either is not
+done.
+- **Core tests only.** A test exists only where it shows a core capability
+  working end to end, or is the one check of a decision that security or
+  compatibility rests on: a credential, token or certificate pin refused, a
+  wire format an older peer reads, a default every entry point shares.
+  Nothing else is written and nothing else is kept. Edge cases, wording,
+  helpers, layouts, timing, input matrices and a second test of what one
+  already shows are deleted, with the support code, fixtures and
+  dev-dependencies only they used. A bug fix adds a test only when the bug
+  was in one of those core paths.
+- **Crates first.** A subsystem, platform backend or reusable component is
+  a workspace crate of its own, never a `mod` grown inside an existing one
+  (the rule is under Rust). Code that is added is split that way before it
+  is merged, not after.
+
 ## Subagents
 - Run subagents, workflow agents and delegated sessions on a cheap, practical
   model (Claude Opus 5.5 rather than Claude Fable 5.2, for example) unless the
@@ -32,14 +49,18 @@ Rules for changing this repository. `CLAUDE.md` is a symlink to this file.
   what ships only the FFI enables it.
 - The desktop names an operating system's API only under
   `crates/pb-mapper-desktop-host/src/platform/<os>/`, chosen at compile time
-  (Windows and macOS today): capture, encoding, input, cursor and display
-  modes all go there. The host's desktop thread (thread C) calls its
+  (Windows, macOS and Android today): capture, encoding, input, cursor and
+  display modes all go there. Android's platform names none but a system
+  property: the app's services (Kotlin) make every Android call, pulling
+  their work through `pb-mapper-android-bridge` (no OS API, no JNI) by
+  the natives of `pb-mapper-android-jni`, and Rust never calls into Java. The host's desktop thread (thread C) calls its
   `Backend` statically (`Engine<B: Backend>`); add no dynamic dispatch per
   frame or per input.
 - Computer use sits beside the desktop. The served machine is
   `pb-mapper-computer-host` (the service and its one GUI thread) over
   `pb-mapper-computer-backend` (the seam each OS fills:
-  `pb-mapper-computer-mac`, `pb-mapper-computer-win`) and
+  `pb-mapper-computer-mac`, `pb-mapper-computer-win`,
+  `pb-mapper-computer-android`) and
   `pb-mapper-computer-shell` (commands, jobs, files, process trees). The
   controller is `pb-mapper-computer-agent` (its fallback chain) over
   `pb-mapper-computer-ocr`; above it `pb-mapper-computer-fleet` (the
@@ -51,15 +72,23 @@ Rules for changing this repository. `CLAUDE.md` is a symlink to this file.
   (`pb-mapper/computer/1`), and the agent's fallback is an ordinary desktop
   viewer. Only the mac, win, ocr and shell crates (the latter in
   `process/`) name an OS API, and every GUI call runs on the host's one GUI
-  thread. `pb-mapper-computer-gateway` (above the MCP crate) serves a
-  fleet to local agents over MCP and REST, on the loopback addresses only
-  (127.0.0.1 and ::1, both held), behind a bearer token, refusing foreign
-  Host and Origin headers. It ships
+  thread. The Android backend names none: it plans, and the app's
+  accessibility service makes Android's calls, pulling each through
+  `pb-mapper-android-bridge`, which the desktop host's Android platform
+  shares. `pb-mapper-computer-gateway` (above the
+  MCP crate) serves a fleet to local agents over MCP and REST, on the
+  loopback addresses only (127.0.0.1 and ::1, both held), behind a bearer
+  token, refusing foreign Host and Origin headers. It ships
   in the app (the FFI's `computer_use_*` desktop ops) and as the
   `pb-mapper-computer` binary (`pb-mapper-computer-cli`), never through the
-  relay CLI. The app's computer-use host shares its desktop host's identity
-  and token, so it runs only beside the app's own desktop host with control
-  allowed, and stops with it, before any op that withdraws that control.
+  relay CLI. On a computer the app's computer-use host shares its desktop
+  host's identity and token, so it runs only beside the app's own desktop
+  host with control allowed, and stops with it, before any op that
+  withdraws that control. On Android the phone keeps two identities, its
+  shared screen's and its agents', so an invitation to the screen opens
+  nothing an agent may do; the computer-use host follows its own switch,
+  beside the desktop host while the screen is shared and alone otherwise,
+  and carries the desktop's invitation only while that host allows control.
 - The app calls Rust through `ui/native/pb_mapper_ffi`, the Flutter C ABI. A
   call changes on every side at once: the Rust export, the Dart lookup, the
   client interface, its implementation and the test fake. A new relay or
@@ -190,11 +219,21 @@ run.
   `sudo python3 scripts/test_nat_traversal.py --binary target/debug/pb-mapper`.
 - Platform code: the Windows host and helper compile, lint and test only on
   Windows (`-p 'pb-mapper-desktop*' -p pb-mapper-ffi --all-features`). The
-  Android JNI is linted only by
-  `cargo ndk -t arm64-v8a clippy -p pb-mapper-ffi --locked -- -D warnings`;
-  its Kotlin side is tested by `./gradlew :app:testDebugUnitTest` in
-  `ui/android`, once `flutter build apk --config-only` in `ui/` has written
-  the git-ignored `gradlew`.
+  Android host's Rust is tested on every OS against services played by
+  threads; its Android build and the JNI are linted only by
+  `cargo ndk -t arm64-v8a clippy -p pb-mapper-ffi --locked -- -D warnings`,
+  and once more with `--features phone-probe`.
+  The Kotlin side's JVM test (the vault key's wrapping; Android itself
+  faked) runs with
+  `./gradlew :app:testDebugUnitTest` in `ui/android`, once
+  `flutter build apk --config-only` in `ui/` has written the git-ignored
+  `gradlew`. What calls Android runs in the instrumented tests
+  (`./gradlew :app:connectedDebugAndroidTest`, on a device or an emulator;
+  CI's `android-emulator`): `PhoneEndToEndTest` needs the library built for
+  the device's ABI into `ui/native/android` with `--features phone-probe`,
+  which no release enables, and skips without it. An emulator's encoder
+  and GPU are software: a phone is checked by
+  `scripts/test/android-host-acceptance.md`.
 - Node: `cd js && bun install --frozen-lockfile && bun run build:release &&
   bun test`. The end-to-end cases need `cargo build --bin pb-mapper` and skip
   silently without it; on Windows point `PB_MAPPER_BIN` at the `.exe`. The
@@ -208,8 +247,10 @@ run.
   `python -m unittest discover -s scripts/release -p 'test_*.py'`.
 
 ## Testing
-- Cover core capabilities and real failure, state and security boundaries;
-  avoid wording, glue and repetitive input matrices.
+- Core tests only, the first iron rule: one test for each core capability,
+  end to end, and one for each security or compatibility decision. Before
+  writing a test, name the capability or the decision it is the check of;
+  if an existing test already is, write none.
 - Integration tests build their own relay and tunnels with `pb-mapper-testkit`
   and need no environment setup. Prefer keeping a bound socket over
   `reserve_addr`. Wait on readiness, not sleeps.

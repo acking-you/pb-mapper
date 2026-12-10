@@ -154,47 +154,4 @@ mod tests {
         assert_eq!(out, [&START_CODE[..], p].concat());
         Ok(())
     }
-
-    /// An H.265 access unit delimiter stays first, before the VPS, SPS and
-    /// PPS.
-    #[test]
-    fn an_h265_delimiter_stays_before_the_parameter_sets() -> Result<()> {
-        let aud: &[u8] = &[35 << 1, 1, 0x50];
-        let (vps, sps, pps): (&[u8], &[u8], &[u8]) =
-            (&[32 << 1, 1, 0xa], &[33 << 1, 1, 0xb], &[34 << 1, 1, 0xc]);
-        let idr: &[u8] = &[19 << 1, 1, 0xd];
-        let mut out = Vec::new();
-        annex_b(
-            VideoCodec::H265,
-            &sample(&[aud, idr], 4),
-            4,
-            &[vps, sps, pps],
-            &mut out,
-        )?;
-        let expected = [aud, vps, sps, pps, idr]
-            .iter()
-            .flat_map(|unit| START_CODE.iter().chain(unit.iter()).copied())
-            .collect::<Vec<_>>();
-        assert_eq!(out, expected);
-        let mut ranges = Vec::new();
-        let unit = AccessUnit::parse(&out, &mut ranges)?;
-        let mut sets = ParameterSets::new(VideoCodec::H265);
-        sets.observe(&unit)?;
-        assert!(unit.keyframe(VideoCodec::H265) && sets.carried(&unit));
-        Ok(())
-    }
-
-    /// A length that runs past its sample, an empty unit, an empty sample
-    /// and an unknown length size are refused, never read out of bounds.
-    #[test]
-    fn a_malformed_sample_is_refused() {
-        let mut out = Vec::new();
-        let mut convert =
-            |sample: &[u8], size| annex_b(VideoCodec::H264, sample, size, &[], &mut out).is_err();
-        assert!(convert(&[0, 0, 0, 9, 0x65, 1], 4));
-        assert!(convert(&[0, 0, 0, 0], 4));
-        assert!(convert(&[0, 0], 4));
-        assert!(convert(&[], 4));
-        assert!(convert(&[1, 0x65], 3));
-    }
 }

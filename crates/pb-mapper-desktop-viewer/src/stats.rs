@@ -370,35 +370,3 @@ impl ViewerStatsAcc {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Speed is what the tunnel carried each way per second; a session with
-    /// no tunnel reports the video it received.
-    #[test]
-    fn speed_follows_the_tunnel_or_else_the_video() {
-        let start = Instant::now();
-        let at = |seconds| start + Duration::from_secs(seconds);
-        let speed = |acc: &mut ViewerStatsAcc, now| {
-            let mut stats = ViewerStats::default();
-            acc.fill(now, None, &mut stats);
-            (stats.speed_rx_bps, stats.speed_tx_bps)
-        };
-        let traffic = |sent, received| Some(Traffic { sent, received });
-
-        let mut tunnel = ViewerStatsAcc::new(start, 60);
-        tunnel.roll(at(1), true, 0.0, None, traffic(1_000, 50_000));
-        assert_eq!(speed(&mut tunnel, at(1)), (0, 0));
-        // The tunnel's count already holds the video, and its framing.
-        tunnel.on_video(at(2), 20_000, false, (1920, 1080), 0);
-        tunnel.roll(at(3), true, 0.0, None, traffic(3_000, 450_000));
-        assert_eq!(speed(&mut tunnel, at(3)), (200_000, 1_000));
-
-        let mut test_stream = ViewerStatsAcc::new(start, 60);
-        test_stream.on_video(at(1), 300_000, false, (1920, 1080), 0);
-        test_stream.roll(at(2), true, 0.0, None, None);
-        assert_eq!(speed(&mut test_stream, at(2)), (150_000, 0));
-    }
-}

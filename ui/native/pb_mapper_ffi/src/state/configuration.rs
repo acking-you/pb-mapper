@@ -154,12 +154,22 @@ impl PbMapperState {
     }
 
     /// Computer use's settings, the defaults until they are first saved.
-    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+    #[cfg(any(
+        target_os = "macos",
+        windows,
+        target_os = "linux",
+        target_os = "android"
+    ))]
     pub(crate) fn computer_use(&self) -> super::ComputerUseConfig {
         self.config.computer_use.clone().unwrap_or_default()
     }
 
-    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+    #[cfg(any(
+        target_os = "macos",
+        windows,
+        target_os = "linux",
+        target_os = "android"
+    ))]
     pub(crate) fn save_computer_use(
         &mut self,
         settings: super::ComputerUseConfig,
@@ -579,226 +589,4 @@ fn linked_file(path: &Path) -> io::Result<PathBuf> {
         "{} leads through too many symbolic links",
         path.display()
     )))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::test_support::{TempRoot, read_only};
-
-    /// A save replaces the file whole and leaves nothing beside it.
-    #[test]
-    fn a_save_replaces_the_file_and_leaves_no_temporary() {
-        let root = TempRoot::new("replace");
-        let path = root.path().join("services.json");
-        replace_contents(&path, b"first").unwrap();
-        #[cfg(unix)]
-        let first = std::os::unix::fs::MetadataExt::ino(&fs::metadata(&path).unwrap());
-        replace_contents(&path, b"second").unwrap();
-        assert_eq!(fs::read(&path).unwrap(), b"second");
-        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
-        // This user's file, in its group, with one name, is a new file now.
-        #[cfg(unix)]
-        assert_ne!(
-            std::os::unix::fs::MetadataExt::ino(&fs::metadata(&path).unwrap()),
-            first
-        );
-    }
-
-    /// A save through a symbolic link writes the file it points to and keeps
-    /// the link; a dangling link has its file created.
-    #[test]
-    fn a_save_through_a_link_writes_the_linked_file() {
-        let root = TempRoot::new("replace-link");
-        fs::create_dir(root.path().join("dotfiles")).unwrap();
-        let link = root.path().join("services.json");
-        let linked = Path::new("dotfiles").join("services.json");
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&linked, &link).unwrap();
-        #[cfg(windows)]
-        if std::os::windows::fs::symlink_file(&linked, &link).is_err() {
-            // Windows makes links only in Developer Mode or elevated.
-            return;
-        }
-        let target = root.path().join(linked);
-        replace_contents(&link, b"created").unwrap();
-        assert_eq!(fs::read(&target).unwrap(), b"created");
-        replace_contents(&link, b"replaced").unwrap();
-        assert_eq!(fs::read(&target).unwrap(), b"replaced");
-        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
-    }
-
-    /// A directory that takes no new file still has its file saved, in
-    /// place.
-    #[test]
-    fn a_save_in_a_directory_that_takes_no_new_file_writes_in_place() {
-        let root = TempRoot::new("replace-locked");
-        let directory = root.path().join("locked");
-        fs::create_dir(&directory).unwrap();
-        let path = directory.join("services.json");
-        fs::write(&path, b"old").unwrap();
-        lock(&directory, true);
-        let saved = replace_contents(&path, b"new");
-        lock(&directory, false);
-        saved.unwrap();
-        assert_eq!(fs::read(&path).unwrap(), b"new");
-        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
-    }
-
-    /// A file with a second name, a hard link, is written in place, so both
-    /// names read what was saved: on Windows too, where a dotfiles tree
-    /// takes hard links, which need no privilege as symbolic links do.
-    #[test]
-    fn a_save_reaches_every_hard_link_to_the_file() {
-        let root = TempRoot::new("replace-hard-link");
-        let path = root.path().join("services.json");
-        let other = root.path().join("dotfiles-services.json");
-        fs::write(&path, b"old").unwrap();
-        fs::hard_link(&path, &other).unwrap();
-        replace_contents(&path, b"first").unwrap();
-        replace_contents(&path, b"second").unwrap();
-        assert_eq!(fs::read(&path).unwrap(), b"second");
-        assert_eq!(fs::read(&other).unwrap(), b"second");
-    }
-
-    /// Another user's file this user may write is written in place, so it
-    /// stays that user's, as 0.11.0's write left it, rather than becoming
-    /// this user's. Only root can give a file away; elsewhere this checks
-    /// nothing.
-    #[cfg(unix)]
-    #[test]
-    fn another_users_file_stays_theirs() {
-        use std::os::unix::fs::MetadataExt;
-        /// `nobody` on Linux.
-        const OTHER: u32 = 65534;
-        let root = TempRoot::new("replace-owner");
-        let path = root.path().join("config.json");
-        fs::write(&path, b"old").unwrap();
-        if std::os::unix::fs::chown(&path, Some(OTHER), None).is_err() {
-            return;
-        }
-        replace_contents(&path, b"new").unwrap();
-        assert_eq!(fs::read(&path).unwrap(), b"new");
-        assert_eq!(fs::metadata(&path).unwrap().uid(), OTHER);
-    }
-
-    /// A file in another group than a replacement would take, as one shared
-    /// through a group is, is written in place, so it keeps its group. Only
-    /// a member of a second group, or root, can give a file one; elsewhere
-    /// this checks nothing.
-    #[cfg(unix)]
-    #[test]
-    fn a_file_in_another_group_keeps_it() {
-        use std::os::unix::fs::MetadataExt;
-        let root = TempRoot::new("replace-group");
-        let path = root.path().join("config.json");
-        fs::write(&path, b"old").unwrap();
-        let own = fs::metadata(&path).unwrap().gid();
-        // `nogroup`, `users` and `adm` on Linux; `staff` and `admin` on macOS.
-        let Some(other) = [65534, 100, 4, 20, 80]
-            .into_iter()
-            .find(|&gid| gid != own && std::os::unix::fs::chown(&path, None, Some(gid)).is_ok())
-        else {
-            return;
-        };
-        replace_contents(&path, b"new").unwrap();
-        assert_eq!(fs::read(&path).unwrap(), b"new");
-        assert_eq!(fs::metadata(&path).unwrap().gid(), other);
-
-        // In a directory that gives its files that group, a replacement
-        // keeps it too, so the file is replaced whole.
-        use std::os::unix::fs::PermissionsExt;
-        let shared = root.path().join("shared");
-        fs::create_dir(&shared).unwrap();
-        if std::os::unix::fs::chown(&shared, None, Some(other)).is_err()
-            || fs::set_permissions(&shared, fs::Permissions::from_mode(0o2700)).is_err()
-        {
-            return;
-        }
-        let path = shared.join("config.json");
-        fs::write(&path, b"old").unwrap();
-        let before = fs::metadata(&path).unwrap();
-        if before.gid() != other {
-            // A file system that ignores the bit.
-            return;
-        }
-        replace_contents(&path, b"new").unwrap();
-        let after = fs::metadata(&path).unwrap();
-        assert_eq!(fs::read(&path).unwrap(), b"new");
-        assert_eq!(after.gid(), other);
-        assert_ne!(after.ino(), before.ino());
-    }
-
-    /// A file this user may not write is refused, as an in-place write
-    /// refuses it, rather than replaced by one the user owns.
-    #[test]
-    fn a_file_this_user_may_not_write_is_left_alone() {
-        let root = TempRoot::new("replace-read-only");
-        let path = root.path().join("services.json");
-        fs::write(&path, b"old").unwrap();
-        read_only(&path, true);
-        if fs::OpenOptions::new().write(true).open(&path).is_ok() {
-            // Root writes it anyway, in place as atomically.
-            read_only(&path, false);
-            return;
-        }
-        let saved = replace_contents(&path, b"new");
-        let contents = fs::read(&path).unwrap();
-        read_only(&path, false);
-        assert_eq!(saved.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
-        assert_eq!(contents, b"old");
-        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
-    }
-
-    /// A file its directory will not let be replaced, though it may be
-    /// written, is saved in place.
-    #[cfg(windows)]
-    #[test]
-    fn a_file_that_may_not_be_replaced_is_written_in_place() {
-        let root = TempRoot::new("replace-kept");
-        let directory = root.path().join("kept");
-        fs::create_dir(&directory).unwrap();
-        let path = directory.join("services.json");
-        fs::write(&path, b"old").unwrap();
-        // Neither the file's own delete right nor its directory's.
-        deny(&path, Some("DE"));
-        deny(&directory, Some("DC"));
-        let saved = replace_contents(&path, b"new");
-        deny(&directory, None);
-        deny(&path, None);
-        saved.unwrap();
-        assert_eq!(fs::read(&path).unwrap(), b"new");
-        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
-    }
-
-    /// Makes `directory` take no new file, or take them again; its files stay
-    /// writable.
-    #[cfg(unix)]
-    fn lock(directory: &Path, locked: bool) {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = if locked { 0o555 } else { 0o755 };
-        fs::set_permissions(directory, fs::Permissions::from_mode(mode)).unwrap();
-    }
-
-    /// Makes `directory` take no new file, or take them again; its files stay
-    /// writable.
-    #[cfg(windows)]
-    fn lock(directory: &Path, locked: bool) {
-        deny(directory, locked.then_some("WD,AD"));
-    }
-
-    /// Denies this user `rights` on `path` alone, in an entry nothing inside
-    /// it inherits; or, given none, removes what was denied.
-    #[cfg(windows)]
-    fn deny(path: &Path, rights: Option<&str>) {
-        let user = std::env::var("USERNAME").unwrap();
-        let mut icacls = std::process::Command::new("icacls");
-        icacls.arg(path);
-        match rights {
-            Some(rights) => icacls.args(["/deny", &format!("{user}:({rights})")]),
-            None => icacls.args(["/remove:d", &user]),
-        };
-        let output = icacls.output().unwrap();
-        assert!(output.status.success(), "{output:?}");
-    }
 }

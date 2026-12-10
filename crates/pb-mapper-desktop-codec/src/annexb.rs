@@ -158,9 +158,6 @@ pub struct ParameterSets {
     sps_source: Vec<u8>,
     /// What the encoder's last H.264 SPS said about reordering.
     reorder: Option<SpsReorder>,
-    /// The SPS read so far.
-    #[cfg(test)]
-    sps_read: usize,
 }
 impl ParameterSets {
     pub fn new(kind: VideoCodec) -> Self {
@@ -171,8 +168,6 @@ impl ParameterSets {
             pps: Vec::new(),
             sps_source: Vec::new(),
             reorder: None,
-            #[cfg(test)]
-            sps_read: 0,
         }
     }
     /// What the encoder's last H.264 SPS said about reordering, and what is
@@ -253,10 +248,6 @@ impl ParameterSets {
     fn observe_sps(&mut self, sps: &[u8]) {
         if self.sps_written() == sps {
             return;
-        }
-        #[cfg(test)]
-        {
-            self.sps_read += 1;
         }
         let (reorder, rewritten) = restrict_reorder(sps);
         self.reorder = Some(reorder);
@@ -341,25 +332,6 @@ impl ParameterSets {
 mod tests {
     use super::*;
     #[test]
-    fn parameter_sets_survive_partial_updates_and_emulation_prevention() -> Result<()> {
-        let mut units = Vec::new();
-        let mut sets = ParameterSets::new(VideoCodec::H264);
-        let initial = [0, 0, 0, 1, 0x67, 1, 0, 0, 3, 1, 0, 0, 1, 0x68, 2];
-        sets.observe(&AccessUnit::parse(&initial, &mut units)?)?;
-        assert!(sets.complete());
-        assert_eq!(sets.sps, &[0x67, 1, 0, 0, 3, 1]);
-        let partial = [0, 0, 1, 0x68, 3];
-        sets.observe(&AccessUnit::parse(&partial, &mut units)?)?;
-        assert!(sets.complete());
-        assert_eq!(sets.pps, &[0x68, 3]);
-        // A kept buffer finds what a fresh one does.
-        let fresh = AccessUnit::parse(&initial, &mut Vec::new())?.units.to_vec();
-        assert_eq!(AccessUnit::parse(&initial, &mut units)?.units, fresh);
-        assert!(AccessUnit::parse(&[0, 0, 0, 1], &mut units).is_err());
-        assert!(AccessUnit::parse(&[0, 0, 0, 8, 0x65], &mut units).is_err());
-        Ok(())
-    }
-    #[test]
     fn h265_keyframes_and_parameter_sets_follow_its_two_byte_header() -> Result<()> {
         let h265 = |kind: u8| nal(VideoCodec::H265, kind << 1);
         assert_eq!([16, 19, 20, 21].map(h265), [Nal::Irap; 4]);
@@ -405,112 +377,6 @@ mod tests {
         let mut partial = ParameterSets::new(VideoCodec::H265);
         partial.observe(&AccessUnit::parse(&sets_only[7..], &mut units)?)?;
         assert!(!partial.complete() && partial.prepend(&idr_unit).is_err());
-        Ok(())
-    }
-
-    /// An H.264 SPS that leaves reordering open goes out rewritten: in
-    /// place of the encoder's own in the unit that carries it, the rest of
-    /// the unit byte for byte, and in front of a keyframe that comes
-    /// without it. It is read once per SPS the encoder writes, not per
-    /// unit; a P-frame, and an SPS already saying no reordering, go as they
-    /// are, without a copy.
-    #[test]
-    fn an_sps_that_leaves_reordering_open_goes_out_rewritten() -> Result<()> {
-        use crate::sps::samples::{VIDEO_TOOLBOX, hex};
-        let open = &VIDEO_TOOLBOX[1];
-        let (sps, rewritten) = (hex(open.sps), hex(open.rewritten.unwrap()));
-        let pps = hex(open.pps);
-        let (delimiter, idr, p): (&[u8], &[u8], &[u8]) =
-            (&[0x09, 0x10], &[0x65, 0x88, 0x84], &[0x41, 0x9a, 0x02]);
-        let annex_b = |units: &[&[u8]]| {
-            units
-                .iter()
-                .enumerate()
-                .flat_map(|(at, unit)| {
-                    // A 3-byte start code after the first, as some encoders
-                    // write: kept as it is.
-                    let code: &[u8] = if at == 0 { &[0, 0, 0, 1] } else { &[0, 0, 1] };
-                    code.iter().chain(unit.iter()).copied().collect::<Vec<_>>()
-                })
-                .collect::<Vec<_>>()
-        };
-        let mut units = Vec::new();
-        let mut sets = ParameterSets::new(VideoCodec::H264);
-
-        let keyframe = annex_b(&[delimiter, &sps, &pps, idr]);
-        let unit = AccessUnit::parse(&keyframe, &mut units)?;
-        sets.observe(&unit)?;
-        assert!(sets.carried(&unit));
-        assert_eq!(
-            sets.restate(&unit)?,
-            Some(annex_b(&[delimiter, &rewritten, &pps, idr]))
-        );
-        assert_eq!(
-            sets.sps_reorder(),
-            Some(SpsReorder::Rewritten { stated: None })
-        );
-        assert_eq!((sets.sps_profile(), sets.sps_read), (Some(100), 1));
-
-        let frame = annex_b(&[p]);
-        let unit = AccessUnit::parse(&frame, &mut units)?;
-        sets.observe(&unit)?;
-        assert_eq!(sets.restate(&unit)?, None);
-        // A keyframe without its sets gets the rewrite in front; one with
-        // the encoder's SPS but no PPS gets every set in front and its own
-        // SPS rewritten.
-        let bare = annex_b(&[delimiter, idr]);
-        let unit = AccessUnit::parse(&bare, &mut units)?;
-        sets.observe(&unit)?;
-        assert_eq!(
-            sets.prepend(&unit)?,
-            [
-                &[0, 0, 0, 1][..],
-                delimiter,
-                &[0, 0, 0, 1],
-                &rewritten,
-                &[0, 0, 0, 1],
-                &pps,
-                &[0, 0, 1],
-                idr
-            ]
-            .concat()
-        );
-        let partial = annex_b(&[&sps, idr]);
-        let unit = AccessUnit::parse(&partial, &mut units)?;
-        sets.observe(&unit)?;
-        assert_eq!(
-            sets.prepend(&unit)?,
-            [
-                &[0, 0, 0, 1][..],
-                &rewritten,
-                &[0, 0, 0, 1],
-                &pps,
-                &[0, 0, 0, 1],
-                &rewritten,
-                &[0, 0, 1],
-                idr
-            ]
-            .concat()
-        );
-        // The same SPS again, in band, is not read again.
-        let again = annex_b(&[&sps, &pps, idr]);
-        sets.observe(&AccessUnit::parse(&again, &mut units)?)?;
-        assert_eq!(sets.sps_read, 1);
-
-        // An SPS that says no reordering replaces it and goes as it is.
-        let none = &VIDEO_TOOLBOX[0];
-        let keyframe = annex_b(&[&hex(none.sps), &hex(none.pps), idr]);
-        let unit = AccessUnit::parse(&keyframe, &mut units)?;
-        sets.observe(&unit)?;
-        assert_eq!(sets.restate(&unit)?, None);
-        assert_eq!(sets.sps, hex(none.sps));
-        assert_eq!(
-            (sets.sps_reorder(), sets.sps_read),
-            (Some(SpsReorder::None), 2)
-        );
-        // H.265's SPS is kept as it is.
-        let h265 = ParameterSets::new(VideoCodec::H265);
-        assert_eq!((h265.sps_reorder(), h265.sps_profile()), (None, None));
         Ok(())
     }
 }

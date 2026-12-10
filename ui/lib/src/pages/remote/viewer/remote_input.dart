@@ -115,8 +115,14 @@ final class RemoteInput implements RemotePointerSink {
   bool get appleHost =>
       _desktop.session.value.capabilities.contains('os_macos');
 
-  /// Ctrl and Cmd trade places on their way to the host.
+  /// The host is an Android phone: its navigation in place of a desktop's
+  /// shortcuts, and no Ctrl and Cmd to trade.
+  bool get androidHost =>
+      _desktop.session.value.capabilities.contains('os_android');
+
+  /// Ctrl and Cmd trade places on their way to the host; never to a phone.
   bool get swapsModifiers =>
+      !androidHost &&
       keyboard.swaps(appleViewer: appleViewer, appleHost: appleHost);
 
   final _heldButtons = <RemoteButton>{};
@@ -422,10 +428,15 @@ final class RemoteInput implements RemotePointerSink {
           RemoteShortcut.switchWindow ||
           RemoteShortcut.taskManager ||
           RemoteShortcut.startMenu ||
-          RemoteShortcut.switchInputMethod:
+          RemoteShortcut.switchInputMethod ||
+          RemoteShortcut.back ||
+          RemoteShortcut.home ||
+          RemoteShortcut.recents ||
+          RemoteShortcut.notifications:
         final g = _live;
         if (g == null) return;
-        final chord = s.chord(appleHost: appleHost);
+        final chord = s.chord(appleHost: appleHost, androidHost: androidHost);
+        if (chord.isEmpty) return;
         _sequence(g, [
           for (final k in chord) DesktopInput.key(k, true),
           for (final k in chord.reversed) DesktopInput.key(k, false),

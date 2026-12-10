@@ -1,25 +1,16 @@
 use std::sync::Arc;
 
-use pb_mapper_client::sdk::{
-    AddressFamily, Client, DirectStage, DirectTransport, LanEvidence, LanTransport, LinkKind,
-    LinkVia, PortMapping, RegisterOptions, RegisterRequest, RelayTransport, StunOutcome, Transport,
-    TunnelStatus,
-};
-use pb_mapper_core::checksum::{parse_credential, set_process_msg_header_key};
-use pb_mapper_core::config::ResolvedAddrs;
+use pb_mapper_client::sdk::{DirectStage, LanTransport, PortMapping, RelayTransport, TunnelStatus};
+use pb_mapper_core::checksum::set_process_msg_header_key;
 use pb_mapper_core::test_support::{PROCESS_CREDENTIAL_TEST_LOCK, TEST_ADMIN_KEY};
-use pb_mapper_server::QuicServerConfig;
 use tokio::sync::Mutex;
 
-use super::tunnel::{PinnedTunnel, TunnelHandle, TunnelRuntime};
-use super::views::{PathLink, PathOutcome};
+use super::views::PathOutcome;
 use super::{
-    AppConfig, ConnectSpec, DirectOptions, PathInfo, PbMapperState, ServiceConfigData, ShareSpec,
-    TunnelState, connect_service, force_refresh_server_status, get_server_status_detail,
+    AppConfig, ConnectSpec, DirectOptions, PathInfo, PbMapperState, ShareSpec, connect_service,
     register_service,
 };
-use crate::error::ErrorCode;
-use crate::test_support::{TempRoot, read_only};
+use crate::test_support::TempRoot;
 
 type ProcessCredentialGuard = tokio::sync::MutexGuard<'static, ()>;
 
@@ -59,6 +50,5 @@ async fn until_connected(state: &Mutex<PbMapperState>, keys: &[&str]) {
     .expect("the connections come up");
 }
 
-mod claims;
 mod persistence;
 mod relays;

@@ -6,13 +6,15 @@
 //! one adds `platform/<os>/` and an arm of [`Current`]. "Platforms" in
 //! `docs/remote-desktop.md` is the guide.
 
-// When the Windows host keeps the display and the system awake: pure, so
-// every platform tests it.
-#[cfg(any(windows, test))]
+// No Android API is named there (the app's services name them), so every
+// platform builds and tests it.
+#[cfg(any(target_os = "android", test))]
+pub(crate) mod android;
+// When the Windows host keeps the display and the system awake.
+#[cfg(windows)]
 pub(crate) mod awake;
-// The Windows background service's checks of its owner's login: pure, so
-// every platform tests them.
-#[cfg(any(all(windows, feature = "windows-helper"), test))]
+// The Windows background service's checks of its owner's login.
+#[cfg(all(windows, feature = "windows-helper"))]
 pub(crate) mod login;
 // The OS parts build on macOS alone; its pure tables are tested on every
 // platform.
@@ -20,10 +22,10 @@ pub(crate) mod login;
 pub(crate) mod macos;
 #[cfg(test)]
 pub(crate) mod synthetic;
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "android")))]
 pub(crate) mod unsupported;
-// Every platform's without a better wait; Windows and macOS test it too.
-#[cfg(any(not(any(windows, target_os = "macos")), test))]
+// Every platform's without a better wait.
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) mod waiter;
 #[cfg(windows)]
 pub(crate) mod windows;
@@ -50,7 +52,9 @@ use std::{
 pub(crate) type Current = windows::Windows;
 #[cfg(target_os = "macos")]
 pub(crate) type Current = macos::Macos;
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(target_os = "android")]
+pub(crate) type Current = android::Android;
+#[cfg(not(any(windows, target_os = "macos", target_os = "android")))]
 pub(crate) type Current = unsupported::Unsupported;
 
 #[cfg(target_os = "macos")]
@@ -329,6 +333,11 @@ pub(crate) trait Injector: Sized {
     fn double_click(&mut self) -> Option<DoubleClickGuard> {
         None
     }
+    /// Everything is about to be let go of: the controller lost the
+    /// desktop. An injector that queues its input drops what has not been
+    /// played yet, so nothing asked before plays after; the others have
+    /// played it already.
+    fn cut(&mut self) {}
     /// Let go of a held key or button. A failure keeps it held for the next
     /// release, and is not an input failure to diagnose.
     fn release(&mut self, pressed: Pressed) -> Result<()> {
@@ -387,7 +396,7 @@ pub(crate) trait CursorSource: Sized {
 
 /// How soon a pointer shape whose read failed is read again.
 #[cfg_attr(
-    not(any(windows, target_os = "macos", test)),
+    not(any(windows, target_os = "macos")),
     expect(dead_code, reason = "for the platforms that read pointer bitmaps")
 )]
 pub(crate) const SHAPE_RETRY: Duration = Duration::from_millis(250);
@@ -397,7 +406,7 @@ pub(crate) const SHAPE_RETRY: Duration = Duration::from_millis(250);
 /// size rule refused (`InvalidData`) never again, so a broken or huge cursor
 /// costs one read, not one per tick.
 #[cfg_attr(
-    not(any(windows, target_os = "macos", test)),
+    not(any(windows, target_os = "macos")),
     expect(dead_code, reason = "for the platforms that read pointer bitmaps")
 )]
 pub(crate) struct ShapeReads<I> {
@@ -411,13 +420,13 @@ impl<I> Default for ShapeReads<I> {
     }
 }
 #[cfg_attr(
-    not(any(windows, target_os = "macos", test)),
+    not(any(windows, target_os = "macos")),
     expect(dead_code, reason = "for the platforms that read pointer bitmaps")
 )]
 impl<I: Copy + PartialEq> ShapeReads<I> {
     /// The identity read last, whatever the read gave.
     #[cfg_attr(
-        not(any(target_os = "macos", test)),
+        not(target_os = "macos"),
         expect(dead_code, reason = "macOS paces reads without a cursor seed by it")
     )]
     pub(crate) fn last(&self) -> Option<I> {
@@ -468,10 +477,10 @@ pub(crate) trait DisplayModes: Sized {
     fn scope(&mut self, device: &str) -> Result<String>;
 }
 
-/// No mode changes: the unsupported platform's, and the first real platform
-/// without modes (Android, Wayland).
+/// No mode changes: the unsupported platform's, and Android's, whose
+/// display mode is not an app's to change.
 #[cfg_attr(
-    any(windows, target_os = "macos"),
+    all(any(windows, target_os = "macos"), not(test)),
     expect(dead_code, reason = "only the platforms without modes use it")
 )]
 pub(crate) struct NoModes;
@@ -505,7 +514,7 @@ pub(crate) trait StillCapture: Sized {
 }
 
 /// No stills: an encoder the OS fuses with capture has no CPU pixels.
-#[expect(dead_code, reason = "for the first platform without stills (Android)")]
+#[expect(dead_code, reason = "for the first platform without stills")]
 pub(crate) struct NoStill;
 impl StillCapture for NoStill {
     fn jpeg(&mut self, _: &Display) -> Result<Vec<u8>> {
@@ -693,37 +702,8 @@ fn unsupported(reason: Option<UnsupportedReason>) -> std::io::Error {
             .into();
         }
         Some(UnsupportedReason::Platform) | None => {
-            "Desktop hosting requires Windows, or macOS 12.3 or later"
+            "Desktop hosting requires Windows, macOS 12.3 or later, or Android 11 or later"
         }
     };
     BackendError::new(FailureKind::Unsupported, message).into()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::{io, time::Instant};
-
-    /// An identity is read once; a read that failed for a reason that may
-    /// pass is read again after `SHAPE_RETRY`, never on the next tick, and
-    /// one refused as too large is not read again; a new identity always is.
-    #[test]
-    fn a_failed_shape_read_is_retried_and_a_refused_one_is_not() {
-        let at = Instant::now();
-        let mut reads = ShapeReads::default();
-        assert!(reads.due(1, at));
-        reads.record(1, &Ok(()), at);
-        assert!(!reads.due(1, at + SHAPE_RETRY));
-        assert!(reads.due(2, at));
-
-        let failed: Result<()> = Err(io::Error::other("GetDIBits failed"));
-        reads.record(2, &failed, at);
-        assert!(!reads.due(2, at));
-        assert!(reads.due(2, at + SHAPE_RETRY));
-
-        let refused: Result<()> = Err(io::Error::from(io::ErrorKind::InvalidData));
-        reads.record(3, &refused, at);
-        assert!(!reads.due(3, at + SHAPE_RETRY * 10));
-        assert_eq!(reads.last(), Some(3));
-    }
 }

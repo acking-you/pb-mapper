@@ -179,14 +179,6 @@ impl ClientHeaderSession {
         })
     }
 
-    #[cfg(test)]
-    pub fn new_legacy(key: AesKeyType) -> Self {
-        Self {
-            framing_key: key,
-            keys: SessionKeys::Legacy,
-        }
-    }
-
     pub fn protocol(&self) -> HeaderProtocol {
         self.keys.protocol()
     }

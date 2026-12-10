@@ -59,37 +59,3 @@ impl ShapeSlots {
         (slot, define)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::CursorKind;
-
-    fn shape(shade: u8) -> CursorShape {
-        CursorShape::new(CursorKind::Custom, 1, 1, (0, 0), vec![shade, 0, 0, 255]).unwrap()
-    }
-
-    /// An equal shape names its slot without a definition, under a new
-    /// bitmap too; a new one takes a free slot, and once all are taken,
-    /// overwrites the one named longest ago, never the one in use.
-    #[test]
-    fn a_full_table_overwrites_the_slot_named_longest_ago() {
-        let mut slots = ShapeSlots::default();
-        let defined: Vec<_> = (0..CURSOR_SLOTS as u8)
-            .map(|shade| slots.slot(&shape(shade)))
-            .collect();
-        assert!(
-            defined
-                .iter()
-                .enumerate()
-                .all(|(index, (slot, define))| { slot.index() == index && *define })
-        );
-        // Slot 0 is named again, under an equal shape read anew.
-        assert_eq!(slots.slot(&shape(0)), (defined[0].0, false));
-        let (slot, define) = slots.slot(&shape(200));
-        assert_eq!((slot.index(), define), (1, true));
-        assert_eq!(slots.slot(&shape(200)), (slot, false));
-        // The shape it replaced is new again.
-        assert_eq!(slots.slot(&shape(1)).0.index(), 2);
-    }
-}

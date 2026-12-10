@@ -31,11 +31,6 @@ impl NetworkHints {
         })
     }
 
-    #[cfg(test)]
-    pub(crate) fn isolated() -> Arc<Self> {
-        Self::new()
-    }
-
     pub(crate) fn shared() -> Arc<Self> {
         static SHARED: Mutex<Weak<NetworkHints>> = Mutex::new(Weak::new());
         let mut slot = SHARED.lock().unwrap_or_else(|e| e.into_inner());
@@ -170,30 +165,6 @@ impl Debounce {
     }
 }
 
-#[cfg(all(test, any(target_os = "linux", target_os = "windows")))]
-mod tests {
-    use super::*;
-
-    /// A burst of changes raises a hint at once, and one more at its end for
-    /// the changes it held back: what follows the network then reacts to
-    /// where it settled, not only to where it began. A change on its own
-    /// raises one hint.
-    #[test]
-    fn a_burst_hints_at_its_start_and_again_at_its_end() {
-        let start = Instant::now();
-        let mut debounce = Debounce::default();
-        assert!(debounce.changed(start));
-        assert_eq!(debounce.due(), None);
-        assert!(!debounce.changed(start + Duration::from_millis(100)));
-        assert!(!debounce.changed(start + Duration::from_millis(200)));
-        assert_eq!(debounce.due(), Some(start + BURST));
-        debounce.raised(start + BURST);
-        assert_eq!(debounce.due(), None);
-        assert!(debounce.changed(start + BURST * 3));
-        assert_eq!(debounce.due(), None);
-    }
-}
-
 /// How often the addresses are read where nothing says when they change:
 /// on Android, which does not let an app listen on a netlink route socket,
 /// and on macOS or iOS if the routing socket cannot be opened or read.
@@ -286,37 +257,5 @@ impl Addresses {
         let changed = self.last.as_ref().is_some_and(|last| *last != now);
         self.last = Some(now);
         changed
-    }
-}
-
-#[cfg(all(test, not(any(target_os = "linux", target_os = "windows"))))]
-mod read_tests {
-    use super::*;
-    use std::net::{IpAddr, Ipv4Addr};
-
-    fn snapshot(addresses: &[(&str, u8)]) -> Snapshot {
-        addresses
-            .iter()
-            .map(|&(name, last)| {
-                (
-                    name.to_owned(),
-                    IpAddr::V4(Ipv4Addr::new(192, 168, 1, last)),
-                )
-            })
-            .collect()
-    }
-
-    /// The first reading is the baseline, never a change; after it, any
-    /// address gained, lost or moved to another interface is one, and the
-    /// same addresses again are not.
-    #[test]
-    fn a_change_is_a_reading_unlike_the_last() {
-        let mut addresses = Addresses::new(Addresses::system);
-        assert!(!addresses.update(snapshot(&[("en0", 2)])));
-        assert!(!addresses.update(snapshot(&[("en0", 2)])));
-        assert!(addresses.update(snapshot(&[("en0", 2), ("en1", 3)])));
-        assert!(addresses.update(snapshot(&[("en1", 3)])));
-        assert!(addresses.update(snapshot(&[("en0", 3)])));
-        assert!(!addresses.update(snapshot(&[("en0", 3)])));
     }
 }

@@ -686,7 +686,7 @@ class DesktopSessionView {
   /// `direct` or `relay`; null before the path is known.
   final String? path;
 
-  /// `windows` or `macos`, when reported by the host.
+  /// `windows`, `macos`, `linux` or `android`, when reported by the host.
   final String? hostOs;
   final DesktopNotice? notice;
 
@@ -1731,6 +1731,8 @@ class DesktopHostView {
     this.backgroundService = true,
     this.permissions,
     this.held = false,
+    this.phone = false,
+    this.defaultService,
   });
 
   /// False until the first capabilities, host status and trust round trip.
@@ -1805,8 +1807,22 @@ class DesktopHostView {
   final bool backgroundService;
 
   /// The permissions hosting asks the owner for, where the platform asks
-  /// (macOS); null elsewhere.
+  /// (macOS); null elsewhere. On an Android phone, [phone], neither is asked
+  /// for in advance: `screenCapture` says the screen is shared now (Android
+  /// asks each time), and `input` that the app's accessibility service is
+  /// on, without which the phone is watched but not controlled.
   final DesktopHostPermissions? permissions;
+
+  /// An Android phone: it shares its screen while its owner agrees in
+  /// Android's dialog, asked each time, on its one display. Nothing is
+  /// remembered, nothing starts by itself, and there is no service to set
+  /// up or display to choose.
+  final bool phone;
+
+  /// The name a phone is shared under unless renamed (Rust's
+  /// `default_service`); null elsewhere, where the computer's host name
+  /// names it.
+  final String? defaultService;
 
   /// The platform hosts once the owner grants Screen Recording: the card
   /// stays, to ask for it.
@@ -1837,7 +1853,9 @@ class DesktopHostView {
       other.displayMode == displayMode &&
       other.backgroundService == backgroundService &&
       other.permissions == permissions &&
-      other.held == held;
+      other.held == held &&
+      other.phone == phone &&
+      other.defaultService == defaultService;
   @override
   int get hashCode => Object.hashAll([
     loaded,
@@ -1863,6 +1881,8 @@ class DesktopHostView {
     backgroundService,
     permissions,
     held,
+    phone,
+    defaultService,
   ]);
 
   @override

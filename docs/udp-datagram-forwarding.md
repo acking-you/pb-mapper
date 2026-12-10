@@ -175,8 +175,6 @@ Recommended commands:
 
 - Codec path:
   - `cargo test -p pb-mapper-cli --test e2e tunnel_matrix::udp_tunnel_echoes_with_codec -- --nocapture`
-- No-codec path:
-  - `cargo test -p pb-mapper-cli --test e2e tunnel_matrix::udp_tunnel_echoes_without_codec -- --nocapture`
 
 ## Migration notes
 

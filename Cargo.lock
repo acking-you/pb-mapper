@@ -3098,6 +3098,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "pb-mapper-android-bridge"
+version = "0.17.0"
+dependencies = [
+ "parking_lot",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pb-mapper-android-jni"
+version = "0.17.0"
+dependencies = [
+ "jni 0.21.1",
+ "parking_lot",
+ "pb-mapper-android-bridge",
+ "serde_json",
+]
+
+[[package]]
 name = "pb-mapper-auth"
 version = "0.17.0"
 dependencies = [
@@ -3132,7 +3151,6 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
- "uni-stream",
 ]
 
 [[package]]
@@ -3189,6 +3207,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pb-mapper-computer-android"
+version = "0.17.0"
+dependencies = [
+ "pb-mapper-android-bridge",
+ "pb-mapper-computer-backend",
+ "pb-mapper-computer-proto",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pb-mapper-computer-backend"
 version = "0.17.0"
 dependencies = [
@@ -3227,7 +3256,6 @@ dependencies = [
  "pb-mapper-computer-agent",
  "pb-mapper-computer-proto",
  "pb-mapper-desktop-proto",
- "pb-mapper-testkit",
  "serde",
  "tokio",
 ]
@@ -3242,7 +3270,6 @@ dependencies = [
  "hyper",
  "hyper-util",
  "pb-mapper-client",
- "pb-mapper-computer-agent",
  "pb-mapper-computer-fleet",
  "pb-mapper-computer-host",
  "pb-mapper-computer-mcp",
@@ -3263,6 +3290,7 @@ name = "pb-mapper-computer-host"
 version = "0.17.0"
 dependencies = [
  "pb-mapper-client",
+ "pb-mapper-computer-android",
  "pb-mapper-computer-backend",
  "pb-mapper-computer-mac",
  "pb-mapper-computer-proto",
@@ -3431,6 +3459,7 @@ dependencies = [
  "objc2-security",
  "objc2-video-toolbox",
  "parking_lot",
+ "pb-mapper-android-bridge",
  "pb-mapper-client",
  "pb-mapper-core",
  "pb-mapper-desktop-codec",
@@ -3438,7 +3467,6 @@ dependencies = [
  "pb-mapper-desktop-qos",
  "pb-mapper-desktop-transport",
  "pb-mapper-desktop-viewer",
- "pb-mapper-server",
  "pb-mapper-testkit",
  "quinn-plus",
  "ring",
@@ -3505,7 +3533,6 @@ dependencies = [
  "pb-mapper-desktop-proto",
  "pb-mapper-desktop-qos",
  "pb-mapper-desktop-transport",
- "pb-mapper-server",
  "pb-mapper-testkit",
  "quinn-plus",
  "serde",
@@ -3513,7 +3540,6 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]
@@ -3529,13 +3555,17 @@ dependencies = [
  "objc2-core-foundation",
  "parking_lot",
  "pb-mapper",
+ "pb-mapper-android-bridge",
+ "pb-mapper-android-jni",
  "pb-mapper-auth",
  "pb-mapper-client",
+ "pb-mapper-computer-android",
  "pb-mapper-computer-gateway",
  "pb-mapper-computer-host",
  "pb-mapper-computer-proto",
  "pb-mapper-core",
  "pb-mapper-galaxy",
+ "pb-mapper-phone-probe",
  "pb-mapper-server",
  "pb-mapper-testkit",
  "ring",
@@ -3562,6 +3592,26 @@ dependencies = [
  "napi-build",
  "napi-derive",
  "pb-mapper-client",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "pb-mapper-phone-probe"
+version = "0.17.0"
+dependencies = [
+ "jni 0.21.1",
+ "parking_lot",
+ "pb-mapper",
+ "pb-mapper-android-bridge",
+ "pb-mapper-android-jni",
+ "pb-mapper-auth",
+ "pb-mapper-computer-android",
+ "pb-mapper-computer-host",
+ "pb-mapper-computer-proto",
+ "pb-mapper-server",
+ "serde",
  "serde_json",
  "tokio",
  "tokio-util",

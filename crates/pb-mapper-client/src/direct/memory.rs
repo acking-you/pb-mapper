@@ -86,10 +86,6 @@ pub(crate) struct Pauses {
     /// every session, and each would pay the head start. Never the relay's
     /// pause: QUIC is still tried.
     pub(super) tcp: Cooldown,
-    /// A fault for tests: the endpoints of the consumers under these pauses
-    /// drop every QUIC packet they send, so no direct handshake completes.
-    #[cfg(test)]
-    pub(super) block_quic: bool,
 }
 
 impl Pauses {
@@ -177,10 +173,5 @@ impl DirectMemory {
         let pauses = SharedPauses::default();
         self.services.insert(service.into(), pauses.clone());
         pauses
-    }
-
-    #[cfg(test)]
-    pub(super) fn len(&self) -> usize {
-        self.services.len()
     }
 }

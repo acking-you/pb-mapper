@@ -1,16 +1,13 @@
 //! Neutral encoder rules shared by every hardware encoder: when a pipeline's
 //! output is late, and the capture thread of a push source. The bitstream
 //! itself is `pb-mapper-desktop-codec`'s, re-exported here.
-#[cfg(all(test, target_os = "macos"))]
-pub(crate) use pb_mapper_desktop_codec::rate_fit;
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) use pb_mapper_desktop_codec::sps;
 pub(crate) use pb_mapper_desktop_codec::{annexb, pipeline, refine};
 // VideoToolbox's samples, and sending a dropped picture again.
 #[cfg(target_os = "macos")]
 pub(crate) use pb_mapper_desktop_codec::{avcc, resubmit};
-// The capture thread a push source's pictures come from: the Windows host's,
-// tested everywhere.
+// The capture thread a push source's pictures come from: the Windows host's.
 pub(crate) mod present_waiter;
 
 const _: () = assert!(

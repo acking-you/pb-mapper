@@ -62,13 +62,22 @@ pb-mapper/
 │   ├── pb-mapper-desktop-qos/       # Receipt credit and the QoS controller
 │   ├── pb-mapper-desktop-transport/ # Records over TLS, certificate pinning
 │   ├── pb-mapper-desktop-host/      # The host; platforms behind platform/
-│   │                                # (Windows, macOS)
+│   │                                # (Windows, macOS, Android)
 │   ├── pb-mapper-desktop-viewer/    # The viewer and its supervisor
+│   ├── pb-mapper-android-bridge/    # Pull-only queues the app's Android
+│   │                                # services drain; no OS API, no JNI
+│   ├── pb-mapper-android-jni/       # Those queues as the services' JNI
+│   │                                # natives (`PhoneNative.kt`)
+│   ├── pb-mapper-phone-probe/       # The emulator job's probe: a viewer and
+│   │                                # an agent played inside the app
 │   ├── pb-mapper-computer-proto/    # Computer use: requests, replies, keys,
 │   │                                # geometry, the pbc1 invitation; no I/O
 │   ├── pb-mapper-computer-backend/  # The seam an OS fills: ComputerBackend
 │   ├── pb-mapper-computer-mac/      # The macOS backend: AX, CGEvent, SCK
 │   ├── pb-mapper-computer-win/      # The Windows backend: UIA, SendInput
+│   ├── pb-mapper-computer-android/  # The Android backend: plans for the
+│   │                                # app's accessibility service, over the
+│   │                                # bridge; no OS API
 │   ├── pb-mapper-computer-shell/    # Commands, jobs, files, process trees
 │   ├── pb-mapper-computer-host/     # The served machine: service, GUI thread
 │   ├── pb-mapper-computer-ocr/      # Text recognition (Vision on macOS)
@@ -119,8 +128,11 @@ the SDK facade:
 
 ```
 pb-mapper-ffi ─▶ pb-mapper (feature desktop) ─▶ pb-mapper-desktop
+pb-mapper-ffi ─▶ pb-mapper-android-jni ─▶ pb-mapper-android-bridge (Android)
+pb-mapper-ffi ─▶ pb-mapper-phone-probe (Android, feature phone-probe)
 pb-mapper-desktop ─▶ pb-mapper-desktop-host, pb-mapper-desktop-viewer
-pb-mapper-desktop-host ─▶ pb-mapper-desktop-{codec,qos,transport}, pb-mapper-client
+pb-mapper-desktop-host ─▶ pb-mapper-desktop-{codec,qos,transport}, pb-mapper-client,
+                          pb-mapper-android-bridge (Android)
 pb-mapper-desktop-viewer ─▶ pb-mapper-desktop-{qos,transport}, pb-mapper-client
 pb-mapper-desktop-{codec,qos,transport} ─▶ pb-mapper-desktop-proto
 ```
@@ -135,6 +147,13 @@ at the paths they always had. The host, the viewer and the QoS crate use
 the display-mode journal), `time`, `RetryBackoff` and `watch::sampled`
 (the host's and the viewer's status watch).
 
+`pb-mapper-android-bridge` depends on nothing of pb-mapper. It is where the
+Rust hosts meet the app's Android services: the desktop host's Android
+platform and `pb-mapper-computer-android` both sit on it, and
+`pb-mapper-android-jni` forwards the services' JNI calls to it. It names no OS API
+and no JNI, so it builds and is tested on every platform, and it is
+published with the SDK because the host is.
+
 Note that the binary is still named `pb-mapper`, discovered from
 `src/bin/pb-mapper.rs` inside `pb-mapper-cli`. The release workflows, both
 Dockerfiles, and the install scripts hardcode that name, and `cargo build --bin
@@ -148,16 +167,20 @@ xcconfigs, and the release-ui hash checks expect.
 Computer use sits beside the remote desktop, above `pb-mapper-client`. It
 ships as its own binary, never through the relay CLI, and in the app
 through the FFI (the computer-use host beside the app's desktop host, and
-the gateway):
+the gateway; on Android the phone's computer-use host over the app's
+accessibility service, under the identity it shares with the phone's
+desktop host):
 
 ```
 pb-mapper-computer-cli ─▶ pb-mapper-computer-{host,agent,mcp,gateway}, pb-mapper-desktop-host
 pb-mapper-ffi ─▶ pb-mapper-computer-{gateway,proto} (macOS, Windows, Linux),
-                 pb-mapper-computer-host (macOS, Windows)
+                 pb-mapper-computer-host (macOS, Windows, Android),
+                 pb-mapper-computer-android (Android)
 pb-mapper-computer-gateway ─▶ pb-mapper-computer-{mcp,fleet,proto}
-pb-mapper-computer-host ─▶ pb-mapper-computer-{backend,shell}, pb-mapper-computer-{mac,win} (per OS),
+pb-mapper-computer-host ─▶ pb-mapper-computer-{backend,shell}, pb-mapper-computer-{mac,win,android} (per OS),
                            pb-mapper-desktop-transport, pb-mapper-client
-pb-mapper-computer-{mac,win} ─▶ pb-mapper-computer-backend ─▶ pb-mapper-computer-proto
+pb-mapper-computer-{mac,win,android} ─▶ pb-mapper-computer-backend ─▶ pb-mapper-computer-proto
+pb-mapper-computer-android ─▶ pb-mapper-android-bridge
 pb-mapper-computer-shell ─▶ pb-mapper-computer-proto
 pb-mapper-computer-mcp ─▶ pb-mapper-computer-fleet ─▶ pb-mapper-computer-agent,
                            pb-mapper-desktop-proto, pb-mapper-client
@@ -168,8 +191,9 @@ pb-mapper-computer-agent ─▶ pb-mapper-computer-{ocr,proto},
 The host and the agent never depend on each other outside tests. The
 computer service shares the desktop host's `HostIdentity` under its own ALPN
 (`pb-mapper/computer/1`, through `security::client_for` and
-`HostIdentity::acceptor_for`), and the agent's fallback is an ordinary
-desktop viewer that asks for JPEG. The design, what it borrows from cua and
+`HostIdentity::acceptor_for`), except on a phone, whose agents answer under
+an identity of their own, and the agent's fallback is an ordinary desktop
+viewer that asks for JPEG. The design, what it borrows from cua and
 its limits are in [computer-use.zh-CN.md](computer-use.zh-CN.md).
 
 `pb-mapper-galaxy` sits outside that graph: a leaf with no dependencies that
@@ -315,9 +339,8 @@ Nothing in the SDK crates knows it exists.
     addresses change), `udp_timeout.rs`
     orders uni-stream's process-wide UDP session timeout before any UDP
     stream reads it, and `recovery.rs` the short, bounded setup attempts
-  - `test_relay.rs`, `status_text_tests.rs`: This crate's own loopback relay
-    (it cannot use the testkit, which depends on it), and the pin on the
-    status callbacks' text
+  - `test_relay.rs`: This crate's own loopback relay
+    (it cannot use the testkit, which depends on it)
   - `direct/` (feature `p2p`): direct sessions. `lan.rs` ranks interfaces
     (netdev, read in the background; on iOS, where netdev does not build,
     by names and address ranges alone) and judges from a peer's candidates
@@ -411,8 +434,8 @@ Nothing in the SDK crates knows it exists.
       changing, on an encoder that earned it, then liveness); `rate_fit.rs`,
       hidden from the docs, fits a pace sweep to a rate model for the macOS
       encoder's measurement and `video_bench --pace`
-    - `scale.rs`: How a captured picture becomes the encoded one, pure and
-      tested on every platform: the quarter turn that stands a rotated
+    - `scale.rs`: How a captured picture becomes the encoded one, pure: the
+      quarter turn that stands a rotated
       display's picture upright, the size a turned display is captured at
       given its mode, the region of the capture each turn keeps, and whether
       the encoded size is a crop of an odd edge or a scaling
@@ -473,33 +496,34 @@ Nothing in the SDK crates knows it exists.
       and decorators compose
     - `platform/`: `Platform` and its parts (`pub(crate)`), chosen once at
       compile time: `Current` is `windows::Windows` on Windows,
-      `macos::Macos` on macOS and the uninhabited `unsupported::Unsupported`
-      elsewhere. No platform `cfg` above this module, except the viewer's
+      `macos::Macos` on macOS, `android::Android` on Android and the
+      uninhabited `unsupported::Unsupported` elsewhere (Linux). No platform
+      `cfg` above this module, except the viewer's
       Android 60 fps rule, the `windows` re-export and the macOS Keychain
       sealer in `trust.rs`. `host_support()` replaces the old `capabilities()`,
-      and on macOS carries `permissions` (`HostPermissions`), which
-      `request_permission(Permission)` asks the owner for; `displays()` lists
+      and on macOS and Android carries `permissions` (`HostPermissions`), which
+      `request_permission(Permission)` asks the owner for on macOS and only
+      reads on Android; `displays()` lists
       displays, chosen by `DisplaySelection` with the device name
       (`\\.\DISPLAYn`, or a Mac display's UUID) as the stable key.
       `CursorSource` reads the pointer and, where `SHAPES`, its shape;
       `Injector` takes keys, text (never `\n`, `\r` or `\t`: the neutral
       `Input::typed` taps Enter and Tab) and, where `PHYSICAL_KEYS`, keys by
       place. `synthetic.rs` is the test platform (pulled or pushed encoder,
-      shapes, a log of what it typed). `login.rs`, pure and tested on every
-      platform, says what the Windows background service's tick asks about
+      shapes, a log of what it typed). `login.rs`, pure, says what the Windows background service's tick asks about
       its owner's login: the token and SID in full, a session query every
-      5 s, or nothing. `awake.rs`, pure and tested on every platform too, is
+      5 s, or nothing. `awake.rs`, pure too, is
       when the Windows host keeps the display and the system awake, and the
       watchdog's loop that decides it: from the first capture after an idle
-      spell until 2 s after the last. How to add Linux or Android is
-      "Platforms" in `docs/remote-desktop.md`
+      spell until 2 s after the last. How to add Linux is "Platforms" in
+      `docs/remote-desktop.md`
     - `platform/windows/`: the ordinary desktop, `video/` (Desktop Duplication →
       D3D11 → Media Foundation H.265 or H.264, the fused `VideoSource`: the
       `Encoder` in `mod.rs`, opened in `open.rs`, fed in `submit.rs` and drained
       in `drain.rs`, its capture thread in `capture_thread.rs`, which thread C
       arms when its tick finds nothing new and which waits for DXGI's next
       present, converts it and wakes thread C (on `codec/present_waiter.rs`,
-      neutral and tested everywhere), the Media Foundation encoder in
+      neutral), the Media Foundation encoder in
       `codec.rs`, which `codec/open.rs` finds and sets up and whose watcher
       thread (`codec/events.rs`) waits for the MFT's events and wakes thread C,
       the D3D11 video processor in `converter.rs`, which turns, crops or scales
@@ -554,15 +578,36 @@ Nothing in the SDK crates knows it exists.
       wait: a kqueue timer marked `NOTE_CRITICAL`, which the kernel does not
       coalesce, and a user event for the wake), `keychain.rs`, `cf.rs` (Core
       Foundation glue, symbols looked up at run time). Its pure modules build
-      and are tested everywhere; `tests.rs` runs only on macOS, and its ignored
-      `video_toolbox_rate_model_*` measure VideoToolbox's rate model, and
-      `video_toolbox_submit_blocking` and `video_toolbox_in_flight` what a
-      submit costs thread C and what VideoToolbox's queue costs a unit,
-      `sck_cadence` how ScreenCaptureKit gates pictures by the interval,
-      `sck_held_back_change` whether it delivers a change it held back, and
-      `sck_display_lookup` what finding a display and reading its refresh cost;
-      `vt_measure.rs`, test-only too, holds the ignored measurements of its rate
-      control (drops, resubmits, 120 FPS, a bitrate cut)
+      everywhere; `tests.rs` runs only on macOS
+    - `platform/android/` (Android 11 or later, `MIN_SDK` 30; built and
+      unit-tested on every platform, run on no phone yet): the phone shared
+      as a desktop, over `pb-mapper-android-bridge`, naming no Android API
+      but a system property (`sdk_level`). `mod.rs` (`Android`, whose
+      `Grant` is the owner's consent: `acquire` claims the screen share the
+      app's screen-share service attached, and fails `PermissionMissing`
+      without one; `support()` with `permissions`, the screen shared now and
+      the accessibility service on; `AndroidDesktop`, the default display in
+      its rotation, another consent under a running host being another
+      desktop; `NoCursor`; `AndroidStill`, one JPEG read back from the
+      share), `video.rs` (`AndroidVideo`, the fused source: thread C paces
+      each submit, and the service draws the mirrored display into a video
+      encoder, hardware first, on the GPU; a liveness repeat on a still
+      screen, one more submit for a unit an encoder keeps back
+      (`NUDGE_PERIODS`), dropped
+      and late units, and the stall rule judged by the unit after the
+      oldest; `sizes`, the encoded sizes tried in turn; `retune`, which keeps
+      an encoder the new limits leave at its size), `input.rs`
+      (`AndroidInput`: the left button a finger, the right Back, the middle
+      Home, a scroll a finger that lands, travels and lifts once scrolling
+      stops (`NOTCH_DP`, `CONTINUOUS_NOTCH_DP`, `EDGE`, `SCROLL_IDLE`,
+      `LIFT_REST_MS`, `MOVE_MAX_MS`), on whole pixels, and the queue cut
+      when the controller loses the phone), `keys.rs` (key codes
+      under a meta state, and Android's system shortcuts as global actions:
+      Esc and Meta+Backspace Back, Meta+H and Meta+Enter Home, Alt+Tab and
+      Meta+Tab Recent apps, Meta+N Notifications) and `tests.rs` (the
+      platform against a phone played by threads, with one whole session over
+      a real relay). How it works is "An Android phone as a host" in
+      `docs/remote-desktop.md`
     - `platform/windows/helper/`: The opt-in UAC/Winlogon service —
       `service.rs`; the workers it starts (`worker.rs`, `child.rs`) and a
       worker's binding to the input desktop (`binding.rs`); `pipe.rs`, and
@@ -650,7 +695,8 @@ Nothing in the SDK crates knows it exists.
       off from 2 s to a minute
     - A display switch (远程显示器, Remote display) needs the `display_switch`
       capability on both ends and control. Only a `PlatformBackend` built by
-      `open` lists it (the app's own host on macOS and Windows); the helper's
+      `open` lists it (the app's own host on macOS, Windows and Android,
+      where a phone has one display to list); the helper's
       worker, `RemoteBackend` and the fallback caps do not.
       `worker/displays.rs` keeps the room's `DisplayList` (16 at most), read
       on context changes and every 2 s, only while a viewer reads it, and runs
@@ -665,7 +711,10 @@ Nothing in the SDK crates knows it exists.
       the FFI used to
     - `trust.rs`: `Sealer`, `CurrentUser` (current-user DPAPI under the app's
       constants), `Keychain` (macOS: AES-256-GCM under a key the login Keychain
-      keeps), `RelayScope`, `Remembered<T>`, `TrustFile<S, T>` — the app's
+      keeps), `KeyFile` (AES-256-GCM under a key in a file only its user
+      reads, mode 0600, made at the first seal: what Linux, with no keychain
+      to count on, has; it keeps what it seals from the machine's other users
+      and no further), `RelayScope`, `Remembered<T>`, `TrustFile<S, T>` — the app's
       `desktop-trust.dpapi` format plus `display_device` — and `write_durably`,
       which the display-mode journal also writes through; `F/desktop/trust.rs`
       is a thin wrapper over `TrustFile<CurrentUser, Settings>`
@@ -703,8 +752,7 @@ Nothing in the SDK crates knows it exists.
     (`src/bin/helper.rs`, with `--features windows-helper`), the end to end
     session tests and the examples
     - `tests/session.rs` here and `tests.rs` in the host and the viewer: tests
-      over a real relay and TLS, the first end to end; the viewer's
-      `slow_link.rs`: the ignored acceptance cases; the host's `test_util.rs`
+      over a real relay and TLS, the first end to end; the host's `test_util.rs`
       and the viewer's `test_support.rs`: what their tests share (`until`,
       `Presenting`, the `Pixel` backend). The host and the viewer each list
       the other as a path-only dev-dependency, which publishing drops, so
@@ -730,6 +778,29 @@ Nothing in the SDK crates knows it exists.
       holds what the probes share (their relay configuration, `--name value`
       options and SDK clients)
 
+- **`pb-mapper-android-bridge/`**: The seam between the Rust hosts and the
+  app's Android services, with no OS API and no JNI, built and tested on
+  every platform; `lib.rs` draws it, and `shared()` is the process's set of
+  queues, which the services and the hosts both reach. Every queue is
+  pull-only: a service's thread asks for its next piece of work and reports
+  back, and a service that goes away detaches its session. `calls.rs`
+  (computer use's answered JSON calls, with an answer's binary data, one
+  service session at a time), `input.rs` (a controller's input, never
+  answered: a finger as one stroke Android continues piece by piece, moves
+  waiting behind a busy service merged into one piece, global actions,
+  keys and text, one deferred op, the scroll finger's lift, and `cut`,
+  after which what waited is dropped and what the service already took is
+  no longer `wanted`),
+  `capture.rs` (the screen-share service's capture and encoder: open,
+  submit, rate, pause and close, one slot each, so nothing queues per
+  picture, and stills, a few waiting in turn and each answered by its id;
+  pictures, units, a rotation and failures reported back unasked; an
+  encoder is an epoch; a host claims the session and keeps its number,
+  letting go releases only a claimed one, one no host claimed detaches
+  after `CLAIM_WAIT`, and the ended hook hears when the consent ends under
+  a host or another takes its place; tests in `capture/tests.rs`),
+  `keycodes.rs` (Android's `KEYCODE_*`, `META_*` and `GLOBAL_ACTION_*`
+  numbers)
 - **`pb-mapper-computer-proto/`**: What a computer host and its controller
   say: `message.rs` (`Header`, the `op`-tagged `Request`, every reply,
   `Failure` and `FailureKind`, the limits), `geometry.rs` (screen space,
@@ -744,6 +815,19 @@ Nothing in the SDK crates knows it exists.
 - **`pb-mapper-computer-win/`**: xcap stills (`encode.rs`: PNG, else
   JPEG), `SendInput`, `EnumWindows`, UI Automation (`uia.rs`, one
   `BuildUpdatedCache` per tree)
+- **`pb-mapper-computer-android/`**: The Android backend over the bridge's
+  `calls`, which names no OS API and tests on every OS: `device.rs` (the
+  calls and answers the Kotlin service, `PhoneCalls.kt`, speaks), `input.rs`
+  (clicks as taps, right clicks as long presses, drags that rest before
+  they lift, scrolls as swipes kept off the edges, and a button pressed,
+  moved and released within one request as one finger; a press without its
+  release is refused), `keys.rs` (bare `back`, `home`, `recents`,
+  `notifications`, `quick_settings`, `power` and `lock` as global actions,
+  other chords as key events), `tree.rs` (the window's nodes flattened as
+  every host serves them, and the snapshots `ui_act` resolves). `lib.rs`
+  takes a screenshot the accessibility service cannot take from the screen
+  share instead, as a JPEG, while the owner shares the screen, never for a
+  secure window; the pointer is remembered per action performed
 - **`pb-mapper-computer-shell/`**: `exec.rs` (`exec`, its output read
   while the child runs, `Capture` keeping both ends), `jobs.rs`
   (background jobs, a ring addressed by absolute offsets, the tree finished
@@ -869,35 +953,24 @@ Nothing in the SDK crates knows it exists.
     `PB_MAPPER_LOG_FORMAT`); `pb-mapper-testkit` includes it by path, so it
     names nothing else in this crate
   - `tests/e2e/`: One binary for the cases that can share a process —
-    `tunnel_matrix.rs` (the transport/codec matrix over the whole tunnel),
-    `temporary_credential.rs` (the credential lifecycle over the whole
-    tunnel: namespace isolation, renew, expiry, revoke), `key_namespaces.rs`
-    (several keys in one allocated namespace, over TCP, QUIC and direct
-    setup), `sdk.rs` (the client SDK's tunnels and administrator RPCs),
-    `direct.rs` (direct sessions end to end), `data_compatibility.rs`
-    (mixed data formats on a real relay) and `bound_listener.rs` (hands a
-    `connect` tunnel a listener the case already bound, through the
-    listener-provider seam; `regression` and `regression_client` include
-    it by path)
-  - `tests/regression/`, `tests/regression_client/`, `tests/regression_cli/`:
-    Protocol-level cases in three binaries, each setting the process
-    credential once (`regression/credential.rs`, which the other two
-    include by path). `regression` is the relay against hand-rolled frames
-    (`relay.rs`; `regression_cli` shares its `fixtures.rs`), and one case
-    runs a real `connect` and `register` against it in process, through a
-    publisher's retire-and-replace; it writes no environment and starts no
+    `tunnel_matrix.rs` (a UDP tunnel over the whole path),
+    `key_namespaces.rs`
+    (several keys in one allocated namespace, over TCP), `sdk.rs` (the
+    client SDK's tunnels and administrator RPCs),
+    `direct.rs` (direct sessions end to end) and `data_compatibility.rs`
+    (mixed data formats on a real relay)
+  - `tests/regression/`, `tests/regression_cli/`:
+    Protocol-level cases in two binaries, each setting the process
+    credential once (`regression/credential.rs`, which the other
+    includes by path). `regression` is the relay against hand-rolled frames
+    (`relay.rs`; `regression_cli` shares its `fixtures.rs`); it writes no
+    environment and starts no
     process, so a relay closing a connection is seen to close it.
-    `regression_client` is `register` and
-    `connect` against fake relays (`fake.rs`), with client timings it sets
-    once before any case starts a tunnel. `regression_cli` runs the
-    `pb-mapper` binary, its child relays on port 0 announcing the port they
-    took. It is separate because a Windows child inherited every Tokio
+    `regression_cli` runs the
+    `pb-mapper` binary. It is separate because a Windows child inherited every Tokio
     socket of the test process under mio 1.1, which mio 1.2.4 no longer
     allows
-  - `tests/lease_reclaim.rs`, `network_recovery.rs`, `quic_relay.rs`,
-    `quic_retired_carrier.rs`, `stream_before_ack.rs`: Binaries of their own,
-    each because it changes state the whole process shares;
-    `tests/e2e/main.rs` says which
+  - `tests/quic_relay.rs`: The QUIC relay carrier, in a binary of its own
   - `examples/`: `compatibility_relay`, the loopback relay
     `scripts/test_version_compatibility.py` builds at each revision;
     `relay_transport_bench`, TCP against QUIC relay on loopback;
@@ -930,13 +1003,22 @@ The design and its rules are in `docs/ui-design.md`.
   - `setup_flow.dart`: First run — relay, then what to do, then that tunnel
   - `tunnel_editor.dart`: The one share/connect form, and `followTunnel`
   - `tunnel_actions.dart`: Start/stop, delete, copy — shared by list and panel
-  - `remote/`: The Remote desktop page — `remote_page.dart` lays out
-    `host_card.dart` (this computer as a host, its masked invitation and
-    `invite_qr.dart`) and the remembered computers (`computer_list.dart`,
-    or `computer_list_compact.dart` on a phone); `add_computer.dart` and
+  - `remote/`: The Remote desktop page — `remote_page.dart` lays out the
+    remembered computers (`computer_list.dart`, or
+    `computer_list_compact.dart` on a phone) and, where this device cannot
+    be shared, the note that says why; `device_orbit.dart` is the orb in
+    its title bar (`DeviceOrb`, ringed while shared, with a dot while
+    agents may use the device), its orbit of planets (share, AI agents,
+    add) and each planet's panel, routes that carry the page's scope
+    (`AppScope.around`). The sharing panel is `host_card.dart` (this
+    computer as a host, its masked invitation and `invite_qr.dart`; on
+    Android this phone, shared through Android's consent each time over
+    the `pb_mapper/phone` channel, view only or control, with the way to
+    the accessibility service that control needs); `add_computer.dart` and
     `invite_scanner.dart` recognise a pasted or scanned invitation before
     connecting; `remote_actions.dart` holds the confirmations
-  - `remote/agents/`: The page's AI agents section (`agents_section.dart`)
+  - `remote/agents/`: The AI agents panel's cards (`agents_section.dart`;
+    on Android only this phone, which needs no shared screen)
     — `agent_host_card.dart` (whether agents may use this computer, why
     not and what clears it, its masked invitation, commands and files),
     `agent_access_card.dart` (the local endpoint, its token and port) with
@@ -986,7 +1068,9 @@ The design and its rules are in `docs/ui-design.md`.
 
 - **`lib/src/shell/`**: Navigation and window chrome
   - `app_scope.dart`: `AppPage` (six places; the phone bar has five, Logs
-    opening from Settings) and the `AppScope` every page reads
+    opening from Settings) and the `AppScope` every page reads;
+    `AppScope.around` gives it again to what a route shows, which lies
+    beside the page that opened it and not under it
   - `app_shell.dart`: Rail on the backdrop and a sheet, or a bottom bar
   - `navigation.dart`: The rail (with the relay's state at its foot and a
     dot on Remote desktop while sharing), the bar
@@ -994,7 +1078,9 @@ The design and its rules are in `docs/ui-design.md`.
   - `window_chrome.dart`: Drag areas and the Windows/Linux caption buttons
   - `sharing_indicator.dart`: While this computer is viewed, Disconnect
     viewer and Stop sharing — a capsule in the title bar, or a pill above
-    every route where no capsule can be reached
+    every route where no capsule can be reached; a popup route that shows
+    them itself (`ShowsSharingControls`, the Remote page's sharing panel)
+    does not count as covering the capsule
   - `app_prefs.dart`: Theme, language, last page
 
 - **`lib/src/state/`**: `AppStore` (every read and write, kept fresh by the
@@ -1126,9 +1212,13 @@ The design and its rules are in `docs/ui-design.md`.
     runtime, awaits or takes a tokio lock, so the UI isolate calls it, as it calls
     the view leaf. Errors are typed `ErrorCode`s (`error.rs`), never text to
     match; a physical key toward a host that does not take them is
-    `INVALID_ARGUMENT`, and a host start without a macOS permission
-    `PERMISSION_MISSING`. `capabilities` answers `background_service` (the
-    Windows service exists) and `permissions` (macOS), and
+    `INVALID_ARGUMENT`, and a host start without a macOS permission, or on
+    a phone whose screen share has not started, `PERMISSION_MISSING`.
+    `capabilities` answers `background_service` (the Windows service
+    exists), `permissions` (macOS and Android) and, on Android,
+    `default_service`, the name the phone is shared under unless renamed
+    (`desktop:android-` and eight hex digits of its fingerprint; a host
+    started under no name takes it from the identity it starts with);
     `host_request_permission` asks macOS for one. `connect` takes
     `decoders` (`{h264, h265}`, each `[w, h]` or null) and an optional
     `resolution` (absent: the display's own size), and dials with the app
@@ -1141,7 +1231,17 @@ The design and its rules are in `docs/ui-design.md`.
     this app's own host, whose `Host::changes` it forwards as `desktopHost`
     change events (`events.rs`, at most one per 100 ms),
     `desktop/background.rs` the Windows service's host
-    as the app sees it, and `desktop/trust.rs` the remembered host grant
+    as the app sees it, and `desktop/trust.rs` the remembered host grant.
+    `desktop/phone.rs` (built and tested everywhere) holds what only a
+    phone's hosts need: its two identities, one for the shared screen and
+    one for the agents (an invitation to watch must not open what agents
+    may do), kept in `phone-identity.bin` beside the remembered computers'
+    vault and sealed under its Keystore-wrapped data key (the process's own
+    while that vault is locked), the default name `android-<8 hex of the
+    screen's fingerprint>`, the screen share released when the host goes,
+    and the host stopped, and the window told, when Android ends the share;
+    on Android `desktop/host.rs` starts every host under the screen's
+    identity and remembers no grant
   - `desktop_video.rs`: Video goes from the viewer's `VideoSink` straight to
     its consumer. That is the native decoder: the runner's decoder thread
     (`windows/runner/desktop_video.cpp` with Media Foundation;
@@ -1170,19 +1270,79 @@ The design and its rules are in `docs/ui-design.md`.
   - `desktop_jni.rs` (Android): The same exports as the static natives of
     `DesktopVideoNative.kt`, through which `VideoFeeder.kt` feeds
     `MediaCodec`. A JNI failure returns a code, never a throw
+  - `pb-mapper-android-jni` (a crate of its own, built and linted
+    everywhere, whose natives the FFI re-exports on Android):
+    `pb-mapper-android-bridge` as the static natives of `PhoneNative.kt`,
+    which the app's two services pull through: the accessibility service's
+    two workers (`CallsWorker.kt`, computer use's calls, done by
+    `PhoneCalls.kt` and `PhoneTree.kt`; `InputWorker.kt`, a controller's
+    input, played by `PhoneInput.kt`, with `PhoneTyping.kt` for text and
+    keys) and the screen-share service's capture and encoder
+    (`ScreenCapture.kt` and its `CaptureLoop.kt`, `ScreenGl.kt`,
+    `ScreenEncoder.kt`). Pull-only, as `desktop_jni.rs` is: no `JNI_OnLoad`,
+    no cached `JavaVM`, and Rust never calls into Java. What is hot crosses
+    as primitives (a command or an input op as a code with its numbers in a
+    caller-owned array, an encoded unit copied once out of the codec's
+    buffer), what is rare as JSON or a string. An input op comes with the
+    count of cuts it was taken under, and `inputWanted` says, right before
+    it is played, whether the controller still has the phone. A JNI failure or a panic
+    clears its exception and answers as if nothing happened. The services
+    are `ScreenShareService.kt`, a foreground service of type
+    `mediaProjection` holding the owner's consent, whose notification
+    carries Stop, and `PhoneAccessibilityService.kt`, both enabled from
+    Android 11 by the manifest's `@bool/phone_services`. `PhoneScreen.kt`
+    lights a dark screen (a wake lock, and `WakeActivity.kt`, an activity
+    that turns the screen on and finishes, which Android 15 and later still
+    honour while the accessibility service is bound) and keeps it lit while
+    watched, `EncoderPlan.kt` orders the encoders tried (hardware first,
+    each with its hints and then plain, H.265 on hardware only, the
+    software encoder only up to 1280 on the longer side), `PhoneText.kt`
+    edits a field's text
+    where there is no keyboard connection, and `PhoneChannel.kt` is the
+    `pb_mapper/phone` method channel: the services' state, Accessibility
+    settings and App info, Android's consent to share, the notification
+    permission and the battery exemption
+  - `pb-mapper-phone-probe` (a crate of its own, linked through the FFI's
+    `phone-probe` feature, which only CI's `android-emulator` job builds
+    with): `PhoneProbe`'s natives, a viewer
+    and an agent against this phone played inside the app. `session` runs a
+    relay on loopback, the phone's own desktop host on the screen share
+    already started, a viewer that watches as H.264, takes control, taps
+    and may type (it stays until `leave`, which the test calls once the
+    phone played that: nothing a controller asked for plays after it left),
+    and one sent JPEG stills; `computer` makes one call on the
+    computer-use backend with the wire's JSON. `PhoneProbe.kt` and
+    `ProbeActivity.kt` (the screen that test shares and works) are in the
+    app's debug source set alone (`ui/android/app/src/debug/`)
   - `desktop_computers.rs`: Remembered computers, the `computers_*` ops of
-    `pb_mapper_desktop_call_json`. One vault per profile: DPAPI on Windows;
+    `pb_mapper_desktop_call_json`. One vault per profile, resting on the
+    system's own sealer where a computer has one: current-user DPAPI on
+    Windows (`desktop-computers.dpapi`), a key in the login Keychain on
+    macOS and a `trust::KeyFile` beside the vault on Linux
+    (`desktop-computers.sealed`, the key in `desktop-computers.secret`); a
+    sealer that refuses for now leaves the vault `VAULT_UNAVAILABLE` and is
+    not asked again for 30 s, and a file it will never open is `PROTOCOL`;
     on Android AES-256-GCM under a data key that an Android Keystore key
     wraps, which Dart unwraps through the `pb_mapper/keystore` channel
-    (`ComputerKeystore.kt`) to unlock the vault once per process.
+    (`ComputerKeystore.kt`) to unlock the vault once per process;
+    `BesideVault` lends that data key to what is kept beside the vault
+    under a purpose of its own (the phone's identities).
     Invitations never return to Dart: a computer is remembered from the
     live, pinned session, and `connect` takes its `computer_id`. The vault
     is version 2: a resolution only when chosen (a version-1 `1080p`
     follows the native default), and `display_mode: "fit_local"`.
     `desktop/trust.rs` keeps the sharing side's remembered identity
   - `computer_use.rs` and `computer_use/`: the `computer_use_*` ops of
-    `pb_mapper_desktop_call_json` (macOS, Windows and Linux; `absent.rs`
-    answers `UNSUPPORTED` on Android and iOS). `host.rs`: the
+    `pb_mapper_desktop_call_json` (macOS, Windows and Linux; `phone.rs` on
+    Android, tested on macOS and Windows: the phone's host under the
+    identity it shares with the phone's desktop host, following its own
+    switch, alone as `computer:android-<8 hex>` through the app's relay
+    while the screen is not shared and beside the desktop host, under its
+    name and relay session, while it is, its invitation carrying the
+    desktop's `pbd1.` while that host allows control; started again only
+    when what it serves changes; STATUS saying whether the accessibility
+    service is on; no gateway and no added computers; `absent.rs` answers
+    `UNSUPPORTED` on iOS). `host.rs`: the
     computer-use host, `computer:<name>` under the app's desktop host's
     identity, which every op that moves that host or its control
     reconciles (`desktop::DesktopShare`), so it runs only beside it with
@@ -1191,6 +1351,7 @@ The design and its rules are in `docs/ui-design.md`.
     once it listens, its token in a file only this user reads.
     `added.rs`: the computers added for agents, sealed in
     `computer-use-computers.sealed` (Keychain on macOS, DPAPI on Windows,
+    a `trust::KeyFile` in `computer-use-computers.key` beside it on Linux,
     the session alone elsewhere), left as they are while what seals them
     refuses. `computers.rs`: the fleet as the app keeps it (this
     computer, the vault's remembered ones, the added ones), its relay,
@@ -1262,8 +1423,7 @@ The design and its rules are in `docs/ui-design.md`.
 
 - **`native/pb_mapper_galaxy/`**: The galaxy's per-frame geometry. Its
   arithmetic is mirrored step for step by `computeFrameInDart`
-  (`lib/src/galaxy/galaxy_frame.dart`); change both together and keep the
-  parity test in `test/galaxy_test.dart` passing
+  (`lib/src/galaxy/galaxy_frame.dart`); change both together
 
 ### Key Components
 
@@ -1347,7 +1507,9 @@ the reasoning):
 - **Remote desktop** (the **Remote** tab on a phone): this computer as a
   host — turn remote control on, the masked invitation with Copy and a QR
   code on request, who is connected, view-only or control, Stop sharing,
-  the helper — and the computers it views, remembered in Rust's encrypted
+  the helper; on an Android phone the phone itself, shared with Android's
+  consent each time, control needing the accessibility service — and the
+  computers it views, remembered in Rust's encrypted
   vault and opened by id, added by pasting or scanning an invitation. The
   viewer replaces the whole window: on a desktop a dark title bar and a
   floating toolbar; on a phone landscape gutters, a modifier bar and a
@@ -1362,7 +1524,8 @@ the reasoning):
   is the viewer's own (`DesktopCursor`, kept by the store for the session).
   On any runner, while controlling a host that lists a display besides the
   one it shares, **Remote display** (远程显示器) shares another of them
-  live, for every viewer of that host.
+  live, for every viewer of that host. Toward an Android phone the
+  Shortcuts menu holds Back, Home, Recent apps and Notifications.
   Back keeps the session paused for up to ten minutes
 - **Relay**: whether the relay answers and how fast, and who this computer is
   to it (administrator, temporary credential #n, or neither). Services, with
@@ -1528,14 +1691,14 @@ docker-compose -f docker/docker-compose.yml up
 - **Widget Tests**: `flutter test` in ui/ directory
 - **Integration Tests**: `crates/pb-mapper-cli/tests/` — end-to-end tests built
   on `pb-mapper-testkit`
-- **Remote desktop (Rust)**: `cargo test -p pb-mapper-desktop-viewer --
-  --ignored --nocapture slow_link` runs the ignored acceptance cases: a synthetic encoder
-  over a real relay and TLS on a shaped link, and over one direct-style QUIC
-  connection through a lossy hop. CI does not run them. The host's
+- **Remote desktop (Rust)**: The host's
   capture, encoder and helper compile only on Windows, where CI's
   `rust-windows-desktop` job lints and tests them; the macOS host only on
   macOS, where `rust-macos-desktop` lints and tests it and checks that
-  ScreenCaptureKit is linked weakly
+  ScreenCaptureKit is linked weakly. The Android host's platform, the bridge
+  and `pb-mapper-computer-android` build and test on every platform against
+  services played by threads; for Android they compile only in
+  `android-check`, through the FFI
 - **App builds (CI)**: `linux-app` builds the Linux app with its GStreamer
   module, checks the bundle's native libraries
   (`scripts/build/check-linux-bundle.sh`) and decodes recorded clips through
@@ -1543,14 +1706,31 @@ docker-compose -f docker/docker-compose.yml up
   `ui/linux/test/`); `macos-app` and `ios-app` build the macOS app and the
   unsigned iOS app, and check that the iOS app exports the FFI
 - **Android unit tests**: `./gradlew :app:testDebugUnitTest` from `ui/android`,
-  JVM tests of `VideoFeeder`, the decoder rules, the presentation queue and
-  `ComputerKeystore`. `gradlew` is git-ignored; `flutter build apk
-  --config-only` in `ui/` writes it. CI's `android-check` job runs them
+  the JVM test of `ComputerKeystore` (only a key that can never open the
+  wrapped copy starts the vault over); nothing that calls Android runs in
+  it. `gradlew` is
+  git-ignored; `flutter build apk --config-only` in `ui/` writes it. CI's
+  `android-check` job runs it
+- **Android instrumented tests**: `./gradlew :app:connectedDebugAndroidTest`
+  from `ui/android`, on a device or an emulator
+  (`ui/android/app/src/androidTest/`); CI's `android-emulator` job runs them
+  on an API 34 emulator. `ScreenPipelineTest` draws a picture through
+  `ScreenGl` into a `ScreenEncoder` and reads a still back.
+  `PhoneEndToEndTest` shares the emulator's screen, with Android's consent
+  given by an app-op and the accessibility service turned on over the
+  shell, and plays a viewer and an agent against it inside the app
+  (`pb-mapper-phone-probe`): it needs the native library built with
+  `--features phone-probe` for the emulator's ABI in `ui/native/android`,
+  and skips without it. The emulator's encoder and GPU are software, so
+  these say what works on Android, not how fast, and nothing of a hardware
+  encoder, a vendor's Android or a real touch screen
 - **Device acceptance**: `scripts/test/desktop-ui-acceptance.md` (the viewer and
   its native decoder on devices, against a test host; `desktop_ui_host` is the
-  safe one for pointer shapes and keys) and
+  safe one for pointer shapes and keys),
   `scripts/test/windows-helper-acceptance.md` (the helper, UAC and Winlogon on an
-  isolated Windows VM) — manual procedures. `cargo run -p pb-mapper-desktop
+  isolated Windows VM) and `scripts/test/android-host-acceptance.md` (a phone
+  as a host and as agents' computer, on Android 11, 13, 14, 15 and 16; none
+  of it has run) — manual procedures. `cargo run -p pb-mapper-desktop
   --example display_mode_probe` changes the display it runs on and puts it
   back: run it only where that is allowed
 - **Examples**: the SDK's in `crates/pb-mapper/examples/`, the remote

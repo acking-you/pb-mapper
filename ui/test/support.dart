@@ -103,6 +103,16 @@ DesktopHostSnapshot viewedHost({
   ),
 );
 
+/// Opens the Remote page's orbit and, from it, the panel of [planet]
+/// (`share`, `agents` or `add`): what this device offers lies there, not on
+/// the page.
+Future<void> openPlanet(WidgetTester tester, String planet) async {
+  await tester.tap(find.byKey(const Key('remote-orb')));
+  await settle(tester);
+  await tester.tap(find.byKey(Key('orbit-$planet')));
+  await settle(tester);
+}
+
 /// Let async loads land and the galaxy's camera come to rest.
 Future<void> settle(WidgetTester tester) async {
   for (var i = 0; i < 4; i++) {

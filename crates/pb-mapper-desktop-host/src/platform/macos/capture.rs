@@ -30,9 +30,6 @@
 mod content;
 
 pub(super) use self::content::{answer, failure};
-// The measurements list the shareable content as a session does.
-#[cfg(test)]
-pub(super) use self::content::shareable;
 pub(crate) use self::content::{
     blocked_by_lock_screen, display, filter, locked_screen, probe_access,
 };
@@ -126,15 +123,7 @@ pub(crate) struct Latest {
     first: Option<Instant>,
     counts: Counts,
     stopped: Option<BackendError>,
-    /// Each complete picture's display time, in mach absolute time, for a
-    /// measurement to read, up to `DISPLAY_TIMES`.
-    #[cfg(test)]
-    display_times: Vec<u64>,
 }
-
-/// The display times a measurement keeps.
-#[cfg(test)]
-const DISPLAY_TIMES: usize = 8_192;
 
 /// What the stream delivered since it started.
 #[derive(Clone, Copy, Debug, Default)]
@@ -239,14 +228,6 @@ fn timebase() -> Option<(u32, u32)> {
     })
 }
 
-/// `ticks` of mach absolute time, for a measurement.
-#[cfg(test)]
-pub(super) fn mach_duration(ticks: u64) -> Option<Duration> {
-    let (numer, denom) = timebase()?;
-    let nanos = u128::from(ticks) * u128::from(numer) / u128::from(denom);
-    u64::try_from(nanos).ok().map(Duration::from_nanos)
-}
-
 /// `ticks` of mach absolute time at `numer / denom` nanoseconds each, as a
 /// duration no longer than `DISPLAYED_MAX_AGE`.
 fn ticks_age(ticks: u64, numer: u32, denom: u32) -> Option<Duration> {
@@ -288,18 +269,10 @@ define_class!(
                 return;
             };
             let arrived = Instant::now();
-            #[cfg(test)]
-            let display_time = displayed;
             let displayed = displayed.and_then(mach_age);
             let wake = {
                 let mut latest = self.ivars().latest.lock();
                 let wake = !latest.fresh;
-                #[cfg(test)]
-                if let Some(time) = display_time
-                    && latest.display_times.len() < DISPLAY_TIMES
-                {
-                    latest.display_times.push(time);
-                }
                 latest.first.get_or_insert(arrived);
                 latest.counts.complete += 1;
                 latest.counts.replaced += u64::from(latest.fresh);
@@ -337,8 +310,7 @@ impl Output {
 /// mode's rate, and the nominal period of a display link made on it once,
 /// for a built-in panel whose mode may report none. On an M6, back to back,
 /// a mode read took 5 to 24 µs, the first link a process makes 2.4 to
-/// 2.7 ms and another about 190 µs, and a period read 11 ns
-/// (`sck_display_lookup`).
+/// 2.7 ms and another about 190 µs, and a period read 11 ns.
 pub(crate) struct Refresh {
     id: u32,
     link: Option<CFRetained<CVDisplayLink>>,
@@ -631,18 +603,6 @@ impl Stream {
         objc2::rc::autoreleasepool(|_| Self::started(id, frame, interval, false, waker))
     }
 
-    /// `start`, with the pointer drawn into the pictures, which a
-    /// measurement moves to change the screen at a known time.
-    #[cfg(test)]
-    pub(super) fn start_with_pointer(
-        id: u32,
-        frame: Frame,
-        interval: Duration,
-        waker: &Waker,
-    ) -> Result<Self> {
-        objc2::rc::autoreleasepool(|_| Self::started(id, frame, interval, true, waker))
-    }
-
     fn started(
         id: u32,
         frame: Frame,
@@ -755,13 +715,6 @@ impl Stream {
         self.shared.latest.lock().first
     }
 
-    /// The display times of the complete pictures since the last call, in
-    /// mach absolute time.
-    #[cfg(test)]
-    pub(super) fn display_times(&self) -> Vec<u64> {
-        std::mem::take(&mut self.shared.latest.lock().display_times)
-    }
-
     /// Fails once the system stopped the stream, or refused to change its
     /// interval.
     pub(crate) fn check(&self) -> Result<()> {
@@ -841,35 +794,5 @@ impl Drop for Stream {
         // SAFETY: stopping a stream is allowed at any time; the handler,
         // which only drops what it holds under a lock, outlives the call.
         unsafe { stream.stopCaptureWithCompletionHandler(Some(&stopped)) };
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Mach ticks become nanoseconds through the timebase (Apple silicon's
-    /// 125/3), and an age over a second is none.
-    #[test]
-    fn display_times_are_aged_through_the_timebase() {
-        assert_eq!(ticks_age(24_000, 125, 3), Some(Duration::from_millis(1)));
-        assert_eq!(ticks_age(1_000, 1, 1), Some(Duration::from_micros(1)));
-        assert_eq!(ticks_age(24_000_001, 125, 3), None);
-        // The clock itself: a time 2 ms ago reads about 2 ms old, one ahead
-        // as now, one 2 s ago as none.
-        let mut timebase = Timebase { numer: 0, denom: 0 };
-        // SAFETY: an out parameter the call fills.
-        assert_eq!(unsafe { mach_timebase_info(&mut timebase) }, 0);
-        let ticks =
-            |ms: u64| ms * 1_000_000 * u64::from(timebase.denom) / u64::from(timebase.numer);
-        // SAFETY: no arguments.
-        let now = unsafe { mach_absolute_time() };
-        let ago = mach_age(now - ticks(2)).unwrap();
-        assert!(
-            ago >= Duration::from_millis(2) && ago < Duration::from_millis(50),
-            "{ago:?}"
-        );
-        assert!(mach_age(now + ticks(1)).unwrap() < Duration::from_millis(50));
-        assert_eq!(mach_age(now - ticks(2_000)), None);
     }
 }

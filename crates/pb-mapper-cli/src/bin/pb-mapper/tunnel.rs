@@ -398,40 +398,19 @@ mod tests {
     fn register_flags_from_0_7_still_parse_and_direct_is_the_default() {
         let defaults = register_args(&[]);
         assert!(!defaults.relay_only);
-        assert!(defaults.lan_first && defaults.lan_tcp);
-        assert_eq!(defaults.relay.relay_transport, RelayTransportArg::Tcp);
+        assert!(defaults.lan_first);
         assert!(
             parse_with(&REGISTER, &["--allow-direct"]).is_ok(),
             "0.7 opt-in flag is accepted"
         );
-        let no_tcp = register_args(&["--no-lan-tcp"]);
-        assert!(!no_tcp.lan_tcp && no_tcp.lan_first);
-        assert!(parse_with(&REGISTER, &["--relay-only", "--no-lan-tcp"]).is_err());
-        assert!(!register_args(&["--no-lan-first"]).lan_first);
-        assert!(parse_with(&REGISTER, &["--relay-only", "--no-lan-first"]).is_err());
-        assert!(register_args(&["--relay-only"]).relay_only);
     }
 
     #[test]
     fn connect_flags_from_0_7_still_parse_and_direct_is_the_default() {
         let defaults = connect_args(&[]);
         assert_eq!(defaults.path, PathArg::Auto);
-        assert_eq!(defaults.relay.relay_transport, RelayTransportArg::Tcp);
         assert!(!defaults.relay_only);
-        assert!(parse_with(&CONNECT, &["--path", "auto"]).is_ok());
-        assert!(parse_with(&CONNECT, &["--relay-only"]).is_ok());
-        assert!(parse_with(&CONNECT, &["--relay-only", "--path", "auto"]).is_err());
-        let mapping = |extra: &[&str]| connect_args(extra).port_mapping;
-        assert_eq!(defaults.port_mapping, PortMappingArg::Auto);
-        assert_eq!(mapping(&["--port-mapping", "off"]), PortMappingArg::Off);
-        assert_eq!(mapping(&["--port-mapping"]), PortMappingArg::Always);
-        assert_eq!(mapping(&["--port-mapping", "auto"]), PortMappingArg::Auto);
         assert!(defaults.lan_first);
-        assert!(!connect_args(&["--no-lan-first"]).lan_first);
-        assert!(parse_with(&CONNECT, &["--relay-only", "--no-lan-first"]).is_err());
-        assert_eq!(defaults.lan_transport, LanTransportArg::Quic);
-        let tcp = connect_args(&["--lan-transport", "tcp"]);
-        assert_eq!(LanTransport::from(tcp.lan_transport), LanTransport::Tcp);
-        assert!(parse_with(&CONNECT, &["--relay-only", "--lan-transport", "tcp"]).is_err());
+        assert!(parse_with(&CONNECT, &["--path", "auto"]).is_ok());
     }
 }

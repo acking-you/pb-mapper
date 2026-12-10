@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:pb_mapper_ui/src/ffi/desktop_api.dart';
 
@@ -12,17 +11,15 @@ class FakeComputerUseState {
   /// Agents may use this computer, with commands and files.
   bool hostEnabled = false, shell = false, files = false;
 
+  /// On a phone, whether its accessibility service is on; null on a
+  /// computer.
+  bool? accessibility;
+
   /// The endpoint agents connect to.
   bool gatewayEnabled = false;
   int port = ComputerUseGateway.defaultPort;
   String token = 'pbcu-fake-token-1';
   int _tokens = 1;
-
-  /// The picture a preview answers: a 1×1 PNG unless a test gives another.
-  Uint8List previewPicture = fakePreviewPng;
-
-  /// Ports another program holds: the endpoint cannot listen there.
-  final portsInUse = <int>{};
 
   /// The computers added or remembered; this one is listed while agents may
   /// use it.
@@ -69,6 +66,13 @@ class FakeComputerUseState {
     gateway: true,
     remember: true,
   );
+
+  /// An Android phone: agents use it through its accessibility service, its
+  /// host standing alone, with no endpoint and no computers added here.
+  void supportPhone({bool accessibility = false}) {
+    supported = const ComputerUseSupport(host: true);
+    this.accessibility = accessibility;
+  }
 }
 
 /// A 1×1 PNG, the picture every preview answers.
@@ -112,16 +116,29 @@ mixin FakeComputerUse implements ComputerUseApi {
   /// What `computer_use_status` answers now.
   ComputerUseStatus get computerUseSnapshot {
     final s = computerUse;
+    if (s.accessibility case final accessibility?) {
+      // As Rust on Android: no desktop to wait for.
+      final running = s.hostEnabled;
+      return ComputerUseStatus(
+        supported: s.supported,
+        host: ComputerUseHost(
+          enabled: s.hostEnabled,
+          running: running,
+          service: running ? 'computer:android-1a2b3c4d' : null,
+          invitation: running ? 'pbc1.android.SECRET-AGENT-TOKEN-0001' : null,
+          shell: s.shell,
+          files: s.files,
+          accessibility: accessibility,
+        ),
+      );
+    }
     final blocked = _blocked;
     final running = s.hostEnabled && blocked == null;
     final service = computerUseDesktopHost.host?.service ?? 'desktop:here';
     final name = service.startsWith('desktop:')
         ? service.substring('desktop:'.length)
         : service;
-    // As Rust at start: saved on, on a port another program holds, the
-    // endpoint does not run and status says why.
-    final taken = s.gatewayEnabled && s.portsInUse.contains(s.port);
-    final listening = s.supported.gateway && s.gatewayEnabled && !taken;
+    final listening = s.supported.gateway && s.gatewayEnabled;
     final url = 'http://127.0.0.1:${s.port}';
     return ComputerUseStatus(
       supported: s.supported,
@@ -141,8 +158,6 @@ mixin FakeComputerUse implements ComputerUseApi {
         url: listening ? url : null,
         mcpUrl: listening ? '$url/mcp' : null,
         token: listening ? s.token : null,
-        error: taken ? '127.0.0.1:${s.port} is in use' : null,
-        errorCode: taken ? 'ADDRESS_IN_USE' : null,
       ),
       computers: [
         if (running)
@@ -209,8 +224,6 @@ mixin FakeComputerUse implements ComputerUseApi {
     return computerUseSnapshot;
   }
 
-  /// As Rust: a port another program holds is refused and changes nothing,
-  /// the endpoint staying as it was, on the port it had.
   @override
   Future<ComputerUseStatus> computerUseSetGateway({
     required bool enabled,
@@ -221,12 +234,8 @@ mixin FakeComputerUse implements ComputerUseApi {
       'port': ?port,
     });
     final s = computerUse;
-    final next = port ?? s.port;
-    if (enabled && s.portsInUse.contains(next)) {
-      throw DesktopCallException('ADDRESS_IN_USE', '127.0.0.1:$next is in use');
-    }
     s
-      ..port = next
+      ..port = port ?? s.port
       ..gatewayEnabled = enabled;
     return computerUseSnapshot;
   }
@@ -334,10 +343,6 @@ mixin FakeComputerUse implements ComputerUseApi {
   }) async {
     logComputerUse('computer_use_preview', {'id': id, 'max_size': ?maxSize});
     _listed(id);
-    return ComputerUsePreview(
-      bytes: computerUse.previewPicture,
-      width: 1568,
-      height: 882,
-    );
+    return ComputerUsePreview(bytes: fakePreviewPng, width: 1568, height: 882);
   }
 }

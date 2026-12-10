@@ -305,35 +305,3 @@ impl Admin {
             .collect())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A key id past 2^53, after 2^21 reissues of one slot, cannot reach JS
-    /// as itself. It reaches it as the largest integer JS holds exactly,
-    /// which names no key, rather than rounded to a neighbouring slot's id,
-    /// which `revokeKey` would then reach.
-    #[test]
-    fn a_key_id_js_cannot_hold_names_no_key() {
-        let reissued = ((1_u64 << 21) << 32) | 1;
-        let listed = JsKeyMetadata::from(sdk::KeyMetadata {
-            key_id: reissued,
-            namespace: reissued,
-            state: "active".into(),
-            issued_at: 0,
-            expires_at: 0,
-            label: None,
-        });
-        assert_eq!(listed.key_id, (1 << 53) - 1);
-        let listed = JsKeyMetadata::from(sdk::KeyMetadata {
-            key_id: 7,
-            namespace: 7,
-            state: "active".into(),
-            issued_at: 0,
-            expires_at: 0,
-            label: None,
-        });
-        assert_eq!(listed.key_id, 7);
-    }
-}

@@ -113,6 +113,10 @@ jobs:
               # The JNI layer and the Linux video module pull their video
               # units from these crates.
               crates/pb-mapper-desktop*/*) rust=true; android=true; linux=true ;;
+              # The Android app's hosts: the bridge its services drain, and
+              # the computer-use host over it, which only the Android build
+              # of the FFI compiles as a host's backend.
+              crates/pb-mapper-android-bridge/*|crates/pb-mapper-android-jni/*|crates/pb-mapper-phone-probe/*|crates/pb-mapper-computer-android/*|crates/pb-mapper-computer-host/*|crates/pb-mapper-computer-backend/*|crates/pb-mapper-computer-shell/*|crates/pb-mapper-computer-proto/*) rust=true; android=true ;;
               crates/*|src/*|tests/*|examples/*) rust=true ;;
               # The addon is built from this workspace, and `bun run
               # build:release` consumes the root `release-node` profile — a
@@ -439,13 +443,15 @@ jobs:
       - uses: ./.github/actions/rust-cache
 
       # Clippy, not check: the workspace's unwrap/expect denial is a lint, and
-      # no other job lints this Android-only code.
+      # no other job lints this Android-only code. Once as it ships, and once
+      # with the emulator job's probe, which no release builds.
       - name: Lint the Android JNI layer
         run: |
           set -euo pipefail
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
           cargo install cargo-ndk --version 4.1.2 --locked
           cargo ndk -t arm64-v8a clippy -p pb-mapper-ffi --locked -- -D warnings
+          cargo ndk -t arm64-v8a clippy -p pb-mapper-ffi --features phone-probe --locked -- -D warnings
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -467,6 +473,99 @@ jobs:
       - name: Run the Android unit tests
         working-directory: ui/android
         run: ./gradlew :app:testDebugUnitTest
+
+  # The Android host on a real Android, which no other job has: an emulator
+  # runs the app's instrumented tests (ui/android/app/src/androidTest).
+  # ScreenPipelineTest draws into a MediaCodec encoder and reads a still
+  # back through the app's GL. PhoneEndToEndTest shares the emulator's
+  # screen, with the consent and the accessibility service given over the
+  # shell, and plays a viewer and an agent against it inside the app
+  # (pb-mapper-phone-probe, behind the phone-probe feature this job alone builds
+  # with): thread C, the bridge, the JNI, the two services, Android's
+  # capture, encoder, gestures and keyboard. The emulator's encoder is
+  # Android's software one and its GPU a software one too, so this says
+  # what works, not how fast.
+  android-emulator:
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          token: ${{ secrets.GITHUB_TOKEN }}
+          fetch-depth: 1
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'ndk;28.2.13676358'
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.99.1
+          targets: x86_64-linux-android
+
+      - uses: ./.github/actions/rust-cache
+
+      # Where the app's Gradle build takes its native libraries from. No
+      # debug info: the library is only run.
+      - name: Build the native library with the probe
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: |
+          set -euo pipefail
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          cargo install cargo-ndk --version 4.1.2 --locked
+          cargo ndk -o ui/native/android -t x86_64 build -p pb-mapper-ffi --features phone-probe --locked
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.44.9
+          channel: "stable"
+          cache: true
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      # The emulator needs hardware virtualisation, which the runner has
+      # but does not open to its user.
+      - name: Open KVM to the runner
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Generate the Gradle wrapper
+        working-directory: ui
+        run: |
+          flutter pub get
+          flutter build apk --config-only
+
+      # Each test's result is printed, a skipped one too, and a failure adds
+      # what the app and Android said of it. The probe is required: a
+      # library built without it fails the run rather than skipping.
+      - name: Run the instrumented tests on an emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: default
+          profile: Nexus 4
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          working-directory: ui/android
+          script: |
+            adb logcat -G 16M
+            adb logcat -c
+            ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.requireProbe=true; status=$?; find ../build . -path '*androidTest-results*' -name '*.xml' -exec grep -hE '<testsuite |<testcase |<skipped|<failure' {} + | cut -c1-260; adb logcat -d -v time -s PbMapperPhone:V PbMapperTest:V TestRunner:I AndroidRuntime:E MediaProjection:V | cut -c1-320 | tail -n 600; exit "$status"
 
   # The Linux runner and its GStreamer video module (ui/linux), which nothing
   # else compiles before a release tag, on the image release-ui builds on:

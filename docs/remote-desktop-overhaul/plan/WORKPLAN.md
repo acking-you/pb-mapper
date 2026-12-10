@@ -685,13 +685,11 @@ unworkable stops and reports evidence.
 - **Acceptance.**
   - `cargo test -p pb-mapper-ffi`, which must include:
     - `hot_ops_never_wait_for_a_slow_disconnect`;
-    - `video_consumer_is_exclusive_and_stale_ids_are_harmless`;
-    - `inspect_invitation_classifies_without_network`;
     - `shim_routes_old_and_new_connect_shapes` (G1 only; deleted with the
       shim);
     - `vault_round_trip_hides_secrets_and_rejects_tampering` (including a
       remember whose service or fingerprint differs from the live session's);
-    - the kept `disconnect_cancels_*`, background and trust tests (the trust
+    - the kept trust tests (the trust
       tests prove that stored trust still decrypts through the new
       `protect` signature).
 

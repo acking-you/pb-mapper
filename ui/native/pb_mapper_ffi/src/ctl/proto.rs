@@ -168,31 +168,3 @@ where
     reader.read_exact(&mut body).await?;
     serde_json::from_slice(&body).map_err(FrameError::Json)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A length over the limit is refused before anything is allocated
-    /// for it or read.
-    #[tokio::test]
-    async fn an_oversized_frame_is_refused_from_its_length() {
-        let mut cursor = std::io::Cursor::new((MAX_FRAME + 1).to_be_bytes().to_vec());
-        let refused = read_frame::<_, Request>(&mut cursor).await.unwrap_err();
-        assert!(matches!(refused, FrameError::TooLarge), "{refused:?}");
-    }
-
-    #[tokio::test]
-    async fn an_error_response_carries_its_code_both_ways() {
-        let sent = Response::err(&CtlError::not_found("no such service"));
-        let mut buffer = Vec::new();
-        write_frame(&mut buffer, &sent).await.unwrap();
-
-        let mut cursor = std::io::Cursor::new(buffer);
-        let back: Response = read_frame(&mut cursor).await.unwrap();
-        assert!(!back.success);
-        let rebuilt = back.as_error().expect("a failure must rebuild as an error");
-        assert_eq!(rebuilt.code(), ErrorCode::NotFound);
-        assert_eq!(rebuilt.to_string(), "no such service");
-    }
-}

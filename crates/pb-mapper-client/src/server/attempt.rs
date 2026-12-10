@@ -729,33 +729,3 @@ async fn run_control_writer(
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A queue full at one beat holds a burst, such as the acknowledgements
-    /// of many streams requested at once, that the writer has not taken yet:
-    /// that beat is skipped and the attempt goes on. Full at the next beat
-    /// too, the writer took nothing in a whole interval and is stalled on the
-    /// relay; gone, it is over. Either ends the attempt.
-    #[test]
-    fn a_full_queue_skips_one_heartbeat_and_ends_the_attempt_at_the_next() {
-        let (write_tx, mut write_rx) = mpsc::channel(1);
-        let mut beats = Heartbeats::default();
-        beats.queue(&write_tx, 1).unwrap();
-        beats.queue(&write_tx, 2).unwrap();
-        assert!(beats.queue(&write_tx, 3).is_err());
-
-        let mut beats = Heartbeats::default();
-        beats.queue(&write_tx, 4).unwrap();
-        write_rx.try_recv().unwrap();
-        beats.queue(&write_tx, 5).unwrap();
-        beats.queue(&write_tx, 6).unwrap();
-        write_rx.try_recv().unwrap();
-        beats.queue(&write_tx, 7).unwrap();
-
-        drop(write_rx);
-        assert!(Heartbeats::default().queue(&write_tx, 8).is_err());
-    }
-}

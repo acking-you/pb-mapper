@@ -48,7 +48,6 @@ netdev = { workspace = true, optional = true }
 
 [dev-dependencies]
 pb-mapper-server = { workspace = true, features = ["p2p"] }
-tokio = { workspace = true, features = ["test-util"] }
 
 [features]
 port-mapping = ["p2p", "dep:portmapper"]

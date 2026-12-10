@@ -16,6 +16,10 @@ workspace = true
 # into a video source, so native consumers run on a device without a session.
 # A debugging aid; no release script enables it.
 desktop-test-source = ["dep:bytes"]
+# `PhoneProbe`'s natives (pb-mapper-phone-probe): a viewer and an agent
+# against this phone, played inside the app, for the emulator job's
+# end-to-end test. Only that job builds with it; no release script does.
+phone-probe = ["dep:pb-mapper-phone-probe"]
 
 [dependencies]
 serde.workspace = true
@@ -59,10 +63,20 @@ pb-mapper-client = { workspace = true, features = ["port-mapping"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni.workspace = true
+# What the app's Android services attach to: the screen share the desktop
+# host rests on, and the accessibility service that plays a controller's
+# input and serves agents. Their natives are pb-mapper-android-jni's.
+pb-mapper-android-bridge.workspace = true
+pb-mapper-android-jni.workspace = true
+pb-mapper-phone-probe = { workspace = true, optional = true }
+# This phone for agents: the computer-use host over that service.
+pb-mapper-computer-android.workspace = true
+pb-mapper-computer-host.workspace = true
+pb-mapper-computer-proto.workspace = true
 
 # Computer use: the gateway and the computers it serves wherever the app runs
 # on a desktop OS, and this computer's own computer-use host where the
-# desktop host runs. Neither on Android or iOS.
+# desktop host runs. On Android only the host (above); on iOS neither.
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 pb-mapper-computer-gateway.workspace = true
 pb-mapper-computer-proto.workspace = true
@@ -84,6 +98,9 @@ better_mimalloc_rs = { workspace = true, features = ["local_dynamic_tls"] }
 [dev-dependencies]
 # A live relay for the Relay page's calls; see src/relay.rs.
 pb-mapper-testkit.workspace = true
-bytes.workspace = true
-# Paused time for the tests; on iOS no dependency turns it on for them.
-tokio = { workspace = true, features = ["test-util"] }
+# The Android side, which names no Android API: built and tested on every
+# platform (src/desktop/phone.rs, src/computer_use/phone.rs).
+pb-mapper-android-bridge.workspace = true
+pb-mapper-computer-android.workspace = true
+pb-mapper-computer-host.workspace = true
+pb-mapper-computer-proto.workspace = true

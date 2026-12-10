@@ -23,18 +23,31 @@ enum GestureGlyphKind {
 
 /// How touch drives the remote computer, and the switch between trackpad
 /// and direct touch (ui §9.7): a centred panel over the picture, which
-/// scrolls on a short landscape screen.
+/// scrolls on a short landscape screen. Toward an Android phone it also
+/// says what its host makes of the mouse.
 class GestureSheet extends StatelessWidget {
-  const GestureSheet({super.key, required this.prefs});
+  const GestureSheet({
+    super.key,
+    required this.prefs,
+    this.androidHost = false,
+  });
 
   final ViewerPrefs prefs;
 
+  /// The remote end is an Android phone, whose host turns a right click
+  /// into Back, a middle click into Home, and a held left button into a
+  /// long press.
+  final bool androidHost;
+
   /// Shows the sheet; the future completes when it closes.
-  static Future<void> show(BuildContext context, ViewerPrefs prefs) =>
-      showDialog<void>(
-        context: context,
-        builder: (_) => GestureSheet(prefs: prefs),
-      );
+  static Future<void> show(
+    BuildContext context,
+    ViewerPrefs prefs, {
+    bool androidHost = false,
+  }) => showDialog<void>(
+    context: context,
+    builder: (_) => GestureSheet(prefs: prefs, androidHost: androidHost),
+  );
 
   @override
   Widget build(BuildContext context) => Dialog(
@@ -174,6 +187,18 @@ class GestureSheet extends StatelessWidget {
               result: rows[i].$3,
               last: i == rows.length - 1,
             ),
+          if (androidHost) ...[
+            const SizedBox(height: 8),
+            Text(
+              l10n.gestureAndroidHost,
+              key: const Key('gesture-android-host'),
+              style: const TextStyle(
+                fontSize: 13,
+                height: 1.5,
+                color: ViewerPalette.textSecondary,
+              ),
+            ),
+          ],
           const SizedBox(height: 8),
           MergeSemantics(
             child: Row(

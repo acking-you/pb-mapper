@@ -203,6 +203,3 @@ fn shown_side(coded: u32, before: u32, after: u32) -> Option<u32> {
 /// Encoders' parameter sets, for the tests here and the platforms' own.
 #[doc(hidden)]
 pub mod samples;
-
-#[cfg(test)]
-mod tests;

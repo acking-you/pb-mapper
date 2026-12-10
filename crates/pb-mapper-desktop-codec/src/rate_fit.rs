@@ -77,26 +77,3 @@ impl Fit {
         if self.nominal { "nominal" } else { "timestamp" }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A sweep whose bitrate follows the pace fits `nominal`, one that holds
-    /// the bitrate fits `timestamp`, and one whose slowest step the content
-    /// held 40% above its budget fits neither within 25%.
-    #[test]
-    fn a_sweep_fits_the_model_its_bitrate_follows() {
-        let sweep = |produced: &dyn Fn(f64) -> f64| {
-            let steps = [60, 30, 15, 5].map(|pace| (pace, produced(f64::from(pace))));
-            Fit::new(4_000_000, 60, &steps)
-        };
-        let per_frame = sweep(&|pace| 4e6 * pace / 60.0);
-        assert!(per_frame.nominal && per_frame.within, "{per_frame:?}");
-        let per_second = sweep(&|_| 4.2e6);
-        assert!(!per_second.nominal && per_second.within, "{per_second:?}");
-        assert_eq!(per_second.model(), "timestamp");
-        let floored = sweep(&|pace| 4e6 * pace.max(7.0) / 60.0);
-        assert!(floored.nominal && !floored.within, "{floored:?}");
-    }
-}

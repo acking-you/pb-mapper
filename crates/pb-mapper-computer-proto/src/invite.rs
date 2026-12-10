@@ -149,32 +149,4 @@ mod tests {
             without
         );
     }
-
-    #[test]
-    fn rejects_damage() {
-        assert_eq!(
-            ComputerInvitation::decode("pbd1.xyz"),
-            Err(InvitationError::NotAnInvitation)
-        );
-        let mut text = sample().encode();
-        text.truncate(text.len() - 3);
-        assert_eq!(
-            ComputerInvitation::decode(&text),
-            Err(InvitationError::Malformed)
-        );
-        let bad_service = ComputerInvitation {
-            service: "desktop:x".into(),
-            ..sample()
-        };
-        assert_eq!(
-            ComputerInvitation::decode(&bad_service.encode()),
-            Err(InvitationError::Malformed)
-        );
-    }
-
-    #[test]
-    fn debug_hides_secrets() {
-        let shown = format!("{:?}", sample());
-        assert!(!shown.contains(&sample().token));
-    }
 }

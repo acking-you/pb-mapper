@@ -182,8 +182,6 @@ impl Consumer {
             return tcp::Race::missed(LanTcpMiss::NotOffered);
         }
         let targets = tcp::targets(offered, |addr| lan.is_lan(addr), stun.ip().is_loopback());
-        #[cfg(test)]
-        let targets = network.tcp_redirect.get().map_or(targets, |to| vec![*to]);
         if targets.is_empty() {
             return tcp::Race::missed(LanTcpMiss::NoSharedLan);
         }
@@ -523,10 +521,6 @@ impl Consumer {
             .get_or_try_init(|| async {
                 let network =
                     Network::new(Role::Dial, self.policy.port_mapping, &self.diagnostics)?;
-                #[cfg(test)]
-                if self.pauses.lock().block_quic {
-                    network.block_quic();
-                }
                 Ok::<_, io::Error>(network)
             })
             .await?

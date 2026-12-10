@@ -512,10 +512,14 @@ PR #51's merge block.
 3. Navigation: six rail entries; five bar entries on the phone; Logs is
    reachable from Settings, and its back button returns.
 4. Host (Windows):
-   - enable remote control, through UAC and the helper;
+   - on the Remote desktop page, the round button at the end of the title
+     bar opens its orbit (Share this computer, AI agents, Add computer, each
+     with its state); Escape, the barrier and the lit orb close it;
+   - from **Share this computer**, enable remote control, through UAC and
+     the helper; the button then wears its green ring;
    - view only versus view and control;
-   - copy the invite; the QR shows and hides, and hides when you leave the
-     page;
+   - copy the invite; the QR shows and hides, and hides when you close the
+     card;
    - Make view-only takes effect live;
    - the sharing capsule (Disconnect viewer, Stop sharing) appears while
      viewed and stays reachable over a dialog and in a full-screen viewer;

@@ -34,8 +34,6 @@ mod recovery;
 mod session;
 mod shared;
 mod sink;
-#[cfg(test)]
-mod slow_link;
 mod standby;
 mod stats;
 mod status;
@@ -354,19 +352,6 @@ impl Viewer {
         current_status(&self.shared, &self.sink)
     }
 
-    /// The host's dropped frames, from its last `Stats`, and the units this
-    /// viewer's sink discarded: `ViewerStats::dropped_frames` sums the two.
-    #[cfg(test)]
-    pub(crate) fn drops(&self) -> (u64, u64) {
-        let host = self
-            .shared
-            .stats
-            .lock()
-            .host
-            .map_or(0, |host| host.dropped_frames);
-        (host, self.sink.snapshot(Instant::now()).discarded)
-    }
-
     /// What reads this viewer's status, apart from the viewer.
     pub(crate) fn status_handle(&self) -> ViewerStatusHandle {
         ViewerStatusHandle {
@@ -384,10 +369,3 @@ impl Drop for Viewer {
 
 #[cfg(test)]
 mod tests;
-
-/// The standby rig, for the slow-link measurements.
-#[cfg(test)]
-pub(crate) use standby::{
-    Hooks as StandbyHooks,
-    tests::{Counting, Keyframes, Pair as StandbyPair, render as render_noting},
-};

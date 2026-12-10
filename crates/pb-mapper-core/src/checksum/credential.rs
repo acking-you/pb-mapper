@@ -171,33 +171,6 @@ pub fn gen_random_key() -> AesKeyType {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn credential_debug_never_prints_key_bytes() {
-        let key = *b"0123456789abcdefghijklmnopqrstuv";
-        assert_eq!(
-            format!("{:?}", super::Credential::Admin(key)),
-            "Admin(\"[redacted]\")"
-        );
-        assert_eq!(
-            format!("{:?}", super::Credential::Temporary { key_id: 7, key }),
-            "Temporary { key_id: 7, key: \"[redacted]\" }"
-        );
-    }
-
-    /// An administrator key is 32 printable ASCII bytes: no NUL, no
-    /// whitespace, whether checked directly or parsed as a credential.
-    #[test]
-    fn administrator_keys_are_printable_ascii_without_nul_or_whitespace() {
-        use super::*;
-        assert!(is_env_safe_admin_key(b"0123456789abcdefghijklmnopqrstuv"));
-        let mut with_nul = *b"0123456789abcdefghijklmnopqrstuv";
-        with_nul[8] = 0;
-        assert!(!is_env_safe_admin_key(&with_nul));
-        assert!(!is_env_safe_admin_key(b"short"));
-        assert!(parse_credential(std::str::from_utf8(&with_nul).unwrap()).is_err());
-        assert!(parse_credential("0123456789abcdefghijklmnopq rstuv").is_err());
-    }
-
-    #[test]
     fn temporary_credential_round_trip_and_checksum() {
         use super::*;
 

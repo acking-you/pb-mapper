@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Sharing the phone and working it need Android 11: off below, on
+         from values-v30. -->
+    <bool name="phone_services">false</bool>
+    <string name="phone_service_label">pb-mapper remote control</string>
+    <string name="phone_service_description">Lets someone you invited in pb-mapper work this phone: a viewer you shared the screen with and allowed to control it, or an AI agent you let use it. They can tap, swipe, type, press Back and Home, and an agent can also see the screen and read what apps show. It acts only on what they ask, and only while you share the screen with control or let agents use this phone. Turn it off here at any time.</string>
+    <string name="screen_share_channel">Screen sharing</string>
+    <string name="screen_share_title">Sharing this phone\'s screen</string>
+    <string name="screen_share_text">Someone you invited in pb-mapper can see it.</string>
+    <string name="screen_share_stop">Stop sharing</string>
+</resources>

@@ -32,6 +32,5 @@ mod udp_timeout;
 mod worker_status;
 
 #[cfg(test)]
-mod status_text_tests;
-#[cfg(test)]
+#[cfg(feature = "p2p")]
 mod test_relay;

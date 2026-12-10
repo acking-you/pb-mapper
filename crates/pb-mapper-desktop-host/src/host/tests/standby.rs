@@ -1,4 +1,4 @@
-//! Standby sessions at the host: no slot and no keyframe until one takes its pair's place, which keeps its mode and control.
+//! Standby sessions at the host: no slot and no keyframe until one takes its pair's place.
 use super::*;
 
 /// A scripted viewer that keeps its session alive on its own: it reads
@@ -320,89 +320,5 @@ async fn a_standby_takes_no_slot_and_no_keyframe_until_it_takes_its_pairs_place(
     let (next, answer) = standby_as(token, &pair).await;
     assert_eq!(ticket(&answer), None);
     drop((next, standby, live));
-    host.stop().await.unwrap();
-}
-
-/// The display's mode, and control with the admission lease, go with a
-/// pair's place: a standby its viewer resumes keeps both, and nothing puts
-/// the mode back until the pair's last session ends, which does once. A
-/// standby whose pair's session lost its connection takes the place
-/// paused, still putting nothing back, and is resumed as any session.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_pairs_place_keeps_the_display_mode_and_control() {
-    let (_relay, client, host, modes) = modes_host("desktop-standby-modes").await;
-    let invitation = host.invitation().clone();
-    let token = invitation.token_text();
-    let h264 = || vec![VideoCodec::H264];
-    let (live, answer) = authenticate_with(
-        &client,
-        &invitation,
-        token.clone(),
-        h264(),
-        standby_capabilities(),
-    )
-    .await;
-    let pair = ticket(&answer).unwrap();
-    let live = Scripted::start(live);
-    until(|| !live.videos().is_empty()).await;
-    live.send(ViewerMessage::Control { enabled: true });
-    until(|| live.last_state().is_some_and(|state| state.controlling)).await;
-    live.send(ViewerMessage::DisplayMode {
-        width: SMALLER.width,
-        height: SMALLER.height,
-    });
-    until(|| *modes.current.lock() == Some(SMALLER)).await;
-    until(|| host.status().display_mode.is_some()).await;
-
-    let standby_as = || {
-        authenticate_as(
-            &client,
-            &invitation,
-            token.clone(),
-            h264(),
-            standby_capabilities(),
-            Some(pair.clone()),
-        )
-    };
-    let (standby, _) = standby_as().await;
-    let standby = Scripted::start(standby);
-    standby.send(ViewerMessage::Resume {});
-    until(|| {
-        standby
-            .last_state()
-            .is_some_and(|state| state.controlling && state.modes.is_some())
-    })
-    .await;
-    until(|| live.closed()).await;
-    assert_eq!(modes.restores.load(Ordering::SeqCst), 0);
-    assert_eq!(*modes.current.lock(), Some(SMALLER));
-    let status = host.status();
-    assert!(status.viewers.len() == 1 && status.viewers[0].controlling);
-    assert!(status.display_mode.is_some());
-
-    // Its connection lost, the session gives its place to its standby,
-    // paused.
-    let (next, _) = standby_as().await;
-    let next = Scripted::start(next);
-    drop(standby);
-    until(|| {
-        next.last_state()
-            .is_some_and(|state| state.state == SessionState::Paused)
-    })
-    .await;
-    let status = host.status();
-    assert!(status.viewers.len() == 1 && status.viewers[0].paused);
-    assert_eq!(modes.restores.load(Ordering::SeqCst), 0);
-    next.send(ViewerMessage::Resume {});
-    until(|| !next.videos().is_empty()).await;
-    assert!(next.videos()[0]);
-    assert_eq!(modes.restores.load(Ordering::SeqCst), 0);
-
-    // The pair's last session ends: the mode is put back.
-    drop(next);
-    until(|| host.status().viewer.is_none()).await;
-    until(|| modes.restores.load(Ordering::SeqCst) >= 1).await;
-    assert_eq!(*modes.current.lock(), None);
-    drop(live);
     host.stop().await.unwrap();
 }

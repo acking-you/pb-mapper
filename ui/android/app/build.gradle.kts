@@ -39,6 +39,9 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        // The instrumented tests of the screen pipeline (src/androidTest),
+        // which CI runs on an emulator.
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         
         // NOTE: When using --split-per-abi, do not set abiFilters here
         // as it conflicts with the split configuration.
@@ -89,4 +92,6 @@ flutter {
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }

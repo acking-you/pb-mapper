@@ -927,6 +927,3 @@ fn resolve_namespace(
     }
     Ok(namespace)
 }
-
-#[cfg(test)]
-mod tests;

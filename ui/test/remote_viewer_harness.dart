@@ -32,33 +32,23 @@ class ViewerHarness {
     );
   }
 
-  /// The viewer closes and opens again over the same session, as Back and
-  /// reopening it do: a new input core and touch machine.
-  void reopen() {
-    input.dispose();
-    machine.dispose();
-    _open();
-  }
-
-  /// [capabilities] are the host's.
-  static Future<ViewerHarness> live(
-    WidgetTester tester, {
-    TouchMode mode = TouchMode.trackpad,
-    List<String> capabilities = const [],
-  }) async {
+  /// A viewer on the trackpad, over a host that names no capabilities.
+  static Future<ViewerHarness> live(WidgetTester tester) async {
     final api = FakeDesktopApi();
     final store = DesktopStore(api);
     final demand = store.demand(DesktopDemand.viewer);
     await store.connect(
       const DesktopTarget(invitation: 'pbd1.viewer', name: 'Viewer'),
     );
-    api.viewerStatusValue = liveStatus(
-      controlling: true,
-      capabilities: capabilities,
-    );
+    api.viewerStatusValue = liveStatus(controlling: true);
     await tester.pump(const Duration(milliseconds: 500));
     expect(store.session.value.inputLive, isTrue);
-    final harness = ViewerHarness._(api, store, demand, mode: mode);
+    final harness = ViewerHarness._(
+      api,
+      store,
+      demand,
+      mode: TouchMode.trackpad,
+    );
     harness.viewport.aspectRatio = 1920 / 1080;
     expect(harness.input.ready.value, isTrue);
     return harness;
@@ -105,9 +95,6 @@ class ViewerHarness {
           '${e['down'] == true ? '↓' : '↑'}',
     final kind => '$kind',
   };
-
-  /// How many times the store asked Rust to release everything.
-  int get releases => api.ops.where((op) => op == 'release').length;
 
   void dispose() {
     input.dispose();

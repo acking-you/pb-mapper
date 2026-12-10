@@ -438,13 +438,6 @@ the same pattern.
 - Rust, `ui/native/pb_mapper_ffi/src/desktop.rs`:
   - `status_and_video_with_the_same_id_both_cross_the_binary_boundary`
     (1318-1345) covers the binary frame layout.
-  - `background_consent_and_ui_ownership_boundaries` (1347-1403).
-  - `late_background_discovery_cannot_hide_a_new_grant` (1405-1425).
-  - `revocation_waits_for_handoff_and_uses_the_actual_owner` (1427-1481).
-  - `disabled_service_allows_local_host_but_unknown_background_stays_blocked` (1483-1573).
-  - `disconnect_cancels_configuration_wait_without_cancelling_reconnect`
-    (1575-1652) covers invalid invite → `INVALID_ARGUMENT`.
-  - Two cancel tests (1654-1704).
   - `binary_frame_is_owned_until_explicit_release_after_disconnect` (1725-1812).
 - Rust, `crates/pb-mapper-desktop/src/host.rs`:
   `remembered_invitation_survives_restart_but_not_revocation` (374-446).

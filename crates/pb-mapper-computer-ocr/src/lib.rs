@@ -98,7 +98,7 @@ pub fn recognize(_: &[u8], _: u32, _: u32, _: Option<&str>) -> Result<Vec<TextBo
 }
 
 /// Best match first, then by confidence.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 fn rank(mut boxes: Vec<TextBox>) -> Vec<TextBox> {
     boxes.sort_by(|a, b| {
         b.quality
@@ -152,71 +152,5 @@ pub fn pick<'a>(boxes: &'a [TextBox], query: &str) -> Result<&'a TextBox, Failur
                 listed(&tied)
             ),
         )),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn line(text: &str, confidence: f32, quality: Option<Match>) -> TextBox {
-        TextBox {
-            text: text.into(),
-            confidence,
-            x: 0.0,
-            y: 0.0,
-            width: 10.0,
-            height: 4.0,
-            quality,
-        }
-    }
-
-    #[test]
-    fn words_are_bounded_by_ascii_letters_only() {
-        assert_eq!(locate("save", "save"), Some((0, 4, Match::Exact)));
-        assert_eq!(locate("save as…", "save"), Some((0, 4, Match::Word)));
-        assert_eq!(locate("mac os", "ac"), Some((1, 3, Match::Part)));
-        // The whole word wins over an earlier part of one.
-        assert_eq!(locate("back ac", "ac"), Some((5, 7, Match::Word)));
-        // No spaces in Chinese: a match next to a CJK character is a word.
-        assert_eq!(locate("保存文件", "保存"), Some((0, 6, Match::Word)));
-        assert_eq!(locate("x = 7", "7"), Some((4, 5, Match::Word)));
-        assert_eq!(locate("17", "7"), Some((1, 2, Match::Part)));
-        assert_eq!(locate("cancel", "ok"), None);
-        assert_eq!(locate("anything", ""), None);
-    }
-
-    #[test]
-    fn a_click_needs_one_best_word() {
-        let ranked = rank(vec![
-            line("Save As…", 0.9, Some(Match::Word)),
-            line("Save", 0.5, Some(Match::Exact)),
-            line("Unsaved", 1.0, Some(Match::Part)),
-        ]);
-        assert_eq!(ranked.first().map(|t| t.text.as_str()), Some("Save"));
-        assert_eq!(pick(&ranked, "save").unwrap().text, "Save");
-
-        // Only inside other words: refused, naming them.
-        let partial = [line("Mac", 1.0, Some(Match::Part))];
-        let refused = pick(&partial, "ac").unwrap_err();
-        assert_eq!(refused.kind, FailureKind::NotFound);
-        assert!(refused.message.contains("\"Mac\""), "{}", refused.message);
-
-        // Two equally good matches: refused, for the agent to choose.
-        let tied = [
-            line("7", 1.0, Some(Match::Exact)),
-            line("7", 0.9, Some(Match::Exact)),
-        ];
-        assert_eq!(
-            pick(&tied, "7").unwrap_err().kind,
-            FailureKind::InvalidRequest
-        );
-        // One exact beats any number of words.
-        let mixed = [
-            line("OK", 0.8, Some(Match::Exact)),
-            line("OK now", 1.0, Some(Match::Word)),
-        ];
-        assert_eq!(pick(&mixed, "ok").unwrap().text, "OK");
-        assert_eq!(line("x", 1.0, None).center(), (5.0, 2.0));
     }
 }

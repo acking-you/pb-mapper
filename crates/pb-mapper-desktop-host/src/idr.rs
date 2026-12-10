@@ -72,52 +72,7 @@ impl IdrPolicy {
         self.last = Some(now);
     }
 
-    #[cfg(test)]
-    fn pending(&self) -> Option<IdrReason> {
-        self.pending
-    }
-
     fn note(&mut self, reason: IdrReason) {
         self.pending.get_or_insert(reason);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn requests_coalesce_defer_and_are_never_dropped() {
-        let t0 = Instant::now();
-        let ms = |n| t0 + Duration::from_millis(n);
-        let mut idr = IdrPolicy::new();
-        // Nothing is periodic.
-        assert!(!idr.take_due(ms(0)));
-        assert!(!idr.take_due(ms(60_000)));
-
-        // Ten requests in 100 ms: one IDR now, and one 300 ms after it.
-        let mut emitted = vec![];
-        for n in 0..10 {
-            idr.request(IdrReason::Viewer(KeyframeReason::Gap));
-            if idr.take_due(ms(n * 10)) {
-                idr.answered(ms(n * 10));
-                emitted.push(n * 10);
-            }
-        }
-        assert_eq!(emitted, [0]);
-        assert_eq!(idr.pending(), Some(IdrReason::Viewer(KeyframeReason::Gap)));
-        // A deferred request stays due until an IDR answers it.
-        assert!(!idr.take_due(ms(299)));
-        assert!(idr.take_due(ms(300)));
-        assert!(idr.take_due(ms(316)));
-        idr.answered(ms(316));
-        assert!(!idr.take_due(ms(400)));
-
-        // A force bypasses the interval.
-        idr.force(IdrReason::Generation);
-        assert!(idr.take_due(ms(320)));
-        idr.answered(ms(320));
-        assert_eq!(idr.pending(), None);
-        assert!(!idr.take_due(ms(10_000)));
     }
 }

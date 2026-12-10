@@ -2,10 +2,7 @@
 //! behind the same `PlatformBackend` every real platform uses. `PUSH = false`
 //! is a pulled encoder that thread C polls, as Windows' MFT; `PUSH = true` is
 //! a pushing one that wakes thread C when a unit is ready, as a callback
-//! encoder does. A pushing source can also be a dated display
-//! (`Probe::date`): pictures presented at a set rate on the test's clock,
-//! each waking thread C as it lands, as ScreenCaptureKit's do. `HIRES =
-//! false` is an injector that scrolls in whole notches alone, which a host
+//! encoder does. `HIRES = false` is an injector that scrolls in whole notches alone, which a host
 //! does not list as `wheel_hires`.
 
 use super::{
@@ -14,9 +11,8 @@ use super::{
 };
 use crate::{
     BackendError, Button, CursorMode, CursorShape, DRAIN_POLL, Display, DisplaySelection,
-    EncodedFrame, FailureKind, HostOs, Key, Presented, Result, VideoCodec, VideoFormat,
-    VideoLimits, VideoRate, Waker,
-    codec::pipeline::{FIRST_SUBMIT_WAIT, LIVENESS_INTERVAL},
+    EncodedFrame, FailureKind, HostOs, Key, Result, VideoCodec, VideoFormat, VideoLimits,
+    VideoRate, Waker,
     input::held::Pressed,
     modes::{Mode, Setting},
 };
@@ -58,10 +54,6 @@ struct State {
     /// Every scroll injected, in order: its units each way and whether it
     /// was continuous.
     scrolls: Vec<(i32, i32, bool)>,
-    /// Every wheel's notches injected, in order.
-    wheels: Vec<(i32, i32)>,
-    /// How often the injector was told to drop what scrolls kept.
-    scroll_forgets: usize,
     /// Ready to drained, per unit.
     latencies: Vec<Duration>,
     /// The display's size now, once a mode changed it.
@@ -76,64 +68,6 @@ struct State {
     resets: usize,
     /// The pointer's shape under a handle: 1, 2, … as the test sets them.
     shape: Option<(u64, CursorShape)>,
-    /// Nothing on the display changes (`Probe::still`).
-    still: bool,
-    /// Video sources opened.
-    opened: usize,
-    /// The dated display, once `Probe::date` set one.
-    dated: Option<Dated>,
-    /// The desktop checks made so far.
-    checks: Checks,
-}
-
-/// How often each desktop check ran: a fresh one, and one that may answer
-/// from a check a moment ago (`Desktop::prepare_recent`); and how often the
-/// backend said to reuse none (`Desktop::forget_recent`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Checks {
-    pub prepare: u32,
-    pub prepare_recent: u32,
-    pub matches: u32,
-    pub matches_recent: u32,
-    pub forgets: u32,
-}
-
-/// The test's clock.
-pub(crate) type TestClock = Arc<dyn Fn() -> Instant + Send + Sync>;
-
-/// A display presenting every `period` nanoseconds from `epoch`, on the
-/// test's clock. Each present lands when `Probe::land` reaches it, replacing
-/// the one before if no capture took that, and wakes the source's thread C.
-struct Dated {
-    epoch: Instant,
-    period: f64,
-    clock: TestClock,
-    /// The newest present landed, and whether a capture took it.
-    landed: Option<u64>,
-    fresh: bool,
-    /// Presents landed since the last capture took one.
-    since_take: u32,
-    /// Each take: the present's time, and when the capture took it.
-    takes: Vec<(Instant, Instant)>,
-    /// The open source's wake.
-    waker: Option<Waker>,
-}
-impl Dated {
-    fn at(&self, present: u64) -> Instant {
-        self.epoch + Duration::from_nanos((present as f64 * self.period).round() as u64)
-    }
-    /// The newest present at or before `now`.
-    fn newest(&self, now: Instant) -> Option<u64> {
-        let since = now.checked_duration_since(self.epoch)?;
-        let mut present = (since.as_nanos() as f64 / self.period) as u64;
-        while self.at(present + 1) <= now {
-            present += 1;
-        }
-        while present > 0 && self.at(present) > now {
-            present -= 1;
-        }
-        Some(present)
-    }
 }
 
 impl Probe {
@@ -142,10 +76,6 @@ impl Probe {
         let mut state = self.0.lock();
         let handle = state.shape.as_ref().map_or(1, |(handle, _)| handle + 1);
         state.shape = Some((handle, shape));
-    }
-    /// Where the pointer is.
-    pub(crate) fn point(&self, x: i32, y: i32) {
-        self.0.lock().pointer = Some((x, y));
     }
     /// A display device no real computer has, so that nothing here ever
     /// reaches a real one's modes.
@@ -209,11 +139,6 @@ impl Probe {
     pub(crate) fn lose(&self, lost: bool) {
         self.0.lock().lost = lost;
     }
-    /// While `still`, a pulled source's submit without a keyframe finds no
-    /// new picture, as DXGI between two presents, and submits nothing.
-    pub(crate) fn still(&self, still: bool) {
-        self.0.lock().still = still;
-    }
     /// The keyboard injections so far, in order.
     pub(crate) fn typed(&self) -> Vec<Typed> {
         self.0.lock().typed.clone()
@@ -221,76 +146,8 @@ impl Probe {
     pub(crate) fn scrolls(&self) -> Vec<(i32, i32, bool)> {
         self.0.lock().scrolls.clone()
     }
-    pub(crate) fn wheels(&self) -> Vec<(i32, i32)> {
-        self.0.lock().wheels.clone()
-    }
-    pub(crate) fn scroll_forgets(&self) -> usize {
-        self.0.lock().scroll_forgets
-    }
     pub(crate) fn released(&self) -> Vec<Pressed> {
         self.0.lock().released.clone()
-    }
-    /// How many video sources were opened.
-    pub(crate) fn opened(&self) -> usize {
-        self.0.lock().opened
-    }
-    /// The desktop checks made since the last call.
-    pub(crate) fn checks(&self) -> Checks {
-        std::mem::take(&mut self.0.lock().checks)
-    }
-    /// From now on a pushing source is a display presenting at `hz` from
-    /// `epoch` on `clock`, whose presents `land` delivers; set it before the
-    /// source opens.
-    pub(crate) fn date(&self, hz: f64, epoch: Instant, clock: TestClock) {
-        self.0.lock().dated = Some(Dated {
-            epoch,
-            period: 1e9 / hz,
-            clock,
-            landed: None,
-            fresh: false,
-            since_take: 0,
-            takes: Vec::new(),
-            waker: None,
-        });
-    }
-    /// The first present after `now`.
-    pub(crate) fn next_present(&self, now: Instant) -> Option<Instant> {
-        let state = self.0.lock();
-        let dated = state.dated.as_ref()?;
-        Some(dated.at(dated.newest(now).map_or(0, |present| present + 1)))
-    }
-    /// The presents up to `now` land: each replaces an untaken one, and a
-    /// new one wakes the source's thread C.
-    pub(crate) fn land(&self, now: Instant) {
-        let mut state = self.0.lock();
-        let Some(dated) = state.dated.as_mut() else {
-            return;
-        };
-        let Some(newest) = dated.newest(now) else {
-            return;
-        };
-        // Before the first, only the newest present counts.
-        let first = dated.landed.map_or(newest, |landed| landed + 1);
-        if newest < first {
-            return;
-        }
-        let landing = newest - first + 1;
-        dated.since_take = dated
-            .since_take
-            .saturating_add(u32::try_from(landing).unwrap_or(u32::MAX));
-        dated.landed = Some(newest);
-        dated.fresh = true;
-        if let Some(waker) = &dated.waker {
-            waker.wake();
-        }
-    }
-    /// Each picture a capture took: when it was presented, and taken.
-    pub(crate) fn takes(&self) -> Vec<(Instant, Instant)> {
-        self.0
-            .lock()
-            .dated
-            .as_ref()
-            .map_or_else(Vec::new, |dated| dated.takes.clone())
     }
 }
 
@@ -346,11 +203,6 @@ impl Desktop for SynDesktop {
     type Scope = ();
     fn scope(&self) {}
     fn prepare(&mut self, _: impl FnOnce()) -> Result<()> {
-        self.0.0.lock().checks.prepare += 1;
-        Ok(())
-    }
-    fn prepare_recent(&mut self, _: impl FnOnce()) -> Result<()> {
-        self.0.0.lock().checks.prepare_recent += 1;
         Ok(())
     }
     fn display(&mut self) -> Result<Display> {
@@ -363,17 +215,6 @@ impl Desktop for SynDesktop {
             return Err(BackendError::new(FailureKind::DisplayLost, "display unplugged").into());
         }
         Ok(self.0.current())
-    }
-    fn display_matches(&mut self, expected: &Display) -> Result<bool> {
-        self.0.0.lock().checks.matches += 1;
-        Ok(&self.display()? == expected)
-    }
-    fn display_matches_recent(&mut self, expected: &Display) -> Result<bool> {
-        self.0.0.lock().checks.matches_recent += 1;
-        Ok(&self.display()? == expected)
-    }
-    fn forget_recent(&mut self) {
-        self.0.0.lock().checks.forgets += 1;
     }
 }
 
@@ -439,13 +280,6 @@ pub(crate) struct SynVideo<const PUSH: bool> {
     waker: Waker,
     flight: Flight,
     frames: u64,
-    /// A dated display's source: when it opened and last submitted, on the
-    /// test's clock; a keyframe asked for and not yet submitted; and the
-    /// last submit's present.
-    opened: Option<Instant>,
-    last_submit: Option<Instant>,
-    keyframe: bool,
-    presented: Option<Presented>,
 }
 impl<const PUSH: bool> VideoSource for SynVideo<PUSH> {
     type Grant = Probe;
@@ -461,13 +295,6 @@ impl<const PUSH: bool> VideoSource for SynVideo<PUSH> {
         _: VideoRate,
         waker: &Waker,
     ) -> Result<Self> {
-        let mut state = probe.0.lock();
-        state.opened += 1;
-        let opened = state.dated.as_mut().filter(|_| PUSH).map(|dated| {
-            dated.waker = Some(waker.clone());
-            (dated.clock)()
-        });
-        drop(state);
         Ok(Self {
             probe: probe.clone(),
             codec,
@@ -475,10 +302,6 @@ impl<const PUSH: bool> VideoSource for SynVideo<PUSH> {
             waker: waker.clone(),
             flight: Flight::default(),
             frames: 0,
-            opened,
-            last_submit: None,
-            keyframe: true,
-            presented: None,
         })
     }
     /// Serves new limits of the same size as it is; a size change rebuilds.
@@ -499,17 +322,8 @@ impl<const PUSH: bool> VideoSource for SynVideo<PUSH> {
     /// Pulled, a unit is ready at the next poll; pushed, a millisecond later
     /// on the encoder's own thread, while thread C waits, which it wakes. The
     /// millisecond is waited as thread C waits, on a timer the platform does
-    /// not coalesce. Pulled from a still probe, it submits only a keyframe,
-    /// which repeats the last picture. A pushed source names no time to try
-    /// again, so it is never still.
+    /// not coalesce.
     fn submit(&mut self, keyframe: bool) -> Result<bool> {
-        self.presented = None;
-        if self.opened.is_some() {
-            return self.submit_dated(keyframe);
-        }
-        if !PUSH && !keyframe && self.probe.0.lock().still {
-            return Ok(false);
-        }
         self.frames += 1;
         let display = self.probe.current();
         let frame = EncodedFrame {
@@ -547,40 +361,6 @@ impl<const PUSH: bool> VideoSource for SynVideo<PUSH> {
         });
         Ok(true)
     }
-    fn presented(&self) -> Option<Presented> {
-        self.presented
-    }
-    /// A dated display's newest present while no capture took it, and the
-    /// presents since the last take.
-    fn published(&self) -> Option<Presented> {
-        self.opened?;
-        let state = self.probe.0.lock();
-        let dated = state.dated.as_ref()?;
-        let landed = dated.landed.filter(|_| dated.fresh)?;
-        Some(Presented::new(dated.at(landed), dated.since_take))
-    }
-    /// A dated display's source as ScreenCaptureKit's: a new picture at
-    /// once, else the last one again for a keyframe or every
-    /// `LIVENESS_INTERVAL`; it wakes thread C for a new one.
-    fn idle_until(&self, keyframe_due: Option<Instant>) -> Option<Instant> {
-        let opened = self.opened?;
-        let fresh = self
-            .probe
-            .0
-            .lock()
-            .dated
-            .as_ref()
-            .is_some_and(|dated| dated.fresh);
-        match self.last_submit {
-            _ if fresh => None,
-            None => Some(opened + FIRST_SUBMIT_WAIT),
-            Some(_) if self.keyframe => None,
-            Some(last) => {
-                let until = last + LIVENESS_INTERVAL;
-                Some(keyframe_due.map_or(until, |due| due.min(until)))
-            }
-        }
-    }
     fn drain(&mut self) -> Result<Option<EncodedFrame>> {
         let mut flight = self.flight.lock();
         if flight.front().is_none_or(Option::is_none) {
@@ -597,54 +377,6 @@ impl<const PUSH: bool> VideoSource for SynVideo<PUSH> {
     }
 }
 
-impl<const PUSH: bool> SynVideo<PUSH> {
-    /// The newest present if no capture took it, else a repeat for a
-    /// keyframe or liveness, else nothing; the unit is ready at once.
-    fn submit_dated(&mut self, keyframe: bool) -> Result<bool> {
-        self.keyframe |= keyframe;
-        let mut state = self.probe.0.lock();
-        let Some(dated) = state.dated.as_mut() else {
-            return Ok(false);
-        };
-        let now = (dated.clock)();
-        let repeat = self.keyframe
-            || self
-                .last_submit
-                .is_some_and(|last| now >= last + LIVENESS_INTERVAL);
-        match dated.landed {
-            Some(present) if dated.fresh => {
-                let at = dated.at(present);
-                self.presented = Some(Presented::new(at, dated.since_take));
-                dated.fresh = false;
-                dated.since_take = 0;
-                dated.takes.push((at, now));
-            }
-            Some(_) if repeat && self.last_submit.is_some() => {}
-            _ => return Ok(false),
-        }
-        drop(state);
-        self.frames += 1;
-        let display = self.probe.current();
-        let frame = EncodedFrame {
-            format: VideoFormat {
-                codec: self.codec,
-                width: display.width,
-                height: display.height,
-                keyframe: self.keyframe,
-                duplicate: self.presented.is_none(),
-                pts_us: self.frames * 16_667,
-                ..VideoFormat::default()
-            },
-            bytes: vec![1; 64],
-        };
-        self.flight.lock().push_back(Some((Instant::now(), frame)));
-        self.waker.wake();
-        self.keyframe = false;
-        self.last_submit = Some(now);
-        Ok(true)
-    }
-}
-
 pub(crate) struct SynInput<const HIRES: bool>(Probe);
 impl<const HIRES: bool> Injector for SynInput<HIRES> {
     const LOCK: bool = false;
@@ -657,8 +389,7 @@ impl<const HIRES: bool> Injector for SynInput<HIRES> {
     fn button(&mut self, _: Button, _: bool) -> Result<()> {
         Ok(())
     }
-    fn wheel(&mut self, horizontal: i32, vertical: i32) -> Result<()> {
-        self.0.0.lock().wheels.push((horizontal, vertical));
+    fn wheel(&mut self, _: i32, _: i32) -> Result<()> {
         Ok(())
     }
     fn key(&mut self, key: Key, down: bool) -> Result<()> {
@@ -686,9 +417,6 @@ impl<const HIRES: bool> Injector for SynInput<HIRES> {
             .scrolls
             .push((horizontal, vertical, continuous));
         Ok(())
-    }
-    fn forget_scroll(&mut self) {
-        self.0.0.lock().scroll_forgets += 1;
     }
     fn lock(&mut self) -> Result<()> {
         Err(BackendError::new(FailureKind::Unsupported, "lock").into())

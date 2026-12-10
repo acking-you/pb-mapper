@@ -22,7 +22,7 @@ pub(super) const CONSTRAINED_HIGH: &std::ffi::CStr =
 /// latency VideoToolbox's own is lower, and a picture it cannot fit at that
 /// QP is dropped: on an M6, fresh 1080p noise at 4 Mbit/s and 60 FPS lost
 /// 169 of 180 H.264 pictures with its own and 90 with 51, and H.265 135 and
-/// 90 (`video_toolbox_drops`). 51 is the top of the 8-bit H.264 and H.265
+/// 90. 51 is the top of the 8-bit H.264 and H.265
 /// range.
 pub(super) const MAX_QP: &std::ffi::CStr = c"kVTCompressionPropertyKey_MaxAllowedFrameQP";
 

@@ -87,6 +87,7 @@ class ComputerUseHost {
     this.shell = false,
     this.files = false,
     this.blocked,
+    this.accessibility,
     this.error,
     this.errorCode,
   });
@@ -101,6 +102,10 @@ class ComputerUseHost {
       shell: data['shell'] == true,
       files: data['files'] == true,
       blocked: ComputerUseBlock.parse(data['blocked']),
+      accessibility: switch (data['accessibility']) {
+        final bool on => on,
+        _ => null,
+      },
       error: _text(data['error']),
       errorCode: _text(data['error_code']),
     );
@@ -122,6 +127,17 @@ class ComputerUseHost {
 
   /// Why it cannot run now; null when nothing stands in its way.
   final ComputerUseBlock? blocked;
+
+  /// On a phone, whether pb-mapper's accessibility service is on: agents
+  /// see and work the screen only then, and use commands and files either
+  /// way. Null on a computer, which has no such service.
+  final bool? accessibility;
+
+  /// This is a phone, whose host stands alone, its screen shared or not,
+  /// under the phone's own identity, and no endpoint for agents here. While
+  /// its screen is shared with control allowed, its invitation also carries
+  /// its remote desktop, as the fallback.
+  bool get phone => accessibility != null;
 
   /// Why it did not start, in Rust's words, and the FFI code the page
   /// words it by.

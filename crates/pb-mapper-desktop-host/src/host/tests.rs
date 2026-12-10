@@ -1,8 +1,7 @@
 use super::*;
 use crate::{
     BackendCaps, QualityPreset, VideoCodec, VideoLimits,
-    launch::Launcher,
-    protocol::{CAPABILITY_H265, HostMessage, RateModel, RejectReason, ViewerMessage},
+    protocol::{HostMessage, RejectReason, ViewerMessage},
     security,
     test_util::{Pixel, until_within},
     wire,
@@ -116,23 +115,6 @@ async fn next(viewer: &mut Viewer) -> Option<HostMessage> {
     }
 }
 
-/// The rate model of the next `Stats`, past a video unit's payload record.
-async fn rate_model(viewer: &mut Viewer) -> RateModel {
-    loop {
-        match wire::read_header(&mut viewer.stream, Duration::from_secs(5))
-            .await
-            .unwrap()
-            .unwrap()
-        {
-            HostMessage::Stats(stats) => return stats.rate_model,
-            HostMessage::Video { .. } => {
-                wire::read_payload(&mut viewer.stream).await.unwrap();
-            }
-            _ => {}
-        }
-    }
-}
-
 fn rejected(answer: &HostMessage) -> Option<RejectReason> {
     match answer {
         HostMessage::Rejected { reason } => Some(*reason),
@@ -147,4 +129,3 @@ async fn until(condition: impl FnMut() -> bool) {
 
 mod sessions;
 mod standby;
-mod video;

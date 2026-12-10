@@ -4,4 +4,12 @@
          to allow setting breakpoints, to provide hot reload, etc.
     -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <application>
+        <!-- The emulator job's screen to share and work (PhoneEndToEndTest):
+             only in a debug build, and reachable from nothing but the test. -->
+        <activity
+            android:name=".ProbeActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+    </application>
 </manifest>

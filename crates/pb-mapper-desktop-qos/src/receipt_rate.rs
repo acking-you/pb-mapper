@@ -758,6 +758,3 @@ fn hold_time(inputs: Inputs, standing: Duration) -> Duration {
     let rtt = inputs.rtt.or(inputs.base).unwrap_or(HOLD_MIN);
     (rtt + standing).clamp(HOLD_MIN, HOLD_MAX)
 }
-
-#[cfg(test)]
-mod tests;

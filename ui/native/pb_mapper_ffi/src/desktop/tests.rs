@@ -1,20 +1,12 @@
-use super::background::*;
-use super::host::*;
 use super::viewer::*;
 use super::*;
-use crate::error::ErrorCode;
 use crate::test_support::{TempRoot, take_reply, test_handle};
-use base64::Engine as _;
 use pb_mapper::desktop::{
-    ConnectStage, DesktopView, QualityPreset, Resolution, VideoCodec, VideoLimits, Viewer,
-    ViewerConfig,
+    DesktopView, QualityPreset, VideoCodec, VideoLimits, Viewer, ViewerConfig,
 };
 use pb_mapper_core::test_support::PROCESS_CREDENTIAL_TEST_LOCK;
 use std::{
     ffi::CString,
-    future::Future,
-    sync::atomic::Ordering,
-    task::{Context, Waker},
     time::{Duration, Instant},
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
@@ -108,14 +100,6 @@ fn eventually(mut condition: impl FnMut() -> bool) {
     }
 }
 
-/// A snapshot as the app reads it.
-fn json(value: impl serde::Serialize) -> Value {
-    serde_json::to_value(value).unwrap()
-}
-
-mod background;
 #[cfg(any(target_os = "macos", windows))]
 mod computer_use;
-mod connect;
-mod host;
 mod viewer;

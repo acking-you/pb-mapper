@@ -101,12 +101,6 @@ must not hold the only copy of partial-frame state in a discarded future.
 
 ## Verification and limits
 
-Run `cargo test -p pb-mapper-protocol fragmented_frame` and
-`cargo test -p pb-mapper-cli --test network_recovery -- --nocapture`.
-The integration tests use isolated loopback relays, encrypted traffic, and an owned
-fault proxy. Only the health interval is shortened to 200 ms so a background probe
-can be reached quickly; register heartbeat/tolerance/grace retain production defaults.
-
 Representative development measurements on Linux/WSL2:
 
 | Scenario | Before | After |
@@ -151,7 +145,6 @@ cause or duration of an unobserved production outage.
 - `crates/pb-mapper-client/src/server/attempt.rs`: register deadlines and control watchdog.
 - `crates/pb-mapper-server/src/client.rs`: candidate fallback and whole-setup deadline.
 - `crates/pb-mapper-server/src/runtime/lease.rs` and `runtime/subscribe.rs`: suspicion confirmation and ACK budgets.
-- `crates/pb-mapper-cli/tests/network_recovery.rs`: fault proxy and end-to-end cases.
 
 ## Additional SDK review for 0.5.1
 

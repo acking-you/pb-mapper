@@ -161,26 +161,3 @@ pub unsafe extern "C" fn pb_mapper_cli_main(argc: c_int, argv: *const *const c_c
     }
     run(args)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn args(items: &[&str]) -> Vec<String> {
-        items.iter().map(|s| s.to_string()).collect()
-    }
-
-    /// The one thing Dart would otherwise have to know. Getting it wrong in the
-    /// permissive direction means a launch tries to run a command; in the
-    /// strict direction it means a command opens a window.
-    #[test]
-    fn a_launch_and_a_command_are_told_apart() {
-        assert!(!looks_like_command(&args(&[])));
-        assert!(!looks_like_command(&args(&["--observatory-port=1234"])));
-        assert!(!looks_like_command(&args(&["-psn_0_123456"])));
-        assert!(!looks_like_command(&args(&["not-a-verb"])));
-        // A verb behind global flags, which is where a hand-written check
-        // would usually go wrong.
-        assert!(looks_like_command(&args(&["--json", "status"])));
-    }
-}

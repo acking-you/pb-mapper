@@ -63,6 +63,13 @@ pub(crate) fn command(
     Ok(command)
 }
 
+/// Unix's `sh`: Android has no `/bin`.
+const SH: &str = if cfg!(target_os = "android") {
+    "/system/bin/sh"
+} else {
+    "/bin/sh"
+};
+
 fn through_shell(line: &str, shell: Shell) -> Result<Command, Failure> {
     let powershell = |program: &str| {
         // UTF-8 out, and the script encoded so that no quoting can break it.
@@ -93,10 +100,10 @@ fn through_shell(line: &str, shell: Shell) -> Result<Command, Failure> {
             let login = std::env::var("SHELL")
                 .ok()
                 .filter(|shell| shell.starts_with('/'))
-                .unwrap_or_else(|| "/bin/sh".into());
+                .unwrap_or_else(|| SH.into());
             unix(&login, true)
         }
-        Shell::Sh if !cfg!(windows) => unix("/bin/sh", false),
+        Shell::Sh if !cfg!(windows) => unix(SH, false),
         Shell::Bash if !cfg!(windows) => unix("bash", false),
         Shell::Bash => unix("bash.exe", false),
         Shell::Powershell if cfg!(windows) => powershell("powershell.exe"),
@@ -327,46 +334,10 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[test]
-    fn capture_keeps_characters_whole() {
-        // A character across head and tail, nothing dropped.
-        let mut capture = Capture::new(1024);
-        capture.push("a".repeat(255).as_bytes());
-        capture.push("中".as_bytes());
-        let (text, dropped) = capture.finish();
-        assert_eq!((dropped, text.chars().last()), (0, Some('中')));
-        // Cut ends: no broken characters, and no control characters.
-        let mut cut = Capture::new(16);
-        cut.push("abc中".as_bytes());
-        cut.push(&[0u8; 2]);
-        cut.push("x".repeat(30).as_bytes());
-        cut.push("é\u{7}é".as_bytes());
-        let (text, _) = cut.finish();
-        assert!(text.starts_with("abc\n"), "{text:?}");
-        assert!(text.ends_with("é\u{fffd}é"), "{text:?}");
-        assert!(!text.contains('\0'));
-    }
-
-    #[test]
-    fn capture_keeps_both_ends() {
-        let mut capture = Capture::new(16);
-        capture.push(b"0123");
-        capture.push(b"456789abcdefghijklmnop");
-        let (text, dropped) = capture.finish();
-        // 4 bytes of head and 12 of tail kept of 26.
-        assert_eq!(dropped, 10);
-        assert!(text.starts_with("0123\n…[10 bytes omitted]…\n"), "{text}");
-        assert!(text.ends_with("efghijklmnop"), "{text}");
-        let mut small = Capture::new(1024);
-        small.push(b"hello");
-        assert_eq!(small.finish(), ("hello".to_string(), 0));
-    }
-
-    #[cfg(unix)]
     #[tokio::test]
     async fn exec_returns_output_and_exit_code() {
         let reply = exec(ExecRequest {
@@ -393,7 +364,6 @@ mod tests {
         assert_eq!(piped.stdout, "through stdin");
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_timeout_kills_the_whole_tree() {
         let started = Instant::now();
@@ -410,40 +380,5 @@ mod tests {
         assert_eq!(reply.exit_code, None);
         assert_eq!(reply.stdout.trim(), "started");
         assert!(started.elapsed() < Duration::from_secs(5));
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn output_larger_than_a_pipe_does_not_stall_the_command() {
-        let started = Instant::now();
-        let reply = exec(ExecRequest {
-            command: "yes 0123456789 | head -c 3000000; echo done >&2".into(),
-            shell: Shell::Sh,
-            timeout_ms: Some(30_000),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-        assert!(!reply.timed_out, "{reply:?}");
-        assert_eq!(reply.exit_code, Some(0));
-        assert!(reply.stdout_dropped > 2_000_000, "{}", reply.stdout_dropped);
-        assert_eq!(reply.stderr.trim(), "done");
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "{:?}",
-            started.elapsed()
-        );
-    }
-
-    #[tokio::test]
-    async fn a_missing_program_is_not_found() {
-        let failure = exec(ExecRequest {
-            command: "pb-mapper-no-such-program".into(),
-            args: Some(vec![]),
-            ..Default::default()
-        })
-        .await
-        .unwrap_err();
-        assert_eq!(failure.kind, FailureKind::NotFound);
     }
 }

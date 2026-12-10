@@ -1,0 +1,20 @@
+[package]
+name = "pb-mapper-android-bridge"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "The seam between pb-mapper's hosts and an Android app: pull-only queues that the app's screen-capture and accessibility services drain, with no OS API and no JNI"
+documentation = "https://docs.rs/pb-mapper-android-bridge"
+publish = ["crates-io"]
+
+[dependencies]
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

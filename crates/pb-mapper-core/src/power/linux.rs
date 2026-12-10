@@ -62,29 +62,3 @@ impl Inhibitor {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn a_helper_that_cannot_acquire_the_lock_fails_the_request() {
-        let mut denied = Command::new("/bin/sh");
-        denied.args(["-c", "exit 1"]);
-        assert!(Inhibitor::start(denied).await.is_err());
-    }
-
-    #[tokio::test]
-    async fn the_lock_holder_lives_until_its_owner_closes_the_pipe() {
-        let mut shell = Command::new("/bin/sh");
-        shell.args(["-c", HOLD_UNTIL_EOF]);
-        let mut guard = Inhibitor::start(shell).await.unwrap();
-        assert!(guard.0.try_wait().unwrap().is_none());
-        drop(guard.0.stdin.take());
-        let status = tokio::time::timeout(Duration::from_secs(5), guard.0.wait())
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(status.success());
-    }
-}

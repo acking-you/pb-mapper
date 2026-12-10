@@ -27,11 +27,7 @@ bytes.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["test-util"] }
-tracing-subscriber.workspace = true
-pb-mapper-client = { workspace = true, features = ["relay-quic"] }
 pb-mapper-testkit.workspace = true
-pb-mapper-server = { workspace = true, features = ["p2p"] }
 # The host this crate's tests connect to. Path only, so that publishing strips
 # it: the host's own tests use this crate.
 pb-mapper-desktop-host = { path = "../pb-mapper-desktop-host" }

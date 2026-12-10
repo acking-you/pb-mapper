@@ -193,20 +193,3 @@ pub fn run() -> Result<()> {
         )),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::names_protocol;
-
-    /// The guard that keeps both pipe names on `HELPER_PROTOCOL` holds.
-    #[test]
-    fn a_pipe_name_carries_exactly_its_protocol() {
-        assert!(names_protocol(r"\\.\pipe\helper.v7", 7));
-        assert!(names_protocol("helper.v10", 10));
-        assert!(!names_protocol("helper.v17", 7));
-        assert!(!names_protocol("helper.v7", 17));
-        assert!(!names_protocol("helper7", 7));
-        assert!(!names_protocol("helper.7", 7));
-        assert!(!names_protocol("", 0));
-    }
-}

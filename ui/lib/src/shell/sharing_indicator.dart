@@ -71,12 +71,19 @@ final class SharingChrome {
 
 /// Counts the popup routes on the root navigator: each one's barrier covers
 /// the title bar.
+/// A popup route that shows the controls for a viewer of this computer
+/// itself, as the Remote page's sharing panel does: it does not count as
+/// covering them.
+mixin ShowsSharingControls {}
+
 class _PopupObserver extends NavigatorObserver {
   _PopupObserver(this._chrome);
   final SharingChrome _chrome;
 
   void _count(Route<dynamic>? route, int by) {
-    if (route is PopupRoute) _chrome._popupsChanged(by);
+    if (route is PopupRoute && route is! ShowsSharingControls) {
+      _chrome._popupsChanged(by);
+    }
   }
 
   @override

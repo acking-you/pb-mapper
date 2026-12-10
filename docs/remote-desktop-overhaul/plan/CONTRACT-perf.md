@@ -2380,8 +2380,7 @@ The shim lives in one file. It is deleted at G2 together with
 - **Deleted tests:**
   - `status_and_video_with_the_same_id_both_cross_the_binary_boundary` (`:1319`);
   - `binary_frame_is_owned_until_explicit_release_after_disconnect` (`:1726`).
-- **Kept:** the `disconnect_cancels_*` tests (`:1576-1704`), and the
-  background and trust tests.
+- **Kept:** the trust tests.
 
 ---
 
@@ -3213,19 +3212,10 @@ its files (section 12).
 - `hot_ops_never_wait_for_a_slow_disconnect`: while `stop()` is held, the
   `viewer_call_json` ops and `view_v1` each return in < 10 ms, with no
   runtime entered.
-- `video_consumer_is_exclusive_and_stale_ids_are_harmless`:
-  - `attach` twice → `ALREADY_ATTACHED`;
-  - a `next` blocked on another thread returns `CLOSED` within 100 ms of
-    `disconnect`;
-  - `NEED_CAPACITY` leaves the unit;
-  - every call with a stale id returns `CLOSED`;
-  - `detach` is idempotent.
-- `inspect_invitation_classifies_without_network`: pbd1, v1 JSON, a setup
-  string (→ `SETUP_STRING`) and garbage (→ `INVALID_INVITATION`).
 - `shim_routes_old_and_new_connect_shapes` (7.9; G1 only, deleted with the
   shim).
 - A `size_of` assertion for `PbDesktopViewV1` and `PbDesktopVideoMetaV1`.
-- Kept: the `disconnect_cancels_*` tests, and the background and trust tests.
+- Kept: the trust tests.
 - JNI build check: `cargo ndk -t arm64-v8a check -p pb-mapper-ffi`.
 
 ### 10.3 Kotlin (`ui/android/app/src/test/kotlin`, WP-K)

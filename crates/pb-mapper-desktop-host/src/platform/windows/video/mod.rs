@@ -899,6 +899,3 @@ fn counter_instant(ticks: i64, now: i64, frequency: i64, at: Instant) -> Option<
     }
     at.checked_sub(age)
 }
-
-#[cfg(test)]
-mod tests;

@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:io' show Directory;
+import 'dart:io' show Directory, Platform;
 import 'desktop_store.dart';
 
 import 'package:flutter/foundation.dart';
@@ -40,8 +40,11 @@ enum RelayState {
 /// [tunnelInterval]).
 class AppStore extends ChangeNotifier {
   DesktopStore? _desktop;
-  DesktopStore get desktop =>
-      _desktop ??= DesktopStore(api.desktop, onRestartReady: onRestartReady);
+  DesktopStore get desktop => _desktop ??= DesktopStore(
+    api.desktop,
+    onRestartReady: onRestartReady,
+    unlockVault: unlockPhoneIdentity,
+  );
   AppStore({
     required this.api,
     Stream<StateChange>? changes,
@@ -242,6 +245,20 @@ class AppStore extends ChangeNotifier {
     unawaited(computers.load());
     await refresh(force: true);
     if (!_disposed) unawaited(desktop.restoreOnStartup());
+  }
+
+  /// On Android, unlocks the remembered computers' vault, whose key seals
+  /// the phone's identity, so the phone keeps its invitations across
+  /// restarts: before the agents' host is restored and before the phone
+  /// shares its screen. Nothing elsewhere. Never throws: a vault that stays
+  /// locked leaves the phone an identity of this run's.
+  Future<void> unlockPhoneIdentity() async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    try {
+      await computers.load();
+    } catch (error) {
+      debugPrint('The vault did not unlock: $error');
+    }
   }
 
   /// Re-read whatever a burst of changes touched.

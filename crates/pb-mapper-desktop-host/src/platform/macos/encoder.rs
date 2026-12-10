@@ -114,18 +114,6 @@ enum Failure {
 struct Cropped {
     format: CFRetained<CMFormatDescription>,
     sets: Vec<Vec<u8>>,
-    /// The session's crops so far, this one included.
-    #[cfg(test)]
-    reads: CropReads,
-}
-
-/// A padded session's SPS crops so far, and the formats VideoToolbox wrote
-/// that they were for: equal while the cache holds.
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct CropReads {
-    pub crops: usize,
-    pub formats: usize,
 }
 
 /// A unit submitted and not yet output.
@@ -181,36 +169,6 @@ struct State {
     exited: bool,
     /// Thread C's side of `macos_encoder_load`, since its last line.
     gate: GateCounts,
-    /// The submit thread takes nothing while set: a test's way to keep a
-    /// picture in the mailbox.
-    #[cfg(test)]
-    held: bool,
-    /// The submit thread tears the session down before its next call: a
-    /// test's way to have VideoToolbox refuse an encode.
-    #[cfg(test)]
-    tear_down: bool,
-    /// The submit thread stays in its next call once VideoToolbox returns,
-    /// while set: a test's way to keep it busy after any output came.
-    #[cfg(test)]
-    park: bool,
-    /// The submit thread stays in its call (`park`).
-    #[cfg(test)]
-    parked: bool,
-    /// What a measurement reads back.
-    #[cfg(test)]
-    probe: Probe,
-}
-
-/// What a measurement reads back from an encoder: each kept unit's luma
-/// error, and how long each encode call took.
-#[cfg(test)]
-#[derive(Default)]
-pub(super) struct Probe {
-    /// Each kept unit's presentation time and luma mean squared error, where
-    /// the session was built to measure it.
-    pub quality: VecDeque<(u64, f64)>,
-    /// Each encode call's duration on the submit thread, in microseconds.
-    pub calls: Vec<u32>,
 }
 impl State {
     /// Units handed over and not yet out: in VideoToolbox, or in the
@@ -287,43 +245,17 @@ struct Shared {
     /// The session codes `coded`; its units say `content`.
     frame: Frame,
     gop: u32,
-    /// DataRateLimits caps the mean bitrate: always, but in a measurement
-    /// that leaves it off.
-    #[cfg(test)]
-    capped: bool,
-    /// VideoToolbox measures each unit's luma error.
-    #[cfg(test)]
-    quality: bool,
 }
 
-/// What a session is built with, and in a test the measurement's knobs.
+/// What a session is built with.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Options {
     /// Low-latency rate control.
     pub low_latency: bool,
-    /// DataRateLimits caps the mean: always, but in a measurement that
-    /// leaves it off.
-    #[cfg(test)]
-    pub capped: bool,
-    /// VideoToolbox measures each unit's luma error (`Probe::quality`).
-    #[cfg(test)]
-    pub quality: bool,
-    /// A low-latency session takes `MAX_QP`: always, but in a measurement's
-    /// before arm.
-    #[cfg(test)]
-    pub max_qp: bool,
 }
 impl Options {
     fn new(low_latency: bool) -> Self {
-        Self {
-            low_latency,
-            #[cfg(test)]
-            capped: true,
-            #[cfg(test)]
-            quality: false,
-            #[cfg(test)]
-            max_qp: true,
-        }
+        Self { low_latency }
     }
 }
 
@@ -365,12 +297,6 @@ pub(crate) struct Encoder {
     next_token: u64,
     /// The submit thread, joined on drop.
     submit: Option<JoinHandle<()>>,
-    /// The session, for a test to read back while the submit thread idles.
-    #[cfg(test)]
-    session: CFRetained<VTCompressionSession>,
-    /// VideoToolbox refused the QP bound.
-    #[cfg(test)]
-    qp_refused: bool,
 }
 
 /// How often thread C traces `macos_encoder_dropped` at most.
@@ -407,36 +333,6 @@ impl Encoder {
         built.map_err(|failure| codec_error(codec, failure))
     }
 
-    /// `new` with low-latency rate control on or off as asked, never
-    /// retried the other way: the measurement compares the two.
-    #[cfg(test)]
-    pub(super) fn with_low_latency(
-        codec: VideoCodec,
-        frame: Frame,
-        fps: u32,
-        bitrate: u32,
-        waker: &Waker,
-        low_latency: bool,
-    ) -> Result<Self> {
-        Self::tuned(codec, frame, fps, bitrate, waker, Options::new(low_latency))
-    }
-
-    /// `with_low_latency` with a measurement's knobs.
-    #[cfg(test)]
-    pub(super) fn tuned(
-        codec: VideoCodec,
-        frame: Frame,
-        fps: u32,
-        bitrate: u32,
-        waker: &Waker,
-        options: Options,
-    ) -> Result<Self> {
-        if options.low_latency && cf::symbol(LOW_LATENCY).is_none() {
-            return Err(error("low-latency rate control needs macOS 11.3"));
-        }
-        Self::build(codec, frame, fps, bitrate, waker, options)
-    }
-
     fn build(
         codec: VideoCodec,
         frame: Frame,
@@ -455,24 +351,12 @@ impl Encoder {
             codec,
             frame,
             gop: 0,
-            #[cfg(test)]
-            capped: options.capped,
-            #[cfg(test)]
-            quality: options.quality,
         });
         let (width, height) = frame.coded;
         let session = create(codec, width, height, low_latency, Arc::as_ptr(&shared))?;
         // Whether the session took the data-rate cap and the QP bound, for
         // the log.
         let (mut capped, mut max_qp) = (false, false);
-        #[cfg(test)]
-        let (cap, bound_qp) = (options.capped, options.max_qp);
-        #[cfg(not(test))]
-        let (cap, bound_qp) = (true, true);
-        // Whether VideoToolbox refused the QP bound, which a test tells from
-        // a session that never asked for it.
-        #[cfg(test)]
-        let mut qp_refused = false;
         let configured = (|| {
             // SAFETY: VideoToolbox's and Core Video's static keys and values.
             unsafe {
@@ -516,31 +400,17 @@ impl Encoder {
                     &cf::number(i64::from(bitrate)),
                 )?;
                 // A cap the session may not take; the mean still holds.
-                capped = cap
-                    && set(
-                        &session,
-                        kVTCompressionPropertyKey_DataRateLimits,
-                        &data_rate_limits(bitrate),
-                    )
-                    .is_ok();
+                capped = set(
+                    &session,
+                    kVTCompressionPropertyKey_DataRateLimits,
+                    &data_rate_limits(bitrate),
+                )
+                .is_ok();
                 // Low latency only, which drops a picture it cannot fit;
                 // an encoder that refuses it keeps its own.
                 max_qp = low_latency
-                    && bound_qp
-                    && cf::symbol(MAX_QP).is_some_and(|key| {
-                        let taken = set(&session, key, &cf::number(MAX_QP_VALUE)).is_ok();
-                        #[cfg(test)]
-                        {
-                            qp_refused = !taken;
-                        }
-                        taken
-                    });
-                #[cfg(test)]
-                if options.quality {
-                    let key = cf::symbol(c"kVTCompressionPropertyKey_CalculateMeanSquaredError")
-                        .ok_or_else(|| error("no luma error on this macOS"))?;
-                    set(&session, key, cf::boolean(true))?;
-                }
+                    && cf::symbol(MAX_QP)
+                        .is_some_and(|key| set(&session, key, &cf::number(MAX_QP_VALUE)).is_ok());
                 set(
                     &session,
                     kVTCompressionPropertyKey_ColorPrimaries,
@@ -634,10 +504,6 @@ impl Encoder {
             pts_us: 0,
             next_token: 0,
             submit: Some(submit),
-            #[cfg(test)]
-            session,
-            #[cfg(test)]
-            qp_refused,
         })
     }
 
@@ -816,129 +682,6 @@ impl Encoder {
         }
         Ok(unit)
     }
-
-    /// Keep the submit thread from taking anything, or let it.
-    #[cfg(test)]
-    pub(super) fn hold(&self, held: bool) {
-        self.shared.state.lock().held = held;
-        self.shared.signal.notify_all();
-    }
-
-    /// Have the submit thread tear the session down before its next call,
-    /// as VideoToolbox does to a session whose media server went away.
-    #[cfg(test)]
-    pub(super) fn tear_down(&self) {
-        self.shared.state.lock().tear_down = true;
-    }
-
-    /// Keep the submit thread in its next call once VideoToolbox returns
-    /// (`parked` says it is there), or let it finish.
-    #[cfg(test)]
-    pub(super) fn park(&self, park: bool) {
-        self.shared.state.lock().park = park;
-        self.shared.signal.notify_all();
-    }
-
-    /// The submit thread stays in a call that VideoToolbox returned from.
-    #[cfg(test)]
-    pub(super) fn parked(&self) -> bool {
-        self.shared.state.lock().parked
-    }
-
-    /// The submit thread is inside a call on the session.
-    #[cfg(test)]
-    pub(super) fn in_call(&self) -> bool {
-        self.shared.state.lock().in_call
-    }
-
-    /// The submit thread holds nothing: no picture, no bitrate, no frame
-    /// rate, no call.
-    #[cfg(test)]
-    pub(super) fn idle(&self) -> bool {
-        let state = self.shared.state.lock();
-        !state.busy() && state.rate.is_none() && state.fps.is_none()
-    }
-
-    /// Whether anything still holds what the callback reads.
-    #[cfg(test)]
-    pub(super) fn alive(&self) -> impl Fn() -> bool + use<> {
-        let shared = Arc::downgrade(&self.shared);
-        move || shared.strong_count() > 0
-    }
-
-    /// Whether the session says it encodes in software, as a virtual
-    /// Mac's H.264 may. A low-latency session says neither.
-    #[cfg(test)]
-    pub(super) fn software(&self) -> bool {
-        // SAFETY: a static key.
-        get::<objc2_core_foundation::CFBoolean>(&self.session, unsafe {
-            kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder
-        })
-        .is_some_and(|hardware| !hardware.as_bool())
-    }
-
-    /// The session's mean bitrate, read back while the submit thread idles.
-    #[cfg(test)]
-    pub(super) fn average_bitrate(&self) -> Option<i64> {
-        // SAFETY: a static key.
-        get::<CFNumber>(&self.session, unsafe {
-            kVTCompressionPropertyKey_AverageBitRate
-        })
-        .and_then(|bitrate| bitrate.as_i64())
-    }
-
-    /// The session's expected frame rate, read back while the submit thread
-    /// idles.
-    #[cfg(test)]
-    pub(super) fn expected_fps(&self) -> Option<f64> {
-        // SAFETY: a static key.
-        get::<CFNumber>(&self.session, unsafe {
-            kVTCompressionPropertyKey_ExpectedFrameRate
-        })
-        .and_then(|fps| fps.as_f64())
-    }
-
-    /// The highest QP the session's rate control may give a picture, read
-    /// back while the submit thread idles; `None` where it reads back none.
-    #[cfg(test)]
-    pub(super) fn max_qp(&self) -> Option<i64> {
-        get::<CFNumber>(&self.session, cf::symbol(MAX_QP)?).and_then(|qp| qp.as_i64())
-    }
-
-    /// VideoToolbox refused the QP bound, which this encoder then runs
-    /// without.
-    #[cfg(test)]
-    pub(super) fn qp_refused(&self) -> bool {
-        self.qp_refused
-    }
-
-    /// The crops a padded session ran, and the formats they were for.
-    #[cfg(test)]
-    pub(super) fn crop_reads(&self) -> CropReads {
-        let state = self.shared.state.lock();
-        state
-            .cropped
-            .as_ref()
-            .map_or(CropReads::default(), |cropped| cropped.reads)
-    }
-
-    /// Outputs VideoToolbox dropped, ever.
-    #[cfg(test)]
-    pub(super) fn dropped(&self) -> u64 {
-        self.shared.state.lock().dropped
-    }
-
-    /// What a measurement reads back, taken through `read`.
-    #[cfg(test)]
-    pub(super) fn probe<T>(&self, read: impl FnOnce(&mut Probe) -> T) -> T {
-        read(&mut self.shared.state.lock().probe)
-    }
-
-    /// The presentation time of the last picture handed over.
-    #[cfg(test)]
-    pub(super) fn last_pts(&self) -> u64 {
-        self.pts_us
-    }
 }
 
 impl Drop for Encoder {
@@ -979,6 +722,3 @@ impl Drop for Encoder {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

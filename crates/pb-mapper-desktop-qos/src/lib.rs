@@ -738,6 +738,3 @@ fn encoder_bitrate(bps: f64) -> u32 {
 fn millis(duration: Duration) -> u32 {
     duration.as_millis().min(u128::from(u32::MAX)) as u32
 }
-
-#[cfg(test)]
-mod tests;

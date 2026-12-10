@@ -73,7 +73,7 @@ jobs:
       # publish graph here, then the publish job verifies every higher layer in
       # dependency order as each lower crate reaches the index.
       - name: Validate foundational crate archives
-        run: cargo package --locked -p pb-mapper-core -p pb-mapper-timing-wheel
+        run: cargo package --locked -p pb-mapper-core -p pb-mapper-timing-wheel -p pb-mapper-android-bridge
 
   node-bindings:
     name: Build ${{ matrix.target }}
@@ -207,6 +207,7 @@ jobs:
             crates/pb-mapper-desktop-codec \
             crates/pb-mapper-desktop-qos \
             crates/pb-mapper-desktop-transport \
+            crates/pb-mapper-android-bridge \
             crates/pb-mapper-desktop-host \
             crates/pb-mapper-desktop-viewer \
             crates/pb-mapper-desktop \

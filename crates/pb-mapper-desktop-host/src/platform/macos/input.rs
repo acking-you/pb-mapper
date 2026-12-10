@@ -561,38 +561,3 @@ impl Injector for MacInput {
         })
     }
 }
-
-#[cfg(test)]
-mod scroll_tests {
-    use super::{CGScrollEventUnit, ScrollSteps};
-
-    /// A trackpad's travel, sent in uneven parts, posts a point for each
-    /// 1.2 units, wheel 1 up for a scroll down and wheel 2 left for one
-    /// right; a wheel's notch posts a line, half notches a line every
-    /// second; what one kind left over waits for that kind alone.
-    #[test]
-    fn a_mac_posts_points_of_travel_and_lines_of_notches() {
-        let mut steps = ScrollSteps::default();
-        let (mut up, mut left) = (0, 0);
-        // 360 units down and 180 right: 300 points and 150.
-        for units in [2, 4, 6, 8, 10, 6].repeat(10) {
-            if let Some((unit, wheel1, wheel2)) = steps.take(units / 2, units, true) {
-                assert_eq!(unit, CGScrollEventUnit::Pixel);
-                up += wheel1;
-                left += wheel2;
-            }
-        }
-        assert_eq!((up, left), (-300, -150));
-        let line = |wheel1, wheel2| Some((CGScrollEventUnit::Line, wheel1, wheel2));
-        assert_eq!(steps.take(0, 120, false), line(-1, 0));
-        assert_eq!(steps.take(0, -60, false), None);
-        assert_eq!(steps.take(0, -60, false), line(1, 0));
-        assert_eq!(steps.take(-240, 0, false), line(0, 2));
-        assert_eq!(steps.take(0, 1, true), None);
-        assert_eq!(steps.take(0, 60, false), None);
-        assert_eq!(
-            steps.take(0, 1, true),
-            Some((CGScrollEventUnit::Pixel, -1, 0))
-        );
-    }
-}

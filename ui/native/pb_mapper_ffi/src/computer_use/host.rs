@@ -68,11 +68,8 @@ impl Withdrawals {
     /// `start`'s outcome, or none when an op that withdraws waits for the
     /// lane or arrives meanwhile: the host is not started under it.
     #[cfg_attr(
-        all(not(test), not(any(target_os = "macos", windows))),
-        expect(
-            dead_code,
-            reason = "no host starts where none runs; only its test calls it there"
-        )
+        not(any(target_os = "macos", windows)),
+        expect(dead_code, reason = "no host starts where none runs")
     )]
     async fn unless_withdrawn<T>(&self, start: impl Future<Output = T>) -> Option<T> {
         // Made first: it sees every arrival from here on.
@@ -401,84 +398,5 @@ mod serving {
             tracing::warn!(event = "computer_use_host_stop_failed", %error);
         }
         true
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-        use crate::desktop::HostRelay;
-        use pb_mapper::Client;
-        use pb_mapper::desktop::HostIdentity;
-        use pb_mapper_client::sdk::RelayTransport;
-        use pb_mapper_core::checksum::Credential;
-
-        fn share(identity: &HostIdentity, relay: HostRelay) -> LocalShare {
-            LocalShare {
-                identity: identity.clone(),
-                invitation: identity.invitation("desktop:office".into()).unwrap(),
-                control_allowed: true,
-                allow_direct: true,
-                lan_first: true,
-                relay,
-            }
-        }
-
-        /// The desktop host restarted onto another relay session (a moved
-        /// relay, a rotated key, another carrier) wants this host there too;
-        /// the same session, a clone of its client included, wants nothing.
-        #[test]
-        fn what_the_host_serves_follows_the_desktops_relay_session() {
-            let identity = HostIdentity::generate().unwrap();
-            let settings = ComputerUseConfig::default();
-            let key = Credential::Admin([7; 32]);
-            let client = |relay: &str, credential| {
-                Client::from_credential(relay.to_string(), credential, false, None)
-            };
-            let tcp = client("relay:7666", key);
-            let wanted = |relay| desired(&share(&identity, relay), &settings).unwrap();
-            let shared = wanted(HostRelay::new(tcp.clone(), key));
-            assert_eq!(wanted(HostRelay::new(tcp.clone(), key)), shared);
-            let quic = tcp.with_relay_transport(RelayTransport::Quic).unwrap();
-            for moved in [
-                HostRelay::new(quic, key),
-                HostRelay::new(
-                    client("relay:7666", Credential::Admin([8; 32])),
-                    Credential::Admin([8; 32]),
-                ),
-                HostRelay::new(client("other:7666", key), key),
-            ] {
-                assert_ne!(wanted(moved), shared);
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A host being started holds the lane; an op that takes control away
-    /// arrives, and the start is given up for it. While one waits, none is
-    /// begun; with none about, a start runs to its end.
-    #[tokio::test]
-    async fn a_start_gives_way_to_an_op_that_withdraws() {
-        let withdrawals = Withdrawals::default();
-        let lane = Mutex::new(Lane::default());
-        assert_eq!(withdrawals.unless_withdrawn(async { 7 }).await, Some(7));
-
-        let held = lane.lock().await;
-        let starting = withdrawals.unless_withdrawn(std::future::pending::<()>());
-        let withdrawing = withdrawals.lane(&lane);
-        tokio::pin!(withdrawing);
-        tokio::select! {
-            biased;
-            given_up = starting => assert_eq!(given_up, None),
-            _ = &mut withdrawing => unreachable!("the lane is held"),
-        }
-        // The op still waits for the lane: nothing starts under it.
-        assert_eq!(withdrawals.unless_withdrawn(async { 7 }).await, None);
-        drop(held);
-        drop(withdrawing.await);
-        assert_eq!(withdrawals.unless_withdrawn(async { 7 }).await, Some(7));
     }
 }

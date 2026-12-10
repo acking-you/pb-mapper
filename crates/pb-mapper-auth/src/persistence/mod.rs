@@ -35,8 +35,6 @@ pub(crate) use format::{
     audit_action,
 };
 pub use fs::acquire_state_dir_lock;
-#[cfg(test)]
-pub(crate) use fs::prepare_state_dir;
 pub(crate) use fs::sync_parent_directory;
 pub(crate) use fs::{atomic_write, create_new_write, prepare_state_dir_and_lock};
 #[cfg(test)]
@@ -54,8 +52,6 @@ pub(crate) use snapshot::{
     build_snapshot, cancel_all_temporary_leases, empty_snapshot, load_persisted_state,
     normalize_tombstone_times, push_audit_record, push_persisted_audit, split_high_slot_state,
 };
-#[cfg(test)]
-pub(crate) use wal::append_wal;
 pub(crate) use wal::{
     append_audit, append_mutation, append_record, read_wal, truncate_auth_wal,
     write_snapshot_and_truncate_wal,

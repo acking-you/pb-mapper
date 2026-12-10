@@ -178,10 +178,10 @@ before attaching the manifest and its signature together.
 ## Acceptance checks
 
 `python -m unittest discover -s scripts/release -p 'test_*.py' -v` covers release
-composition, signing continuity and increasing APK versionCodes.
-`flutter test test/update_test.dart test/update_io_test.dart test/version_test.dart`
-covers download, integrity, cancellation, retry, platform selection, and when
-the app counts the Windows installer as started. The installer's own side
+composition, signing continuity and increasing APK versionCodes, and that no
+unsigned macOS package is made.
+`flutter test test/update_test.dart` covers the signature and the integrity
+check, and an update handed to the Windows installer. The installer's own side
 (waiting for the app, installing, opening it again) is checked by the release
 workflow on a real install.
 

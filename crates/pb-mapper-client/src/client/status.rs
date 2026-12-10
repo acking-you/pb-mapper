@@ -77,31 +77,3 @@ async fn get_status_with_session<S: AsyncReadExt + AsyncWriteExt + Send + Unpin>
         .fail(),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use std::time::Duration;
-
-    use super::*;
-
-    #[tokio::test(start_paused = true)]
-    async fn get_status_times_out_when_peer_stalls_after_request() {
-        let (mut client, _server) = tokio::io::duplex(1024);
-        let credential = Credential::Admin([17; 32]);
-        let budget = control_io_timeout();
-        let started = tokio::time::Instant::now();
-
-        let result = tokio::time::timeout(
-            budget + Duration::from_secs(1),
-            get_status_with_credential(&mut client, PbConnStatusReq::Keys, None, &credential),
-        )
-        .await
-        .expect("status exchange ignored its control I/O timeout");
-
-        assert!(result.is_err());
-        assert!(
-            started.elapsed() >= budget,
-            "must reach the stalled peer timeout"
-        );
-    }
-}

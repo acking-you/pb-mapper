@@ -19,7 +19,12 @@ pub struct PbMapperHandle {
     pub(crate) tunnel_events: crate::tunnel_events::TunnelEventReaders,
     /// Computer use: its host, its gateway and the computers agents may use.
     /// Before the runtime, so they go while it still runs.
-    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+    #[cfg(any(
+        target_os = "macos",
+        windows,
+        target_os = "linux",
+        target_os = "android"
+    ))]
     pub(crate) computer_use: Arc<crate::computer_use::ComputerUse>,
     pub(crate) runtime: Runtime,
     pub(crate) state: Arc<Mutex<PbMapperState>>,
@@ -47,7 +52,12 @@ pub extern "C" fn pb_mapper_create() -> *mut PbMapperHandle {
     let handle = PbMapperHandle {
         desktop: Default::default(),
         tunnel_events: Default::default(),
-        #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+        #[cfg(any(
+            target_os = "macos",
+            windows,
+            target_os = "linux",
+            target_os = "android"
+        ))]
         computer_use: Default::default(),
         runtime,
         state: Arc::new(Mutex::new(state)),

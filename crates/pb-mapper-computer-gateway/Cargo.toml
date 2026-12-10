@@ -28,11 +28,9 @@ tracing.workspace = true
 
 [dev-dependencies]
 pb-mapper-client = { workspace = true, features = ["p2p"] }
-pb-mapper-computer-agent.workspace = true
 pb-mapper-computer-host.workspace = true
 pb-mapper-desktop-host.workspace = true
 pb-mapper-testkit.workspace = true
-tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

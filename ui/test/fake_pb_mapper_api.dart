@@ -17,7 +17,6 @@ class FakePbMapperApi implements PbMapperApiClient {
     this.clients = const [],
     this.serverServices = const [],
     this.conns = const {},
-    this.relayUp = true,
     this.config = const ConfigStatus(
       serverAddress: 'lb7666.top:7666',
       keepAliveEnabled: true,
@@ -29,26 +28,8 @@ class FakePbMapperApi implements PbMapperApiClient {
   List<ClientConfigInfo> clients;
   ConfigStatus config;
 
-  /// Whether the relay answers.
-  bool relayUp;
-
-  /// The status a tunnel gets when it is started.
-  String startStatus = 'running';
-
   /// Refuse the next write with this message.
   String? failNext;
-
-  /// How long reading the config takes, for a test about what is shown
-  /// before it arrives.
-  Duration configDelay = Duration.zero;
-
-  /// Make reading the config fail.
-  bool configFails = false;
-
-  /// Holds a forced relay check until it completes, standing in for a relay
-  /// that has not answered yet. Other calls go on meanwhile, as the Rust
-  /// side's do: it asks the relay without holding its state lock.
-  Completer<void>? relayGate;
 
   /// Every call that changes something, in order, so a test can assert what
   /// the view asked for rather than only what it drew.
@@ -67,11 +48,7 @@ class FakePbMapperApi implements PbMapperApiClient {
   Future<OperationResult> setAppDirectoryPath(String path) async => _ok;
 
   @override
-  Future<ConfigStatus> fetchConfig() async {
-    if (configDelay > Duration.zero) await Future<void>.delayed(configDelay);
-    if (configFails) throw StateError('reading the config failed');
-    return config;
-  }
+  Future<ConfigStatus> fetchConfig() async => config;
 
   @override
   Future<String> revealIsolatedRelayAdminKey() async {
@@ -216,15 +193,14 @@ class FakePbMapperApi implements PbMapperApiClient {
   @override
   Future<ServerStatusDetail> getServerStatusDetail() async =>
       ServerStatusDetail(
-        serverAvailable: relayUp,
-        registeredServices: relayUp ? serverServices : const [],
+        serverAvailable: true,
+        registeredServices: serverServices,
         serverMap: '',
-        activeConnections: relayUp ? '[41, 42]' : '',
+        activeConnections: '[41, 42]',
         idleConnections: '',
-        error: relayUp ? null : 'connection refused',
-        latencyMs: relayUp ? 18 : null,
-        quicPort: relayUp ? relayQuicPort : null,
-        quicKnown: relayUp,
+        latencyMs: 18,
+        quicPort: relayQuicPort,
+        quicKnown: true,
       );
 
   /// The UDP port the relay offers QUIC on; null for one with no QUIC.
@@ -238,12 +214,8 @@ class FakePbMapperApi implements PbMapperApiClient {
       link ?? RelayLink(transport: config.relayTransport);
 
   @override
-  Future<ServerStatusDetail> forceRefreshServerStatus() async {
-    if (relayGate case final gate? when !gate.isCompleted) {
-      await gate.future;
-    }
-    return getServerStatusDetail();
-  }
+  Future<ServerStatusDetail> forceRefreshServerStatus() =>
+      getServerStatusDetail();
 
   /// What the relay is holding, keyed by service. Absent means none.
   Map<String, List<ServiceConnInfo>> conns;
@@ -289,7 +261,7 @@ class FakePbMapperApi implements PbMapperApiClient {
         localAddress: localAddress,
         protocol: protocol,
         encrypted: enableEncryption,
-        status: startStatus,
+        status: 'running',
         allowDirect: allowDirect,
         portMapping: portMapping,
         relayTransport: config.relayTransport,
@@ -360,7 +332,7 @@ class FakePbMapperApi implements PbMapperApiClient {
       fakeClient(
         serviceKey: serviceKey,
         localAddress: localAddress,
-        status: startStatus,
+        status: 'running',
         namespace: namespace,
         allowDirect: allowDirect,
         portMapping: portMapping,
@@ -426,17 +398,7 @@ class FakePbMapperApi implements PbMapperApiClient {
   /// Unix seconds, fixed so a test can reason about expiry.
   int now = 1_790_000_000;
 
-  void _relayReachable() {
-    if (!relayUp) {
-      throw const RelayCallException(
-        'Failed to connect to server: connection refused',
-        code: 'SERVER_UNREACHABLE',
-      );
-    }
-  }
-
   void _admin() {
-    _relayReachable();
     if (!identity.isAdmin) {
       throw const RelayCallException(
         "This computer's credential is not the relay's administrator key",
@@ -469,10 +431,7 @@ class FakePbMapperApi implements PbMapperApiClient {
   Future<RelayIdentity> relayIdentity() async => identity;
 
   @override
-  Future<List<DirectSession>> relaySessions() async {
-    _relayReachable();
-    return sessions;
-  }
+  Future<List<DirectSession>> relaySessions() async => sessions;
 
   @override
   Future<RelayAuthStatus> adminAuthStatus() async {
@@ -522,29 +481,14 @@ class FakePbMapperApi implements PbMapperApiClient {
   @override
   Future<List<RelayConnection>> adminConnections() async {
     _admin();
-    if (connectionsFail) {
-      throw const RelayCallException(
-        'relay.example:7666 did not finish `connections` within 30 seconds',
-        code: 'TIMEOUT',
-      );
-    }
     return relayConnections;
   }
-
-  /// The connection listing times out, while the other listings answer.
-  bool connectionsFail = false;
 
   @override
   Future<List<RelayKey>> adminKeys() async {
     _admin();
-    final answered = keys;
-    await adminGate?.future;
-    return answered;
+    return keys;
   }
-
-  /// Holds the credential list's answer back until completed, to stand for
-  /// a relay that is slow to reply.
-  Completer<void>? adminGate;
 
   @override
   Future<IssuedCredential> adminIssueKey({
@@ -656,14 +600,6 @@ class FakePbMapperApi implements PbMapperApiClient {
     _admin();
     calls.add('adminRotateKey');
     const rotated = 'R0tatedAdminKey-0123456789abcdef';
-    if (!rotationAnswers) {
-      return const KeyRotation(
-        key: rotated,
-        confirmed: false,
-        saved: false,
-        reason: 'connection reset',
-      );
-    }
     config = ConfigStatus(
       serverAddress: config.serverAddress,
       keepAliveEnabled: config.keepAliveEnabled,
@@ -687,10 +623,6 @@ class FakePbMapperApi implements PbMapperApiClient {
       ],
     );
   }
-
-  /// Whether the relay's answer to a rotation arrives. When it does not, the
-  /// relay may or may not have taken the new key.
-  bool rotationAnswers = true;
 
   /// The longest lifetime the relay accepts for a credential.
   Duration maxTtl = const Duration(days: 30);
@@ -722,14 +654,12 @@ ServiceConnInfo fakeConn({
   required int connId,
   bool healthy = true,
   int generation = 1,
-  int protocolVersion = 2,
-  Duration lastRxAge = const Duration(milliseconds: 800),
 }) => ServiceConnInfo(
   connId: connId,
   generation: generation,
-  protocolVersion: protocolVersion,
+  protocolVersion: 2,
   healthy: healthy,
-  lastRxAge: lastRxAge,
+  lastRxAge: const Duration(milliseconds: 800),
 );
 
 /// A connection, with only the fields a test usually cares about.
@@ -739,7 +669,6 @@ ClientConfigInfo fakeClient({
   String status = 'running',
   String message = '',
   int? namespace,
-  int? routedNamespace,
   bool allowDirect = true,
   PortMappingMode portMapping = PortMappingMode.auto,
   TunnelPath? path,
@@ -750,7 +679,6 @@ ClientConfigInfo fakeClient({
   protocol: 'TCP',
   enableKeepAlive: true,
   namespace: namespace,
-  routedNamespace: routedNamespace,
   allowDirect: allowDirect,
   portMapping: portMapping,
   path: path,

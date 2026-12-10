@@ -1,0 +1,32 @@
+[package]
+name = "pb-mapper-phone-probe"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "pb-mapper's probe for the Android emulator job: a relay, a viewer and an agent played inside the app against the phone's own hosts"
+publish = false
+
+# Test support for a device, as pb-mapper-testkit is for a desk: only the
+# app's `phone-probe` feature links it, and no release enables that.
+[dependencies]
+jni.workspace = true
+parking_lot.workspace = true
+pb-mapper = { workspace = true, features = ["desktop", "p2p", "relay-quic"] }
+pb-mapper-android-bridge.workspace = true
+pb-mapper-android-jni.workspace = true
+pb-mapper-auth.workspace = true
+pb-mapper-computer-android.workspace = true
+pb-mapper-computer-host.workspace = true
+pb-mapper-computer-proto.workspace = true
+pb-mapper-server = { workspace = true, features = ["p2p", "relay-quic"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+
+[lints]
+workspace = true

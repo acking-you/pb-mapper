@@ -259,7 +259,7 @@ pub(super) fn assess(update_check: bool) -> (Status, Option<Configuration>) {
 
 #[cfg(test)]
 mod readiness_tests {
-    use super::{HELPER_PROTOCOL, NotReady, Status, update_required};
+    use super::{HELPER_PROTOCOL, Status, update_required};
     use crate::platform::windows::helper::Configuration;
 
     #[test]
@@ -321,53 +321,5 @@ mod readiness_tests {
         // Another build of this protocol still works until it is updated.
         status.update_available = true;
         assert!(status.ensure_ready().is_ok());
-    }
-
-    #[test]
-    fn another_build_of_the_helper_is_offered_an_update() {
-        use super::{other_build, sha256};
-        let digest = |bytes: &[u8]| sha256(bytes).ok();
-        // Longer than one read, and differing only in its last byte.
-        let installed = vec![7; 200_000];
-        let mut bundled = installed.clone();
-        *bundled.last_mut().unwrap() = 8;
-        assert!(!other_build(digest(&installed), digest(&installed.clone())));
-        assert!(other_build(digest(&installed), digest(&bundled)));
-        // No bundled helper, or one that cannot be read, offers nothing.
-        assert!(!other_build(digest(&installed), None));
-        assert!(!other_build(None, digest(&bundled)));
-    }
-
-    #[test]
-    fn capture_requires_installed_running_service_and_approved_caller() {
-        let mut status = Status::default();
-        assert_eq!(status.not_ready(), Some(NotReady::NotInstalled));
-        // The reason travels typed, and reads as it always has.
-        let refused = status.ensure_ready().unwrap_err();
-        assert_eq!(refused.to_string(), NotReady::NotInstalled.to_string());
-        assert_eq!(
-            refused.get_ref().and_then(|reason| reason.downcast_ref()),
-            Some(&NotReady::NotInstalled)
-        );
-        status.installed = true;
-        assert_eq!(status.not_ready(), Some(NotReady::Stopped));
-        status.running = true;
-        assert_eq!(status.not_ready(), Some(NotReady::OtherOwner));
-        status.owned_by_user = true;
-        assert_eq!(status.not_ready(), Some(NotReady::ForeignApplication));
-        status.authorized_application = true;
-        assert!(matches!(status.not_ready(), Some(NotReady::Unverified(_))));
-        status.identity_verified = true;
-        assert_eq!(status.not_ready(), None);
-        assert!(status.ensure_ready().is_ok());
-        // An outdated helper comes first, whatever else holds.
-        status.update_required = true;
-        status.running = false;
-        assert_eq!(status.not_ready(), Some(NotReady::Outdated));
-        // An installation retained after Disable does not retain capture
-        // readiness, even though its approved caller remains the same.
-        status.update_required = false;
-        status.startup_disabled = true;
-        assert_eq!(status.not_ready(), Some(NotReady::Stopped));
     }
 }

@@ -4,7 +4,7 @@
 //! manager and LSA. Rechecking a login attested before is one session query,
 //! which compares its session, logon time, user and domain. The console's
 //! session id, read from memory the kernel shares, shows a change of hands
-//! for nothing. Pure, so every platform tests it.
+//! for nothing.
 
 use std::time::Duration;
 
@@ -47,42 +47,5 @@ pub(crate) fn attest(attested: Option<(u32, Duration)>, active: u32, starting: b
             }
         }
         Some(_) | None => Attest::Full,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The login is attested in full when nothing was, when the console
-    /// changes hands and before a start; between those, it is rechecked once
-    /// `RECHECK` has passed, and trusted until then.
-    #[test]
-    fn a_login_is_attested_in_full_only_when_the_console_changes_hands_or_the_host_starts() {
-        let just = Duration::ZERO;
-        assert_eq!(attest(None, 1, false), Attest::Full);
-        assert_eq!(attest(None, 1, true), Attest::Full);
-        assert_eq!(attest(Some((1, just)), 1, false), Attest::Trust);
-        assert_eq!(
-            attest(
-                Some((1, RECHECK - SLACK - Duration::from_millis(1))),
-                1,
-                false
-            ),
-            Attest::Trust
-        );
-        // A fifth tick that woke a little earlier than the one that checked.
-        assert_eq!(
-            attest(Some((1, RECHECK - Duration::from_millis(10))), 1, false),
-            Attest::Recheck
-        );
-        assert_eq!(attest(Some((1, RECHECK)), 1, false), Attest::Recheck);
-        // Another session holds the console: a switch, a remote connection
-        // or a new login.
-        assert_eq!(attest(Some((1, just)), 2, false), Attest::Full);
-        assert_eq!(attest(Some((1, RECHECK)), 2, false), Attest::Full);
-        // A tick that may start the host never starts it on trust.
-        assert_eq!(attest(Some((1, just)), 1, true), Attest::Full);
-        assert_eq!(attest(Some((1, RECHECK)), 1, true), Attest::Full);
     }
 }

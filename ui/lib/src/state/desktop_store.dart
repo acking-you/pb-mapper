@@ -11,10 +11,12 @@ import '../common/permission_card.dart';
 import '../ffi/desktop_api.dart';
 import '../ffi/desktop_video.dart';
 import '../ffi/display_refresh.dart';
+import '../ffi/phone_channel.dart';
 import 'desktop_input.dart';
 
 export '../ffi/desktop_api.dart'
     show DesktopCallException, DesktopInvitationFormat, DesktopInvitationInfo;
+export '../ffi/phone_channel.dart';
 export 'desktop_input.dart';
 export 'desktop_models.dart';
 
@@ -90,6 +92,20 @@ const _retryableStops = {
   'capture_failed',
   'restarting',
 };
+
+/// How asking to share a phone's screen ended ([DesktopStore.sharePhone]).
+enum PhoneShare {
+  /// The screen is shared.
+  shared,
+
+  /// The owner declined in Android's dialog, or the phone cannot share:
+  /// nothing started, and nothing failed.
+  declined,
+
+  /// The host did not start, or another host action was running; the host
+  /// view's `error` says why where there was a failure.
+  failed,
+}
 
 /// Held while its owner needs the store's timers; [dispose] gives it back.
 final class DesktopDemandHandle {
@@ -274,16 +290,21 @@ class DesktopStore {
   /// [now] dates the scheduled retry ([DesktopSessionView.retryAt]);
   /// [onRestartReady] is called once the helper's hand-off is ready and the
   /// app must restart into it. [displayRefresh] reads the window's display
-  /// rate, this platform's by default.
+  /// rate, this platform's by default. [phone] is the app's Android side,
+  /// and [unlockVault] unlocks the remembered computers' vault, whose key
+  /// seals a phone's identity, before the phone shares its screen.
   DesktopStore(
     this._api, {
     DesktopTextureFactory? textures,
     DateTime Function()? now,
     void Function()? onRestartReady,
     DisplayRefresh? displayRefresh,
+    this.phone = const PhoneChannel(),
+    Future<void> Function()? unlockVault,
   }) : _textures = textures ?? createDesktopVideoTexture,
        _now = now ?? DateTime.now,
        _onRestartReady = onRestartReady,
+       _unlockVault = unlockVault,
        _displayRefresh = displayRefresh ?? DisplayRefresh.platform() {
     _geometry.addListener(_publishCursor);
     _hostChanges = _api.hostChanges.listen((_) => _onHostChanged());
@@ -294,6 +315,11 @@ class DesktopStore {
   final DisplayRefresh _displayRefresh;
   final DateTime Function() _now;
   final void Function()? _onRestartReady;
+  final Future<void> Function()? _unlockVault;
+
+  /// The app's Android side: Android's consent to share the screen, and the
+  /// settings a shared phone needs. Nothing answers it elsewhere.
+  final PhoneChannel phone;
 
   bool _disposed = false;
 
@@ -483,10 +509,13 @@ class DesktopStore {
     }
     // What the owner may fix outside the app, while the card asks for it: a
     // permission (macOS) or a display. Coming back to the app reads them at
-    // once; this follows a change made beside a visible window.
+    // once; this follows a change made beside a visible window. A phone's
+    // accessibility service is turned on in Settings, away from the app,
+    // and its screen is shared from the app: coming back is enough.
     final capabilities = _capabilities;
     final awaitsOwner =
         capabilities != null &&
+        !capabilities.phone &&
         (capabilities.reason == 'no_display' ||
             capabilities.permissions?.complete == false);
     final activeGrant =
@@ -756,6 +785,8 @@ class DesktopStore {
   void _publishHost() {
     if (_disposed) return;
     final capabilities = _capabilities;
+    // Before the first answer, as the device is.
+    final onPhone = capabilities?.phone ?? (!kIsWeb && Platform.isAndroid);
     final trust = _trust;
     final host = _host?.host;
     final background = _host?.background;
@@ -815,8 +846,11 @@ class DesktopStore {
       viewers: viewers,
       unsupportedReason: capabilities?.reason,
       displayMode: host?.displayMode ?? backgroundHost?.displayMode,
-      backgroundService: capabilities?.backgroundService ?? true,
+      // A phone has no service, whatever an older library says.
+      backgroundService: !onPhone && (capabilities?.backgroundService ?? true),
       permissions: capabilities?.permissions,
+      phone: onPhone,
+      defaultService: capabilities?.defaultService,
       // The running host's relay, else the background service's, when the
       // settings name another one. A remembered grant for another relay is
       // not configured at all.
@@ -1036,6 +1070,71 @@ class DesktopStore {
       await _readTrustAndHost(serial);
     });
   }
+
+  /// Shares this phone's screen (Android), view-only or with control:
+  /// Android's consent first, asked each time, then the host, on the
+  /// phone's one display. Nothing is remembered and nothing starts by
+  /// itself. The vault is unlocked first, since its key seals the phone's
+  /// identity; if it stays locked the host still starts, under an identity
+  /// of this run's. The host is started under no name, which Rust takes as
+  /// the phone's own: that name comes from the identity the host starts
+  /// with, and one read before the vault was unlocked may be another's.
+  /// Declined, nothing starts and nothing is an error; a host that fails
+  /// after the consent gives the consent back, and the failure is the host
+  /// view's `error`. Once shared, a phone that may not post notifications
+  /// is asked to, once a run: the notification that shows while the screen
+  /// is shared carries Stop.
+  Future<PhoneShare> sharePhone({required bool allowControl}) async {
+    var outcome = PhoneShare.failed;
+    await _hostAction(enabling: true, () async {
+      _cancelHostResume();
+      final serial = _hostSerial;
+      try {
+        await _unlockVault?.call();
+      } catch (_) {
+        // A per-run identity, then.
+      }
+      if (!await phone.startSharing()) {
+        outcome = PhoneShare.declined;
+        return;
+      }
+      try {
+        await _api.startHost(
+          service: '',
+          displayId: 0,
+          allowControl: allowControl,
+        );
+      } catch (_) {
+        await phone.stopSharing();
+        rethrow;
+      }
+      outcome = PhoneShare.shared;
+      if (!_hostCurrent(serial)) return;
+      try {
+        // The phone's display, and that its screen is shared now.
+        await _readCapabilities();
+      } catch (_) {
+        // Keep the last answer.
+      }
+      await _readTrustAndHost(serial);
+    });
+    if (outcome == PhoneShare.shared) unawaited(_askForNotifications());
+    return outcome;
+  }
+
+  bool _notificationsAsked = false;
+
+  Future<void> _askForNotifications() async {
+    if (_notificationsAsked || _disposed) return;
+    final status = await phone.status();
+    if (status == null || status.notifications || _notificationsAsked) return;
+    _notificationsAsked = true;
+    await phone.requestNotifications();
+  }
+
+  /// The phone's battery hint was dismissed: it stays away for this run of
+  /// the app.
+  bool batteryHintDismissed = false;
 
   /// [call], which may set up the helper. A failed IPC reply can leave
   /// durable setup waiting for the helper: that intent resumes through

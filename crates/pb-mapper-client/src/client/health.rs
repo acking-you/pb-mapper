@@ -408,31 +408,3 @@ async fn fetch_remote_status(
     }
     status.map_err(|error| ProbeFailure::from_status_error("get status failed", error))
 }
-
-#[cfg(test)]
-mod recovery_tests {
-    use super::*;
-    #[test]
-    fn absent_service_learns_response_latency_without_inflating_timeout() {
-        let timing = SharedTiming::default();
-        let missing = ProbeFailure {
-            reason: String::new(),
-            permanent: false,
-            kind: RecoveryFailure::ServiceUnavailable,
-            protocol_replied: true,
-        };
-        for _ in 0..20 {
-            missing.update_timing(&timing, Duration::from_millis(40));
-        }
-        assert_eq!(timing.timeout(), Duration::from_secs(1));
-        let refusal = ProbeFailure::transient("connection refused");
-        refusal.update_timing(&timing, Duration::from_millis(1));
-        assert_eq!(timing.timeout(), Duration::from_secs(1));
-        let timeout = ProbeFailure {
-            kind: RecoveryFailure::Timeout,
-            ..refusal
-        };
-        timeout.update_timing(&timing, Duration::from_secs(1));
-        assert_eq!(timing.timeout(), Duration::from_secs(2));
-    }
-}

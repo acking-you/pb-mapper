@@ -9,10 +9,14 @@ class InviteQrPanel extends StatefulWidget {
   const InviteQrPanel({
     super.key = const Key('host-qr-panel'),
     required this.invitation,
+    this.phone = false,
   });
 
   /// A bearer secret: drawn, never written as text.
   final String invitation;
+
+  /// A phone's invitation, which another phone scans to add it.
+  final bool phone;
 
   /// The code's side, quiet zone included.
   static const double side = 220;
@@ -63,7 +67,9 @@ class _InviteQrPanelState extends State<InviteQrPanel> {
           ),
           const SizedBox(height: 8),
           Text(
-            context.l10n.hostQrCaption,
+            widget.phone
+                ? context.l10n.phoneQrCaption
+                : context.l10n.hostQrCaption,
             textAlign: TextAlign.center,
             style: const TextStyle(fontSize: 12.5, color: Color(0xFF4A4A4D)),
           ),

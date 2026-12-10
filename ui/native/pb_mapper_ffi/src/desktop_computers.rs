@@ -1,25 +1,23 @@
 //! Remembered computers, the viewer's side: who this computer reconnects to
 //! without pasting an invitation again. One encrypted file per profile keeps
-//! each computer's invitation beside what the UI shows of it. Windows seals
-//! it with current-user DPAPI. Android seals it with AES-256-GCM under a data
-//! key that an Android Keystore key wraps (`ComputerKeystore.kt`); Dart
-//! unwraps it and unlocks the vault once per process. Other platforms cannot
-//! remember computers.
+//! each computer's invitation beside what the UI shows of it. A computer
+//! seals it with its system's own sealer: current-user DPAPI on Windows, a
+//! key in the login Keychain on macOS, and on Linux, which has no keychain
+//! to count on, a key in a file only its user reads. Android seals it with
+//! AES-256-GCM under a data key that an Android Keystore key wraps
+//! (`ComputerKeystore.kt`); Dart unwraps it and unlocks the vault once per
+//! process. iOS cannot remember computers yet.
 //!
 //! Invitations never return to Dart: a record crosses without one, a computer
 //! is remembered from the live session, which already passed its certificate
 //! pin, and `connect` resolves an id here. Nothing logs an invitation.
 use crate::{
-    desktop::{
-        Connected,
-        trust::{dpapi_open, dpapi_seal, write_private},
-        valid_max_fps,
-    },
+    desktop::{Connected, trust::write_private, valid_max_fps},
     error::CtlError,
     handle::PbMapperHandle,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use pb_mapper::desktop::{Invitation, QualityPreset, Resolution};
+use pb_mapper::desktop::{Invitation, QualityPreset, Resolution, trust::Sealer};
 use ring::{
     aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey},
     rand::{SecureRandom, SystemRandom},
@@ -29,6 +27,7 @@ use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
     sync::LazyLock,
+    time::{Duration, Instant},
 };
 
 const MAX_COMPUTERS: usize = 50;
@@ -38,30 +37,76 @@ const KEY_LIMIT: u64 = 1024;
 /// 2: a resolution is written only when chosen, and a remembered "fit
 /// local" display mode may be. Version 1 is read, never written.
 const VERSION: u32 = 2;
-const DPAPI_FILE: &str = "desktop-computers.dpapi";
+/// What a system's sealer keeps: named for DPAPI on Windows, where the app
+/// has always written it.
+const SEALER_FILE: &str = if cfg!(windows) {
+    "desktop-computers.dpapi"
+} else {
+    "desktop-computers.sealed"
+};
 const SEALED_FILE: &str = "desktop-computers.bin";
 const KEY_FILE: &str = "desktop-computers.key";
-const ENTROPY: &[u8] = b"pb-mapper remembered computers";
-const DESCRIPTION: &str = "pb-mapper remembered computers";
+/// What the system's sealer seals them as: DPAPI's entropy and description,
+/// the Keychain item's service, the key file's purpose.
+#[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
+const PURPOSE: &str = "pb-mapper remembered computers";
 const AAD: &[u8] = b"pb-mapper/computers/1";
 const UNSUPPORTED: &str = "remembering computers is not supported here";
+/// What a sealer seals to show that it works now.
+const PROBE: &[u8] = b"pb-mapper remembered computers";
+/// After a sealer refused (a Keychain that is locked, or its owner said
+/// no), it is not asked again for this long: each ask may put a prompt
+/// before the owner.
+const REFUSED_WAIT: Duration = Duration::from_secs(30);
+
+type BoxedSealer = Box<dyn Sealer + Send + Sync>;
 
 /// One process, one vault, decrypted for the process's lifetime once opened.
 static VAULT: LazyLock<parking_lot::Mutex<Option<Vault>>> = LazyLock::new(Default::default);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum Platform {
-    Dpapi,
+    /// A sealer of the system's, made for the vault's directory.
+    Sealer(fn(&Path) -> Option<BoxedSealer>),
     Keystore,
     Unsupported,
 }
-const PLATFORM: Platform = if cfg!(windows) {
-    Platform::Dpapi
+const PLATFORM: Platform = if cfg!(any(windows, target_os = "macos", target_os = "linux")) {
+    Platform::Sealer(system_sealer)
 } else if cfg!(target_os = "android") {
     Platform::Keystore
 } else {
     Platform::Unsupported
 };
+
+/// Current-user DPAPI under the vault's own entropy.
+#[cfg(windows)]
+fn system_sealer(_: &Path) -> Option<BoxedSealer> {
+    Some(Box::new(pb_mapper::desktop::trust::CurrentUser {
+        entropy: PURPOSE.as_bytes(),
+        description: PURPOSE,
+    }))
+}
+/// The login Keychain's key, only this app's.
+#[cfg(target_os = "macos")]
+fn system_sealer(_: &Path) -> Option<BoxedSealer> {
+    Some(Box::new(pb_mapper::desktop::trust::Keychain {
+        service: PURPOSE,
+        account: "v1",
+    }))
+}
+/// A key in a file of the user's own, beside the vault.
+#[cfg(target_os = "linux")]
+fn system_sealer(directory: &Path) -> Option<BoxedSealer> {
+    Some(Box::new(pb_mapper::desktop::trust::KeyFile {
+        path: directory.join("desktop-computers.secret"),
+        purpose: PURPOSE,
+    }))
+}
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+fn system_sealer(_: &Path) -> Option<BoxedSealer> {
+    None
+}
 
 #[derive(Deserialize)]
 #[serde(tag = "op", deny_unknown_fields)]
@@ -211,8 +256,8 @@ struct Computer {
 }
 
 enum Protection {
-    /// Windows: current-user DPAPI.
-    Dpapi,
+    /// The system's sealer: DPAPI, the login Keychain or a key file.
+    Sealer(BoxedSealer),
     /// AES-256-GCM under the data key the Keystore wraps.
     Sealed(Box<LessSafeKey>),
 }
@@ -222,6 +267,8 @@ struct Vault {
     protection: Protection,
     /// Read and decrypted on first use.
     computers: Option<Vec<Computer>>,
+    /// When the sealer last refused, while it is not asked again.
+    refused: Option<Instant>,
 }
 impl Vault {
     fn new(directory: &Path, protection: Protection) -> Self {
@@ -229,12 +276,13 @@ impl Vault {
             directory: directory.to_owned(),
             protection,
             computers: None,
+            refused: None,
         }
     }
 
     fn path(&self) -> PathBuf {
         self.directory.join(match self.protection {
-            Protection::Dpapi => DPAPI_FILE,
+            Protection::Sealer(_) => SEALER_FILE,
             Protection::Sealed(_) => SEALED_FILE,
         })
     }
@@ -247,11 +295,20 @@ impl Vault {
         Ok(self.computers.insert(computers))
     }
 
-    fn read(&self) -> Result<Vec<Computer>, CtlError> {
+    fn read(&mut self) -> Result<Vec<Computer>, CtlError> {
+        if self.refused.is_some_and(|at| at.elapsed() < REFUSED_WAIT) {
+            return Err(refused());
+        }
+        self.refused = None;
         let Some(sealed) = read_limited(&self.path(), LIMIT)? else {
             return Ok(Vec::new());
         };
-        decode(&self.open(sealed)?)
+        let plain = self.open(sealed).inspect_err(|failure| {
+            if failure.code() == crate::error::ErrorCode::VaultUnavailable {
+                self.refused = Some(Instant::now());
+            }
+        })?;
+        decode(&plain)
     }
 
     /// Writes `computers`, and only then keeps them: a failed write changes
@@ -263,40 +320,32 @@ impl Vault {
         Ok(())
     }
 
-    fn seal(&self, mut plain: Vec<u8>) -> Result<Vec<u8>, CtlError> {
+    fn seal(&self, plain: Vec<u8>) -> Result<Vec<u8>, CtlError> {
         match &self.protection {
-            Protection::Dpapi => dpapi_seal(&plain, ENTROPY, DESCRIPTION),
-            Protection::Sealed(key) => {
-                let failed = || CtlError::io("the remembered computers could not be encrypted");
-                let mut nonce = [0; NONCE_LEN];
-                SystemRandom::new().fill(&mut nonce).map_err(|_| failed())?;
-                key.seal_in_place_append_tag(
-                    Nonce::assume_unique_for_key(nonce),
-                    Aad::from(AAD),
-                    &mut plain,
-                )
-                .map_err(|_| failed())?;
-                Ok([&nonce[..], &plain[..]].concat())
-            }
+            Protection::Sealer(sealer) => sealer.seal(&plain).map_err(|failure| {
+                tracing::warn!(event = "remembered_computers_not_sealed", %failure);
+                refused()
+            }),
+            Protection::Sealed(key) => seal_under(key, AAD, plain),
         }
     }
 
-    fn open(&self, mut sealed: Vec<u8>) -> Result<Vec<u8>, CtlError> {
+    /// What the sealer opens of `sealed`. A sealer that fails is asked to
+    /// seal something of its own: one that can was given a file it will
+    /// never open (another user's, another key's, a damaged one), which is
+    /// unreadable and can only be reset; one that cannot is refusing for now
+    /// (a locked Keychain, an owner who said no), and nothing is reset
+    /// over what it may open later.
+    fn open(&self, sealed: Vec<u8>) -> Result<Vec<u8>, CtlError> {
         match &self.protection {
-            Protection::Dpapi => {
-                dpapi_open(&sealed, ENTROPY, DESCRIPTION).map_err(|_| unreadable())
-            }
-            Protection::Sealed(key) => {
-                if sealed.len() < NONCE_LEN + AES_256_GCM.tag_len() {
-                    return Err(unreadable());
+            Protection::Sealer(sealer) => sealer.open(&sealed).map_err(|_| {
+                if sealer.seal(PROBE).is_ok() {
+                    unreadable()
+                } else {
+                    refused()
                 }
-                let (nonce, ciphertext) = sealed.split_at_mut(NONCE_LEN);
-                let nonce = Nonce::try_assume_unique_for_key(nonce).map_err(|_| unreadable())?;
-                let plain = key
-                    .open_in_place(nonce, Aad::from(AAD), ciphertext)
-                    .map_err(|_| unreadable())?;
-                Ok(plain.to_vec())
-            }
+            }),
+            Protection::Sealed(key) => open_under(key, AAD, sealed),
         }
     }
 
@@ -376,8 +425,75 @@ impl Vault {
     }
 }
 
+/// `plain` under `key` for the purpose `aad` names: a fresh nonce, then the
+/// ciphertext and its tag.
+fn seal_under(key: &LessSafeKey, aad: &[u8], mut plain: Vec<u8>) -> Result<Vec<u8>, CtlError> {
+    let failed = || CtlError::io("the remembered computers could not be encrypted");
+    let mut nonce = [0; NONCE_LEN];
+    SystemRandom::new().fill(&mut nonce).map_err(|_| failed())?;
+    key.seal_in_place_append_tag(
+        Nonce::assume_unique_for_key(nonce),
+        Aad::from(aad),
+        &mut plain,
+    )
+    .map_err(|_| failed())?;
+    Ok([&nonce[..], &plain[..]].concat())
+}
+
+/// What `seal_under` sealed under `key` for `aad`; data another key or
+/// another purpose sealed, or changed since, does not open.
+fn open_under(key: &LessSafeKey, aad: &[u8], mut sealed: Vec<u8>) -> Result<Vec<u8>, CtlError> {
+    if sealed.len() < NONCE_LEN + AES_256_GCM.tag_len() {
+        return Err(unreadable());
+    }
+    let (nonce, ciphertext) = sealed.split_at_mut(NONCE_LEN);
+    let nonce = Nonce::try_assume_unique_for_key(nonce).map_err(|_| unreadable())?;
+    let plain = key
+        .open_in_place(nonce, Aad::from(aad), ciphertext)
+        .map_err(|_| unreadable())?;
+    Ok(plain.to_vec())
+}
+
+/// The data key the Android Keystore wraps, once Dart unlocked the vault of
+/// `directory` with it, for something kept beside the vault under a purpose
+/// of its own (`aad`): the phone's host identity. `None` while that vault is
+/// locked.
+#[cfg(any(target_os = "android", all(test, any(target_os = "macos", windows))))]
+pub(crate) struct BesideVault<'a> {
+    pub(crate) directory: &'a Path,
+    pub(crate) aad: &'static [u8],
+}
+
+#[cfg(any(target_os = "android", all(test, any(target_os = "macos", windows))))]
+impl BesideVault<'_> {
+    fn with_key<T>(&self, body: impl FnOnce(&LessSafeKey) -> T) -> Option<T> {
+        let slot = VAULT.lock();
+        let vault = slot
+            .as_ref()
+            .filter(|vault| vault.directory == self.directory)?;
+        match &vault.protection {
+            Protection::Sealed(key) => Some(body(key)),
+            Protection::Sealer(_) => None,
+        }
+    }
+
+    pub(crate) fn seal(&self, plain: Vec<u8>) -> Option<Result<Vec<u8>, CtlError>> {
+        self.with_key(|key| seal_under(key, self.aad, plain))
+    }
+
+    pub(crate) fn open(&self, sealed: Vec<u8>) -> Option<Result<Vec<u8>, CtlError>> {
+        self.with_key(|key| open_under(key, self.aad, sealed))
+    }
+}
+
 fn unreadable() -> CtlError {
     CtlError::protocol("the remembered computers cannot be read")
+}
+
+fn refused() -> CtlError {
+    CtlError::vault_unavailable(
+        "the remembered computers cannot be opened now: this computer's keychain refused (locked, or access denied)",
+    )
 }
 
 /// `{"version":2,"computers":[{…record, "invitation":"pbd1.…"}]}`.
@@ -448,7 +564,7 @@ fn read_limited(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, CtlError> {
 
 fn support(platform: Platform) -> Value {
     match platform {
-        Platform::Dpapi => json!({"available": true, "keystore": false}),
+        Platform::Sealer(_) => json!({"available": true, "keystore": false}),
         Platform::Keystore => json!({"available": true, "keystore": true}),
         Platform::Unsupported => {
             json!({"available": false, "reason": UNSUPPORTED, "keystore": false})
@@ -461,12 +577,13 @@ fn support(platform: Platform) -> Value {
 /// or not it is gone; on Android the data key stays installed.
 fn reset(slot: &mut Option<Vault>, directory: &Path, platform: Platform) -> Result<(), CtlError> {
     let file = match platform {
-        Platform::Dpapi => DPAPI_FILE,
+        Platform::Sealer(_) => SEALER_FILE,
         Platform::Keystore => SEALED_FILE,
         Platform::Unsupported => return Err(CtlError::invalid_argument(UNSUPPORTED)),
     };
     if let Some(vault) = slot.as_mut() {
         vault.computers = None;
+        vault.refused = None;
     }
     match std::fs::remove_file(directory.join(file)) {
         Ok(()) => tracing::warn!("remembered computers were reset"),
@@ -484,14 +601,16 @@ fn open<'a>(
 ) -> Result<&'a mut Vault, CtlError> {
     match platform {
         Platform::Unsupported => return Err(CtlError::invalid_argument(UNSUPPORTED)),
-        Platform::Dpapi
+        Platform::Sealer(sealer)
             if slot
                 .as_ref()
                 .is_none_or(|vault| vault.directory != directory) =>
         {
-            *slot = Some(Vault::new(directory, Protection::Dpapi));
+            let sealer =
+                sealer(directory).ok_or_else(|| CtlError::invalid_argument(UNSUPPORTED))?;
+            *slot = Some(Vault::new(directory, Protection::Sealer(sealer)));
         }
-        Platform::Dpapi | Platform::Keystore => {}
+        Platform::Sealer(_) | Platform::Keystore => {}
     }
     slot.as_mut()
         .filter(|vault| vault.directory == directory)
@@ -533,7 +652,7 @@ fn apply(
     request: Request,
 ) -> Result<Value, CtlError> {
     let keystore = || {
-        (platform == Platform::Keystore)
+        matches!(platform, Platform::Keystore)
             .then_some(())
             .ok_or_else(|| CtlError::invalid_argument("this platform keeps no vault key"))
     };
@@ -702,231 +821,4 @@ fn lookup(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::error::ErrorCode;
-    use crate::test_support::TempRoot;
-    use pb_mapper::desktop::HostIdentity;
-
-    const KEY: [u8; 32] = [7; 32];
-
-    fn request(value: Value) -> Request {
-        serde_json::from_value(value).unwrap()
-    }
-
-    fn remember(id: &str, service: &str, fingerprint: &str) -> Request {
-        request(
-            json!({"op": "computers_remember", "id": id, "name": "Office",
-            "service": service, "fingerprint": fingerprint, "relay_only": false,
-            "quality": "balanced"}),
-        )
-    }
-
-    #[test]
-    fn vault_round_trip_hides_secrets_and_rejects_tampering() {
-        let temp = TempRoot::new("desktop-computers");
-        let directory = temp.path().join("profile");
-        let unlock = || {
-            request(
-                json!({"op": "computers_unlock", "key": STANDARD.encode(KEY),
-                "wrapped": STANDARD.encode(b"wrapped by the keystore")}),
-            )
-        };
-        let platform = Platform::Keystore;
-        let mut slot = None;
-        let current = Connected {
-            invitation: HostIdentity::generate()
-                .unwrap()
-                .invitation("desktop:office".into())
-                .unwrap(),
-            relay: "relay-a:7666".into(),
-            namespace: 9,
-        };
-        let fingerprint = current.invitation.short_fingerprint();
-        let id = "0123456789abcdef0123456789abcdef";
-        let run = |slot: &mut Option<Vault>, current: Option<&Connected>, request: Request| {
-            apply(slot, &directory, platform, current.cloned(), request)
-        };
-
-        // Locked until Dart hands over the unwrapped key.
-        let locked = run(&mut slot, None, request(json!({"op": "computers_list"})));
-        assert_eq!(locked.unwrap_err().code(), ErrorCode::VaultUnavailable);
-        assert_eq!(
-            lookup(&mut slot, &directory, platform, id)
-                .unwrap_err()
-                .code(),
-            ErrorCode::VaultUnavailable
-        );
-        run(&mut slot, None, unlock()).unwrap();
-        let wrapped = run(&mut slot, None, request(json!({"op": "computers_key"}))).unwrap();
-        assert_eq!(
-            wrapped["wrapped"],
-            STANDARD.encode(b"wrapped by the keystore")
-        );
-
-        // Only the live session's own computer is remembered.
-        for (session, service, print) in [
-            (None, "desktop:office", fingerprint.as_str()),
-            (Some(&current), "desktop:other", fingerprint.as_str()),
-            (Some(&current), "desktop:office", "0000-0000-0000-0000"),
-        ] {
-            let refused = run(&mut slot, session, remember(id, service, print));
-            assert_eq!(refused.unwrap_err().code(), ErrorCode::InvalidArgument);
-        }
-        assert!(!directory.join(SEALED_FILE).exists());
-
-        let record = run(
-            &mut slot,
-            Some(&current),
-            remember(id, "desktop:office", &fingerprint),
-        )
-        .unwrap();
-        assert!(record.get("invitation").is_none());
-        // Remembered under the relay and credential the session went
-        // through, which Dart cannot name.
-        assert_eq!(
-            (&record["relay"], &record["namespace"]),
-            (&json!("relay-a:7666"), &json!(9))
-        );
-        let scoped = json!({"op": "computers_remember", "id": id, "name": "Office",
-            "service": "desktop:office", "fingerprint": fingerprint, "relay_only": false,
-            "quality": "balanced", "relay": "relay-b:7666"});
-        assert!(serde_json::from_value::<Request>(scoped).is_err());
-        // Nothing chosen yet: no resolution, and Auto.
-        assert_eq!(
-            (record.get("resolution"), &record["max_fps"]),
-            (None, &json!(0))
-        );
-        let renamed = request(json!({"op": "computers_update", "id": id, "name": "Desk",
-            "last_connected_ms": 5, "resolution": "1440p", "max_fps": 120,
-            "display_mode": "fit_local"}));
-        run(&mut slot, None, renamed).unwrap();
-        let unbounded = request(json!({"op": "computers_update", "id": id, "max_fps": 240}));
-        let refused = run(&mut slot, None, unbounded);
-        assert_eq!(refused.unwrap_err().code(), ErrorCode::InvalidArgument);
-        let listed = run(&mut slot, None, request(json!({"op": "computers_list"}))).unwrap();
-        assert_eq!(listed[0]["name"], "Desk");
-        assert_eq!(
-            (
-                &listed[0]["resolution"],
-                &listed[0]["max_fps"],
-                &listed[0]["display_mode"]
-            ),
-            (&json!("1440p"), &json!(120), &json!("fit_local"))
-        );
-        assert!(listed[0].get("invitation").is_none());
-        // Back to the default is a null; a field left out stays.
-        let reset = request(json!({"op": "computers_update", "id": id, "resolution": null}));
-        let record = run(&mut slot, None, reset).unwrap();
-        assert_eq!(
-            (record.get("resolution"), &record["display_mode"]),
-            (None, &json!("fit_local"))
-        );
-
-        // Version 1 wrote 1080p, its default, whether chosen or not: that,
-        // or nothing, follows today's default; another size was chosen.
-        // The vault is written back as version 2.
-        let earlier = |resolution: Value| {
-            let mut entry = json!({"id": id, "name": "Office", "service": "desktop:office",
-                "fingerprint": fingerprint, "relay": "relay:7666", "namespace": 3,
-                "relay_only": false, "quality": "balanced", "invitation": current.invitation.encode()});
-            if !resolution.is_null() {
-                entry["resolution"] = resolution;
-            }
-            entry
-        };
-        let v1 = json!({"version": 1, "computers":
-            [earlier(json!("1080p")), earlier(Value::Null), earlier(json!("1440p"))]});
-        let decoded = decode(&serde_json::to_vec(&v1).unwrap()).unwrap();
-        let resolutions: Vec<_> = decoded.iter().map(|c| c.record.resolution).collect();
-        assert_eq!(resolutions, [None, None, Some(Resolution::P1440)]);
-        let rewritten: Value = serde_json::from_slice(&encode(&decoded).unwrap()).unwrap();
-        assert_eq!(rewritten["version"], 2);
-        assert!(rewritten["computers"][0].get("resolution").is_none());
-
-        // The file holds neither the record nor the invitation in the clear.
-        let sealed = std::fs::read(directory.join(SEALED_FILE)).unwrap();
-        for secret in [
-            b"desktop:office".as_slice(),
-            current.invitation.encode().as_bytes(),
-        ] {
-            assert!(!sealed.windows(secret.len()).any(|bytes| bytes == secret));
-        }
-
-        // A new process unlocks with the same key and finds the invitation.
-        let mut reopened = None;
-        run(&mut reopened, None, unlock()).unwrap();
-        let found = lookup(&mut reopened, &directory, platform, id)
-            .unwrap()
-            .unwrap();
-        assert_eq!(found.encode(), current.invitation.encode());
-        assert!(
-            lookup(&mut reopened, &directory, platform, &"f".repeat(32))
-                .unwrap()
-                .is_none()
-        );
-
-        // One flipped byte and nothing decrypts.
-        let mut tampered = sealed;
-        let last = tampered.len() - 1;
-        tampered[last] ^= 1;
-        std::fs::write(directory.join(SEALED_FILE), tampered).unwrap();
-        let mut reopened = None;
-        run(&mut reopened, None, unlock()).unwrap();
-        let failed = run(
-            &mut reopened,
-            None,
-            request(json!({"op": "computers_list"})),
-        );
-        assert_eq!(failed.unwrap_err().code(), ErrorCode::Protocol);
-        assert_eq!(
-            lookup(&mut reopened, &directory, platform, id)
-                .unwrap_err()
-                .code(),
-            ErrorCode::VaultUnavailable
-        );
-
-        // A reset starts it empty instead of locking it for good.
-        run(
-            &mut reopened,
-            None,
-            request(json!({"op": "computers_reset"})),
-        )
-        .unwrap();
-        let listed = run(
-            &mut reopened,
-            None,
-            request(json!({"op": "computers_list"})),
-        )
-        .unwrap();
-        assert_eq!(listed, json!([]));
-    }
-
-    /// DPAPI that can no longer open the file, as after a restored profile
-    /// or a password reset, is a vault no op can read; only a reset leaves.
-    #[test]
-    fn an_unreadable_dpapi_vault_can_be_reset() {
-        let temp = TempRoot::new("desktop-computers-reset");
-        let directory = temp.path().join("profile");
-        std::fs::create_dir_all(&directory).unwrap();
-        std::fs::write(directory.join(DPAPI_FILE), b"sealed for someone else").unwrap();
-        let mut slot = None;
-        let mut run = |op: &str| {
-            apply(
-                &mut slot,
-                &directory,
-                Platform::Dpapi,
-                None,
-                request(json!({"op": op})),
-            )
-        };
-
-        assert_eq!(
-            run("computers_list").unwrap_err().code(),
-            ErrorCode::Protocol
-        );
-        run("computers_reset").unwrap();
-        assert_eq!(run("computers_list").unwrap(), json!([]));
-        assert!(!directory.join(DPAPI_FILE).exists());
-    }
-}
+mod tests;

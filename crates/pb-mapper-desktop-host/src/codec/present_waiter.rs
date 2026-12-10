@@ -19,7 +19,7 @@
 //! thread C has not asked again within its source's `ASKED_WITHIN` stops
 //! looking, as when its caller paused without saying so.
 //!
-//! Neutral, and tested everywhere with a stub source.
+//! Neutral.
 
 use crate::{
     DRAIN_POLL, Result, Waker,
@@ -150,9 +150,6 @@ struct State<T, P> {
     failure: Option<std::io::Error>,
     /// The thread ended, after a failure.
     ended: bool,
-    /// How often the thread waited unarmed.
-    #[cfg(test)]
-    parks: u64,
 }
 impl<T, P> State<T, P> {
     fn disarm(&mut self) {
@@ -255,8 +252,6 @@ impl<S: PresentSource> PresentWaiter<S> {
                 picture: None,
                 failure: None,
                 ended: false,
-                #[cfg(test)]
-                parks: 0,
             }),
             armed: Condvar::new(),
         });
@@ -471,10 +466,6 @@ fn run<S: PresentSource>(mut source: S, shared: &Shared<S::Target, S::Picture>, 
                     // without saying so.
                     state.disarm();
                 }
-                #[cfg(test)]
-                {
-                    state.parks += 1;
-                }
                 shared.armed.wait(&mut state);
             }
             let first = state.arming != seen;
@@ -586,6 +577,3 @@ impl Idle {
         Some(keyframe_due.map_or(repeat, |due| due.min(repeat)))
     }
 }
-
-#[cfg(test)]
-mod tests;

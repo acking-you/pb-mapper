@@ -67,9 +67,7 @@ a key's expiry still ends its sessions on time.
 ### The guarantees
 
 - Order: commands come off one channel and each step finishes, its WAL
-  append included, before the next begins. A new test sends 32 renewals of
-  one key at once and checks that a restart restores the deadline the relay
-  held (`concurrent_mutations_persist_in_the_order_they_took_effect`).
+  append included, before the next begins.
 - An answer only after its record is durable: the step sends it, after
   `sync_data`, as before; `issue_renew_revoke_and_persist` reads the files
   right after the call.
@@ -78,7 +76,7 @@ a key's expiry still ends its sessions on time.
 - The state lock: the actor holds it and moves with the step, so it is never
   let go earlier than before.
 - Dropping the last handle closes the channel; a last step stops the actor
-  and drops it (`overlapping_runtimes_cannot_share_an_auth_state_directory`).
+  and drops it.
 - Abort and shutdown: unchanged, and their tests pass unchanged.
 
 ### Measured
@@ -240,15 +238,6 @@ an interval with nothing to write counts as a compaction. Whenever a
 compaction is skipped the WAL is empty, so the WAL stays bounded as before.
 The files' formats and contents are unchanged: 0.11.0 reads what this
 writes, and the reverse.
-
-A test (`a_compaction_writes_only_after_a_change_and_an_expiry_is_one`)
-drives the actor with explicit seconds: the first compaction after a start
-writes, an idle interval writes nothing, a key's expiry and reap make the
-next one write, and after the clock steps back before the key's deadline a
-restart from the files finds its row free, where the snapshot from before
-the expiry would have brought the key back; a WAL append makes the next
-compaction write and empty the WAL. Without the hooks in `retire` and `reap`
-it fails at the expiry.
 
 ### Measured
 

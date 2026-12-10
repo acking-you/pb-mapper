@@ -2,21 +2,6 @@
 //! its parameter sets, cropped to the content of a padded frame.
 use super::*;
 
-/// A unit's luma mean squared error, where its session measures it.
-#[cfg(test)]
-pub(super) fn luma_error(sample: &CMSampleBuffer) -> Option<f64> {
-    let metrics = cf::symbol(c"kVTSampleAttachmentKey_QualityMetrics")?;
-    let luma = cf::symbol(c"kVTSampleAttachmentQualityMetricsKey_LumaMeanSquaredError")?;
-    // SAFETY: the encoder's sample, read only.
-    let attachments = unsafe { sample.sample_attachments_array(false) }?;
-    // SAFETY: a sample's attachments are an array of dictionaries.
-    let attachments = unsafe { CFRetained::cast_unchecked::<CFArray<CFDictionary>>(attachments) };
-    let first = attachments.get(0)?;
-    cf::value::<CFDictionary>(&first, metrics)
-        .and_then(|metrics| cf::value::<CFNumber>(&metrics, luma))
-        .and_then(|error| error.as_f64())
-}
-
 /// The most parameter sets read from a format: H.265's VPS, SPS and PPS,
 /// and the few SEI units an encoder may add.
 pub(super) const MAX_PARAMETER_SETS: usize = 8;
@@ -190,12 +175,6 @@ pub(super) fn receive(
         Ok(bytes) => {
             state.wait_independent = false;
             let duplicate = state.resubmit.kept(pending.picture);
-            #[cfg(test)]
-            if shared.quality
-                && let Some(error) = luma_error(sample)
-            {
-                state.probe.quality.push_back((pending.pts_us, error));
-            }
             let encode_us = now.saturating_duration_since(pending.at).as_micros();
             state.ready.push_back(EncodedFrame {
                 format: VideoFormat {
@@ -262,28 +241,11 @@ pub(super) fn cropped_sets<'a>(
         .as_ref()
         .is_some_and(|kept| std::ptr::eq::<CMFormatDescription>(&*kept.format, &**format));
     if !read {
-        // Whether the format is new, decided apart from `read`, so that a
-        // cache that crops again for the format it kept counts more crops
-        // than formats.
-        #[cfg(test)]
-        let reads = {
-            let before = kept
-                .as_ref()
-                .map_or(CropReads::default(), |kept| kept.reads);
-            let kept_format = kept.as_ref().map(|kept| &*kept.format);
-            let new_format = !kept_format.is_some_and(|kept| std::ptr::addr_eq(kept, &**format));
-            CropReads {
-                crops: before.crops + 1,
-                formats: before.formats + usize::from(new_format),
-            }
-        };
         *kept = None;
         let cropped = crop_sets(shared.codec, sets, shared.frame.content)?;
         *kept = Some(Cropped {
             format: format.clone(),
             sets: cropped,
-            #[cfg(test)]
-            reads,
         });
     }
     kept.as_ref().map(|kept| kept.sets.as_slice())
