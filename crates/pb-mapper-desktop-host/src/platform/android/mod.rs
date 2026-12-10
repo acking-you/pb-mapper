@@ -114,9 +114,13 @@ fn display_of(geometry: DisplayGeometry) -> Display {
 /// `Build.VERSION.SDK_INT`, from the system property Android keeps it in.
 #[cfg(target_os = "android")]
 fn sdk_level() -> u32 {
-    let mut value = [0 as libc::c_char; libc::PROP_VALUE_MAX as usize];
-    // SAFETY: a NUL-terminated name and a buffer of `PROP_VALUE_MAX`, the
-    // most a property's value takes with its NUL.
+    // A property's value with its NUL: `PROP_VALUE_MAX` bytes at most.
+    let mut value: [libc::c_char; 92] = [0; 92];
+    const _: () = assert!(
+        libc::PROP_VALUE_MAX == 92,
+        "the buffer a property's value takes"
+    );
+    // SAFETY: a NUL-terminated name, and a buffer of `PROP_VALUE_MAX`.
     let length = unsafe {
         libc::__system_property_get(c"ro.build.version.sdk".as_ptr(), value.as_mut_ptr())
     };
@@ -124,7 +128,8 @@ fn sdk_level() -> u32 {
     value
         .iter()
         .take(length)
-        .map(|digit| *digit as u8)
+        // A C character as its byte, whatever its sign on this target.
+        .map(|character| character.to_ne_bytes()[0])
         .try_fold(0u32, |level, digit| {
             digit.is_ascii_digit().then(|| {
                 level

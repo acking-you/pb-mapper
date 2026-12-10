@@ -59,8 +59,11 @@ pb-mapper-client = { workspace = true, features = ["port-mapping"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni.workspace = true
-# This phone for agents: the computer-use host, its backend over the
-# accessibility service's bridge (src/computer_jni.rs), standing alone.
+# What the app's Android services attach to (src/phone_jni.rs): the screen
+# share the desktop host rests on, and the accessibility service that plays
+# a controller's input and serves agents.
+pb-mapper-android-bridge.workspace = true
+# This phone for agents: the computer-use host over that service.
 pb-mapper-computer-android.workspace = true
 pb-mapper-computer-host.workspace = true
 pb-mapper-computer-proto.workspace = true
@@ -89,6 +92,13 @@ better_mimalloc_rs = { workspace = true, features = ["local_dynamic_tls"] }
 [dev-dependencies]
 # A live relay for the Relay page's calls; see src/relay.rs.
 pb-mapper-testkit.workspace = true
+# The Android side, which names no Android API: built and tested on every
+# platform (src/phone_jni.rs, src/desktop/phone.rs, src/computer_use/phone.rs).
+jni.workspace = true
+pb-mapper-android-bridge.workspace = true
+pb-mapper-computer-android.workspace = true
+pb-mapper-computer-host.workspace = true
+pb-mapper-computer-proto.workspace = true
 bytes.workspace = true
 # Paused time for the tests; on iOS no dependency turns it on for them.
 tokio = { workspace = true, features = ["test-util"] }

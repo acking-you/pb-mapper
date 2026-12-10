@@ -3,8 +3,6 @@
 mod callback;
 mod cli;
 mod client;
-#[cfg(target_os = "android")]
-mod computer_jni;
 mod computer_use;
 mod config;
 mod ctl;
@@ -19,6 +17,10 @@ mod events;
 mod galaxy;
 mod handle;
 mod logging;
+// The Android services' natives. Built for tests everywhere too: nothing in
+// it is Android's, so every platform type-checks and lints it.
+#[cfg(any(target_os = "android", test))]
+mod phone_jni;
 mod relay;
 mod response;
 mod server;
@@ -37,11 +39,6 @@ pub use cli::{NOT_A_COMMAND, pb_mapper_cli_main};
 pub use client::{
     pb_mapper_connect_service, pb_mapper_delete_client_config, pb_mapper_disconnect_service,
     pb_mapper_get_client_configs_json, pb_mapper_get_client_status_json,
-};
-#[cfg(target_os = "android")]
-pub use computer_jni::{
-    Java_com_pb_1mapper_ui_ComputerNative_attach, Java_com_pb_1mapper_ui_ComputerNative_detach,
-    Java_com_pb_1mapper_ui_ComputerNative_next, Java_com_pb_1mapper_ui_ComputerNative_reply,
 };
 pub use config::{
     pb_mapper_get_config_json, pb_mapper_reveal_isolated_admin_key, pb_mapper_update_config,
@@ -81,6 +78,24 @@ pub use handle::{
 pub use logging::{
     pb_mapper_free_string, pb_mapper_init_logging, pb_mapper_set_log_callback,
     pb_mapper_shutdown_logging,
+};
+#[cfg(target_os = "android")]
+pub use phone_jni::{
+    Java_com_pb_1mapper_ui_PhoneNative_callsAttach, Java_com_pb_1mapper_ui_PhoneNative_callsDetach,
+    Java_com_pb_1mapper_ui_PhoneNative_callsNext, Java_com_pb_1mapper_ui_PhoneNative_callsReply,
+    Java_com_pb_1mapper_ui_PhoneNative_captureAttach,
+    Java_com_pb_1mapper_ui_PhoneNative_captureDetach,
+    Java_com_pb_1mapper_ui_PhoneNative_captureFailed,
+    Java_com_pb_1mapper_ui_PhoneNative_captureFrame,
+    Java_com_pb_1mapper_ui_PhoneNative_captureGeometry,
+    Java_com_pb_1mapper_ui_PhoneNative_captureNext,
+    Java_com_pb_1mapper_ui_PhoneNative_captureOpenFailed,
+    Java_com_pb_1mapper_ui_PhoneNative_captureOpened,
+    Java_com_pb_1mapper_ui_PhoneNative_captureStill,
+    Java_com_pb_1mapper_ui_PhoneNative_captureUnit, Java_com_pb_1mapper_ui_PhoneNative_inputAttach,
+    Java_com_pb_1mapper_ui_PhoneNative_inputDetach,
+    Java_com_pb_1mapper_ui_PhoneNative_inputInterrupted,
+    Java_com_pb_1mapper_ui_PhoneNative_inputNext, Java_com_pb_1mapper_ui_PhoneNative_inputText,
 };
 pub use relay::pb_mapper_relay_call_json;
 pub use server::{

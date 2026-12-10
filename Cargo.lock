@@ -3551,6 +3551,7 @@ dependencies = [
  "objc2-core-foundation",
  "parking_lot",
  "pb-mapper",
+ "pb-mapper-android-bridge",
  "pb-mapper-auth",
  "pb-mapper-client",
  "pb-mapper-computer-android",

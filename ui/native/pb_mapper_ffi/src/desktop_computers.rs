@@ -263,40 +263,19 @@ impl Vault {
         Ok(())
     }
 
-    fn seal(&self, mut plain: Vec<u8>) -> Result<Vec<u8>, CtlError> {
+    fn seal(&self, plain: Vec<u8>) -> Result<Vec<u8>, CtlError> {
         match &self.protection {
             Protection::Dpapi => dpapi_seal(&plain, ENTROPY, DESCRIPTION),
-            Protection::Sealed(key) => {
-                let failed = || CtlError::io("the remembered computers could not be encrypted");
-                let mut nonce = [0; NONCE_LEN];
-                SystemRandom::new().fill(&mut nonce).map_err(|_| failed())?;
-                key.seal_in_place_append_tag(
-                    Nonce::assume_unique_for_key(nonce),
-                    Aad::from(AAD),
-                    &mut plain,
-                )
-                .map_err(|_| failed())?;
-                Ok([&nonce[..], &plain[..]].concat())
-            }
+            Protection::Sealed(key) => seal_under(key, AAD, plain),
         }
     }
 
-    fn open(&self, mut sealed: Vec<u8>) -> Result<Vec<u8>, CtlError> {
+    fn open(&self, sealed: Vec<u8>) -> Result<Vec<u8>, CtlError> {
         match &self.protection {
             Protection::Dpapi => {
                 dpapi_open(&sealed, ENTROPY, DESCRIPTION).map_err(|_| unreadable())
             }
-            Protection::Sealed(key) => {
-                if sealed.len() < NONCE_LEN + AES_256_GCM.tag_len() {
-                    return Err(unreadable());
-                }
-                let (nonce, ciphertext) = sealed.split_at_mut(NONCE_LEN);
-                let nonce = Nonce::try_assume_unique_for_key(nonce).map_err(|_| unreadable())?;
-                let plain = key
-                    .open_in_place(nonce, Aad::from(AAD), ciphertext)
-                    .map_err(|_| unreadable())?;
-                Ok(plain.to_vec())
-            }
+            Protection::Sealed(key) => open_under(key, AAD, sealed),
         }
     }
 
@@ -373,6 +352,67 @@ impl Vault {
             .iter()
             .find(|computer| computer.record.id == id)
             .map(|computer| computer.invitation.clone()))
+    }
+}
+
+/// `plain` under `key` for the purpose `aad` names: a fresh nonce, then the
+/// ciphertext and its tag.
+fn seal_under(key: &LessSafeKey, aad: &[u8], mut plain: Vec<u8>) -> Result<Vec<u8>, CtlError> {
+    let failed = || CtlError::io("the remembered computers could not be encrypted");
+    let mut nonce = [0; NONCE_LEN];
+    SystemRandom::new().fill(&mut nonce).map_err(|_| failed())?;
+    key.seal_in_place_append_tag(
+        Nonce::assume_unique_for_key(nonce),
+        Aad::from(aad),
+        &mut plain,
+    )
+    .map_err(|_| failed())?;
+    Ok([&nonce[..], &plain[..]].concat())
+}
+
+/// What `seal_under` sealed under `key` for `aad`; data another key or
+/// another purpose sealed, or changed since, does not open.
+fn open_under(key: &LessSafeKey, aad: &[u8], mut sealed: Vec<u8>) -> Result<Vec<u8>, CtlError> {
+    if sealed.len() < NONCE_LEN + AES_256_GCM.tag_len() {
+        return Err(unreadable());
+    }
+    let (nonce, ciphertext) = sealed.split_at_mut(NONCE_LEN);
+    let nonce = Nonce::try_assume_unique_for_key(nonce).map_err(|_| unreadable())?;
+    let plain = key
+        .open_in_place(nonce, Aad::from(aad), ciphertext)
+        .map_err(|_| unreadable())?;
+    Ok(plain.to_vec())
+}
+
+/// The data key the Android Keystore wraps, once Dart unlocked the vault of
+/// `directory` with it, for something kept beside the vault under a purpose
+/// of its own (`aad`): the phone's host identity. `None` while that vault is
+/// locked.
+#[cfg(any(target_os = "android", test))]
+pub(crate) struct BesideVault<'a> {
+    pub(crate) directory: &'a Path,
+    pub(crate) aad: &'static [u8],
+}
+
+#[cfg(any(target_os = "android", test))]
+impl BesideVault<'_> {
+    fn with_key<T>(&self, body: impl FnOnce(&LessSafeKey) -> T) -> Option<T> {
+        let slot = VAULT.lock();
+        let vault = slot
+            .as_ref()
+            .filter(|vault| vault.directory == self.directory)?;
+        match &vault.protection {
+            Protection::Sealed(key) => Some(body(key)),
+            Protection::Dpapi => None,
+        }
+    }
+
+    pub(crate) fn seal(&self, plain: Vec<u8>) -> Option<Result<Vec<u8>, CtlError>> {
+        self.with_key(|key| seal_under(key, self.aad, plain))
+    }
+
+    pub(crate) fn open(&self, sealed: Vec<u8>) -> Option<Result<Vec<u8>, CtlError>> {
+        self.with_key(|key| open_under(key, self.aad, sealed))
     }
 }
 

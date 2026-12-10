@@ -1,30 +1,43 @@
 //! Android: agents may use this phone through the app's accessibility
 //! service (`pb-mapper-computer-android`).
 //!
-//! A phone shares no desktop here, so its computer-use host stands alone:
-//! an identity made for this process, published as
-//! `computer:android-<random>` through the relay the app is set to, while
-//! the setting is on. An agent therefore adds the phone again after the app
-//! restarts, and has no remote-desktop fallback. The screen, touches and
-//! the tree work while the accessibility service is on; until then STATUS's
-//! `host.accessibility` is false, the GUI calls say how to turn it on, and
-//! the shell and files still work. No gateway and no added computers: the
-//! agents run elsewhere.
+//! The host follows its own switch, not the screen share: an agent sees the
+//! phone through the accessibility service's screenshots and works it
+//! through its gestures, so the owner need not share the screen for it. It
+//! is published as `computer:<name>` under the phone's one identity
+//! (`desktop::phone`), which the desktop host shares, so the invitation an
+//! agent was given stays good whether or not the screen is shared:
+//!
+//! - **The screen is not shared**: the host stands alone, through the relay
+//!   the app is set to, under the phone's own name.
+//! - **The screen is shared**: the host goes beside the desktop host, under
+//!   its name and through its relay session, and while that host allows
+//!   control the invitation carries its `pbd1.`, so an agent falls back to
+//!   the remote desktop where the native path refuses.
+//!
+//! The host is started again only when what it serves changes: the name,
+//! the identity, the relay session, the commands and files switches, or the
+//! desktop invitation it carries. A host that could not start is tried
+//! again whenever the relay settings are saved or the desktop host changes.
+//! Until the accessibility service is on, STATUS's `host.accessibility` is
+//! false, the GUI calls say how to turn it on, and the shell and files
+//! still work. No gateway and no added computers: the agents run elsewhere.
 //!
 //! `computer_use_status`, `_set_host` and `_restore` are served; every
 //! other op is `UNSUPPORTED`.
 
 use super::Request;
 use crate::ctl::Origin;
+use crate::desktop::{DesktopShare, DesktopState, HostRelay, RelayIdentity, blocking, phone};
 use crate::error::{CtlError, ErrorCode, sdk_error};
 use crate::events::{self, ChangeKind};
-use crate::handle::PbMapperHandle;
-use crate::state::{ComputerUseConfig, DEFAULT_GATEWAY_PORT};
+use crate::state::{ComputerUseConfig, DEFAULT_GATEWAY_PORT, PbMapperState, process_credential};
 use pb_mapper::desktop::HostIdentity;
-use pb_mapper_client::sdk::RegisterOptions;
+use pb_mapper_client::sdk::{Client, RegisterOptions};
 use pb_mapper_computer_host::{ComputerHost, ComputerOptions, StartError};
-use pb_mapper_computer_proto::FailureKind;
+use pb_mapper_computer_proto::{FailureKind, service_beside};
 use serde_json::{Value, json};
+use std::path::PathBuf;
 
 /// Computer use on this phone: its host, and what status shows of it.
 #[derive(Default)]
@@ -35,16 +48,40 @@ pub(crate) struct ComputerUse {
 
 #[derive(Default)]
 struct Lane {
-    /// This process's identity and the service it is published as, made
-    /// at the first start.
-    identity: Option<(HostIdentity, String)>,
     running: Option<Running>,
+    /// Hosts started so far.
+    #[cfg(test)]
+    starts: u32,
 }
 
 struct Running {
     host: ComputerHost,
+    desired: Desired,
+}
+
+/// What the host serves, as whom and through which relay session: a change
+/// of any starts it again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Desired {
+    service: String,
+    /// The certificate it answers with.
+    fingerprint: [u8; 32],
+    /// The desktop host's `pbd1.`, which the invitation carries.
+    desktop: Option<String>,
     shell: bool,
     files: bool,
+    allow_direct: bool,
+    lan_first: bool,
+    relay: RelayIdentity,
+}
+
+/// A host to start: what it serves, and what it is started with.
+struct Wanted {
+    desired: Desired,
+    identity: HostIdentity,
+    client: Client,
+    /// The desktop service sharing this screen, which `info` reports.
+    desktop_service: Option<String>,
 }
 
 #[derive(Clone, Default, PartialEq)]
@@ -55,16 +92,23 @@ struct View {
     error: Option<(ErrorCode, String)>,
 }
 
-pub(super) async fn call(handle: &PbMapperHandle, request: Request) -> Result<Value, CtlError> {
+/// What the phone's host reads of the app.
+pub(super) struct App<'a> {
+    pub(super) computer_use: &'a ComputerUse,
+    pub(super) desktop: &'a DesktopState,
+    pub(super) state: &'a tokio::sync::Mutex<PbMapperState>,
+}
+
+pub(super) async fn serve(app: &App<'_>, request: Request) -> Result<Value, CtlError> {
     match request {
         Request::Status {} => {}
         Request::SetHost {
             enabled,
             shell,
             files,
-        } => set(handle, enabled, shell, files).await?,
+        } => set(app, enabled, shell, files).await?,
         Request::Restore {} => {
-            apply(handle, false).await;
+            apply(app).await;
             emit();
         }
         Request::SetGateway { .. }
@@ -80,7 +124,7 @@ pub(super) async fn call(handle: &PbMapperHandle, request: Request) -> Result<Va
             ));
         }
     }
-    Ok(status(handle).await)
+    Ok(status(app).await)
 }
 
 fn emit() {
@@ -89,14 +133,9 @@ fn emit() {
 
 /// `computer_use_set_host`: the settings, and the host as they say. A host
 /// that fails to start leaves the settings as they were.
-async fn set(
-    handle: &PbMapperHandle,
-    enabled: bool,
-    shell: bool,
-    files: bool,
-) -> Result<(), CtlError> {
+async fn set(app: &App<'_>, enabled: bool, shell: bool, files: bool) -> Result<(), CtlError> {
     let previous = {
-        let mut state = handle.state.lock().await;
+        let mut state = app.state.lock().await;
         let previous = state.computer_use();
         state.save_computer_use(ComputerUseConfig {
             host: enabled,
@@ -106,9 +145,9 @@ async fn set(
         })?;
         previous
     };
-    if let Some(failure) = apply(handle, false).await {
+    if let Some(failure) = apply(app).await {
         {
-            let mut state = handle.state.lock().await;
+            let mut state = app.state.lock().await;
             let restored = ComputerUseConfig {
                 host: previous.host,
                 shell: previous.shell,
@@ -119,7 +158,7 @@ async fn set(
                 tracing::warn!(event = "computer_use_settings_not_restored", %error);
             }
         }
-        apply(handle, false).await;
+        apply(app).await;
         emit();
         return Err(failure);
     }
@@ -127,37 +166,55 @@ async fn set(
     Ok(())
 }
 
-/// The host as the settings say: stopped, started, or started again when
-/// what it serves changed or `restart` asks; why a start failed.
-async fn apply(handle: &PbMapperHandle, restart: bool) -> Option<CtlError> {
-    let cu = &handle.computer_use;
-    let mut lane = cu.lane.lock().await;
-    let (settings, lan_first, client) = {
-        let state = handle.state.lock().await;
+/// The host as the settings, the relay and the desktop host say now:
+/// stopped, left as it is, or started; why a start failed.
+pub(super) async fn apply(app: &App<'_>) -> Option<CtlError> {
+    let mut lane = app.computer_use.lane.lock().await;
+    let share = app.desktop.share().await;
+    let (settings, lan_first, directory, client) = {
+        let state = app.state.lock().await;
         let settings = state.computer_use();
         let client = settings.host.then(|| state.relay_client());
-        (settings, state.get_config_status().lan_first, client)
+        (
+            settings,
+            state.get_config_status().lan_first,
+            state.desktop_config_dir(),
+            client,
+        )
     };
-    let current = lane
-        .running
-        .as_ref()
-        .is_some_and(|running| running.shell == settings.shell && running.files == settings.files);
     let mut failure = None;
-    if !settings.host || !current || restart {
+    let wanted = match client {
+        Some(client) => match wanted(&share, &settings, lan_first, directory, client).await {
+            Ok(wanted) => Some(wanted),
+            Err(error) => {
+                failure = Some(error);
+                None
+            }
+        },
+        None => None,
+    };
+    let serving = lane.running.as_ref().map(|running| &running.desired);
+    if serving != wanted.as_ref().map(|wanted| &wanted.desired) {
         if let Some(running) = lane.running.take()
             && let Err(error) = running.host.stop().await
         {
             tracing::warn!(event = "computer_use_host_stop_failed", %error);
         }
-        if let Some(client) = client {
-            match start(&mut lane, client, &settings, lan_first).await {
-                Ok(running) => lane.running = Some(running),
-                Err(error) => {
-                    tracing::warn!(event = "computer_use_host_not_started", %error);
-                    failure = Some(error);
+        if let Some(wanted) = wanted {
+            match start(wanted).await {
+                Ok(running) => {
+                    lane.running = Some(running);
+                    #[cfg(test)]
+                    {
+                        lane.starts += 1;
+                    }
                 }
+                Err(error) => failure = Some(error),
             }
         }
+    }
+    if let Some(error) = &failure {
+        tracing::warn!(event = "computer_use_host_not_started", %error);
     }
     let view = match &lane.running {
         Some(running) => {
@@ -176,52 +233,115 @@ async fn apply(handle: &PbMapperHandle, restart: bool) -> Option<CtlError> {
             ..View::default()
         },
     };
-    *cu.view.lock() = view;
+    *app.computer_use.view.lock() = view;
     failure
 }
 
-async fn start(
-    lane: &mut Lane,
-    client: Result<pb_mapper_client::sdk::Client, CtlError>,
+/// The host the settings ask for: beside the desktop host while the screen
+/// is shared, alone otherwise.
+async fn wanted(
+    share: &DesktopShare,
     settings: &ComputerUseConfig,
     lan_first: bool,
-) -> Result<Running, CtlError> {
-    let client = client?;
-    let (identity, service) = match &lane.identity {
-        Some(made) => made.clone(),
-        None => {
-            let identity = HostIdentity::generate()
-                .map_err(|error| CtlError::io(format!("cannot make the host identity: {error}")))?;
-            let made = (identity, format!("computer:android-{}", suffix()?));
-            lane.identity = Some(made.clone());
-            made
-        }
-    };
-    let mut options = ComputerOptions::new(service);
-    options.shell = settings.shell;
-    options.files = settings.files;
-    options.register = RegisterOptions {
-        lan_first,
-        ..Default::default()
-    };
-    let host = ComputerHost::start(&client, &identity, options)
-        .await
-        .map_err(start_error)?;
-    Ok(Running {
-        host,
-        shell: settings.shell,
-        files: settings.files,
+    directory: PathBuf,
+    client: Result<Client, CtlError>,
+) -> Result<Wanted, CtlError> {
+    if let DesktopShare::Local(local) = share {
+        let service = service_beside(&local.invitation.service).ok_or_else(|| {
+            CtlError::invalid_argument(
+                "the shared screen's name is one character too long for computer use: rename it",
+            )
+        })?;
+        return Ok(Wanted {
+            desired: Desired {
+                service,
+                fingerprint: local.invitation.fingerprint,
+                desktop: local.control_allowed.then(|| local.invitation.encode()),
+                shell: settings.shell,
+                files: settings.files,
+                allow_direct: local.allow_direct,
+                lan_first: local.lan_first,
+                relay: local.relay.identity.clone(),
+            },
+            identity: local.identity.clone(),
+            client: local.relay.client.clone(),
+            desktop_service: Some(local.invitation.service.clone()),
+        });
+    }
+    let relay = HostRelay::new(client?, process_credential()?);
+    let identity = blocking(move || phone::identity(&directory)).await??;
+    let name = phone::default_name(&identity)?;
+    let fingerprint = identity
+        .invitation(format!("desktop:{name}"))
+        .map_err(|error| CtlError::io(error.to_string()))?
+        .fingerprint;
+    Ok(Wanted {
+        desired: Desired {
+            service: format!("computer:{name}"),
+            fingerprint,
+            desktop: None,
+            shell: settings.shell,
+            files: settings.files,
+            allow_direct: true,
+            lan_first,
+            relay: relay.identity,
+        },
+        identity,
+        client: relay.client,
+        desktop_service: None,
     })
 }
 
-/// Eight hex digits that tell this phone's service from another's.
-fn suffix() -> Result<String, CtlError> {
-    use ring::rand::{SecureRandom, SystemRandom};
-    let mut bytes = [0u8; 4];
-    SystemRandom::new()
-        .fill(&mut bytes)
-        .map_err(|_| CtlError::internal("no randomness for the service name"))?;
-    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+async fn start(wanted: Wanted) -> Result<Running, CtlError> {
+    let Wanted {
+        desired,
+        identity,
+        client,
+        desktop_service,
+    } = wanted;
+    let mut options = ComputerOptions::new(desired.service.clone());
+    options.shell = desired.shell;
+    options.files = desired.files;
+    options.desktop_service = desktop_service;
+    options.register = RegisterOptions {
+        allow_direct: desired.allow_direct,
+        lan_first: desired.lan_first,
+        ..Default::default()
+    };
+    let mut host = serve_phone(&client, &identity, options)
+        .await
+        .map_err(start_error)?;
+    if let Some(desktop) = &desired.desktop {
+        host.with_desktop(desktop.clone());
+    }
+    Ok(Running { host, desired })
+}
+
+/// The host over this phone's accessibility service.
+#[cfg(target_os = "android")]
+async fn serve_phone(
+    client: &Client,
+    identity: &HostIdentity,
+    options: ComputerOptions,
+) -> Result<ComputerHost, StartError> {
+    ComputerHost::start(client, identity, options).await
+}
+
+/// Where this module is only tested the native backend is another OS's:
+/// the phone's own serves, over a bridge no service attached to.
+#[cfg(not(target_os = "android"))]
+async fn serve_phone(
+    client: &Client,
+    identity: &HostIdentity,
+    options: ComputerOptions,
+) -> Result<ComputerHost, StartError> {
+    ComputerHost::start_with(
+        client,
+        identity,
+        options,
+        pb_mapper_computer_android::AndroidComputer::new,
+    )
+    .await
 }
 
 fn start_error(error: StartError) -> CtlError {
@@ -239,9 +359,9 @@ fn start_error(error: StartError) -> CtlError {
 }
 
 /// STATUS, in the shape every platform answers.
-async fn status(handle: &PbMapperHandle) -> Value {
-    let settings = handle.state.lock().await.computer_use();
-    let view = handle.computer_use.view.lock().clone();
+async fn status(app: &App<'_>) -> Value {
+    let settings = app.state.lock().await.computer_use();
+    let view = app.computer_use.view.lock().clone();
     let (error, error_code) = match &view.error {
         Some((code, message)) => (json!(message), json!(code)),
         None => (Value::Null, Value::Null),
@@ -256,7 +376,7 @@ async fn status(handle: &PbMapperHandle) -> Value {
             "shell": settings.shell,
             "files": settings.files,
             "blocked": null,
-            "accessibility": pb_mapper_computer_android::shared().attached(),
+            "accessibility": pb_mapper_computer_android::service_on(),
             "error": error,
             "error_code": error_code,
         },
@@ -267,21 +387,159 @@ async fn status(handle: &PbMapperHandle) -> Value {
     })
 }
 
-/// No desktop host runs here for the computer-use host to follow.
-pub(crate) async fn desktop_host_changed(_: &PbMapperHandle) {}
+/// The app's own hooks, where a phone's host is the app's computer use.
+#[cfg(target_os = "android")]
+mod hooks {
+    use super::{App, Request, apply, emit, serve};
+    use crate::error::CtlError;
+    use crate::handle::PbMapperHandle;
+    use serde_json::Value;
 
-pub(crate) async fn withdrawing<T>(_: &PbMapperHandle, op: impl Future<Output = T>) -> T {
-    op.await
+    fn app(handle: &PbMapperHandle) -> App<'_> {
+        App {
+            computer_use: &handle.computer_use,
+            desktop: &handle.desktop,
+            state: &handle.state,
+        }
+    }
+
+    pub(crate) async fn call(handle: &PbMapperHandle, request: Request) -> Result<Value, CtlError> {
+        serve(&app(handle), request).await
+    }
+
+    /// The desktop host started, stopped or changed its control: the host
+    /// goes beside it, or stands alone again.
+    pub(crate) async fn desktop_host_changed(handle: &PbMapperHandle) {
+        apply(&app(handle)).await;
+        emit();
+    }
+
+    /// Agents keep the phone through an op that takes a viewer's control
+    /// away: they have a switch of their own.
+    pub(crate) async fn withdrawing<T>(_: &PbMapperHandle, op: impl Future<Output = T>) -> T {
+        op.await
+    }
+
+    pub(crate) async fn computers_changed(_: &PbMapperHandle) {}
+
+    /// The relay settings were saved: a host on another relay session moves,
+    /// one that could not start is tried again, and one the save left where
+    /// it is stays.
+    pub(crate) async fn relay_changed(handle: &PbMapperHandle) {
+        apply(&app(handle)).await;
+        emit();
+    }
 }
 
-pub(crate) async fn computers_changed(_: &PbMapperHandle) {}
+#[cfg(target_os = "android")]
+pub(crate) use hooks::{call, computers_changed, desktop_host_changed, relay_changed, withdrawing};
 
-/// After the relay settings were saved: a running host moves to the relay
-/// they name.
-pub(crate) async fn relay_changed(handle: &PbMapperHandle) {
-    let running = handle.computer_use.lane.lock().await.running.is_some();
-    if running {
-        apply(handle, true).await;
-        emit();
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::AppConfig;
+    use crate::test_support::{TempRoot, test_handle};
+    use pb_mapper_computer_proto::ComputerInvitation;
+    use pb_mapper_core::test_support::{PROCESS_CREDENTIAL_TEST_LOCK, TEST_ADMIN_KEY};
+
+    /// The settings with no credential in them: nothing reaches a relay.
+    const NO_KEY: &str = "";
+
+    /// The phone's host as STATUS shows it.
+    fn host(status: &Value) -> &Value {
+        &status["host"]
+    }
+
+    /// The host stands alone under the phone's identity, is left running by
+    /// a save that changes nothing it serves, started again when what it
+    /// serves changes, and tried again once settings it could not start
+    /// under are put right.
+    #[test]
+    fn the_phones_host_starts_only_when_what_it_serves_changes() {
+        let _credential = PROCESS_CREDENTIAL_TEST_LOCK.blocking_lock();
+        let root = TempRoot::new("phone-computer-use");
+        let handle = test_handle(root.path());
+        let computer_use = ComputerUse::default();
+        let app = App {
+            computer_use: &computer_use,
+            desktop: &handle.desktop,
+            state: &handle.state,
+        };
+        handle.runtime.block_on(async {
+            let relay = &pb_mapper_testkit::Relay::start("phone-computer-use").await;
+            // The relay settings saved as the window saves them: over what
+            // is saved, computer use's own switches among it.
+            let save = |key: &'static str| async move {
+                let mut state = app.state.lock().await;
+                let saved = state.get_config_status();
+                let config = AppConfig {
+                    server_address: relay.addr().to_string(),
+                    msg_header_key: key.into(),
+                    ..saved
+                };
+                state.update_config(config).unwrap();
+            };
+            let starts = || async { app.computer_use.lane.lock().await.starts };
+            let on = |files| Request::SetHost {
+                enabled: true,
+                shell: false,
+                files,
+            };
+
+            // The settings hold no credential yet: the switch stays off,
+            // and nothing is published.
+            save(NO_KEY).await;
+            assert!(serve(&app, on(false)).await.is_err());
+            let off = serve(&app, Request::Status {}).await.unwrap();
+            assert_eq!(host(&off)["enabled"], false);
+            assert_eq!(host(&off)["accessibility"], false);
+
+            save(TEST_ADMIN_KEY).await;
+            let status = serve(&app, on(false)).await.unwrap();
+            assert_eq!(host(&status)["running"], true);
+            let service = host(&status)["service"].as_str().unwrap().to_string();
+            assert!(service.starts_with("computer:android-"), "{service}");
+            let text = host(&status)["invitation"].as_str().unwrap();
+            let invitation = ComputerInvitation::decode(text).unwrap();
+            assert_eq!(invitation.service, service);
+            // The screen is not shared: no desktop to fall back to.
+            assert_eq!(invitation.desktop, None);
+            assert_eq!(starts().await, 1);
+
+            // The same settings saved again, and the hooks that follow a
+            // save and a desktop op, leave the agents' sessions alone.
+            save(TEST_ADMIN_KEY).await;
+            assert!(apply(&app).await.is_none());
+            assert_eq!(starts().await, 1);
+
+            // What it serves changed: started again, under the same name.
+            let status = serve(&app, on(true)).await.unwrap();
+            assert_eq!(host(&status)["service"], service);
+            assert_eq!(starts().await, 2);
+
+            // The settings lose their credential: the host stops and says
+            // why; put right, it starts without the switch being touched.
+            save(NO_KEY).await;
+            assert!(apply(&app).await.is_some());
+            let status = serve(&app, Request::Status {}).await.unwrap();
+            assert_eq!(host(&status)["running"], false);
+            assert_eq!(host(&status)["enabled"], true);
+            assert!(host(&status)["error"].is_string());
+            save(TEST_ADMIN_KEY).await;
+            assert!(apply(&app).await.is_none());
+            let status = serve(&app, Request::Status {}).await.unwrap();
+            assert_eq!(host(&status)["running"], true);
+            assert_eq!(host(&status)["service"], service);
+
+            let off = Request::SetHost {
+                enabled: false,
+                shell: false,
+                files: true,
+            };
+            let status = serve(&app, off).await.unwrap();
+            assert_eq!(host(&status)["running"], false);
+            let unsupported = serve(&app, Request::ResetToken {}).await.unwrap_err();
+            assert_eq!(unsupported.code(), ErrorCode::Unsupported);
+        });
     }
 }

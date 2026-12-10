@@ -11,9 +11,9 @@ use pb_mapper::{
     Client,
     desktop::{self, Access, DisplaySelection, Host, HostChanges, HostOptions, StopReason},
 };
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", windows, target_os = "android"))]
 use pb_mapper_client::sdk::RelayTransport;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", windows, target_os = "android"))]
 use pb_mapper_core::checksum::Credential;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -51,7 +51,12 @@ impl HostSlot {
 /// What computer use shares with this app's own desktop host: its
 /// identity, its invitation, its live control policy, how it is published,
 /// and the relay session it is published through.
-#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+#[cfg(any(
+    target_os = "macos",
+    windows,
+    target_os = "linux",
+    target_os = "android"
+))]
 #[cfg_attr(
     target_os = "linux",
     expect(
@@ -65,13 +70,13 @@ pub(crate) struct LocalShare {
     pub(crate) control_allowed: bool,
     pub(crate) allow_direct: bool,
     pub(crate) lan_first: bool,
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", windows, target_os = "android"))]
     pub(crate) relay: HostRelay,
 }
 
 /// The relay session a local host is published through: its client, and
 /// what tells it from another.
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", windows, target_os = "android"))]
 #[derive(Clone)]
 pub(crate) struct HostRelay {
     pub(crate) client: Client,
@@ -83,7 +88,7 @@ pub(crate) struct HostRelay {
 /// carrier. A restart on another display or under another service takes
 /// the client the settings name then, and what shares the host's identity
 /// follows it there.
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", windows, target_os = "android"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RelayIdentity {
     relay: String,
@@ -91,7 +96,7 @@ pub(crate) struct RelayIdentity {
     transport: RelayTransport,
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", windows, target_os = "android"))]
 impl HostRelay {
     /// `client`, made from `credential`.
     pub(crate) fn new(client: Client, credential: Credential) -> Self {
@@ -105,7 +110,12 @@ impl HostRelay {
 }
 
 /// How this computer's desktop is shared, as computer use sees it.
-#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+#[cfg(any(
+    target_os = "macos",
+    windows,
+    target_os = "linux",
+    target_os = "android"
+))]
 pub(crate) enum DesktopShare {
     /// By this app's own host.
     Local(Box<LocalShare>),
@@ -115,7 +125,12 @@ pub(crate) enum DesktopShare {
     Nothing,
 }
 
-#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+#[cfg(any(
+    target_os = "macos",
+    windows,
+    target_os = "linux",
+    target_os = "android"
+))]
 impl HostSlot {
     fn share(&self, background: bool) -> DesktopShare {
         match (self.host.as_ref(), self.identity.as_ref()) {
@@ -125,7 +140,7 @@ impl HostSlot {
                 control_allowed: host.status().control_allowed,
                 allow_direct: host.options().allow_direct,
                 lan_first: host.options().lan_first,
-                #[cfg(any(target_os = "macos", windows))]
+                #[cfg(any(target_os = "macos", windows, target_os = "android"))]
                 relay: local.relay.clone(),
             })),
             _ if background => DesktopShare::Background,
@@ -134,7 +149,12 @@ impl HostSlot {
     }
 }
 
-#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+#[cfg(any(
+    target_os = "macos",
+    windows,
+    target_os = "linux",
+    target_os = "android"
+))]
 impl super::DesktopState {
     /// How the desktop is shared now, once a lifecycle call under way ends.
     pub(crate) async fn share(&self) -> DesktopShare {
@@ -143,7 +163,9 @@ impl super::DesktopState {
     }
 
     /// The same without waiting: `None` while a lifecycle call holds the
-    /// host.
+    /// host. For the status the gateway's platforms answer; a phone's
+    /// status reads no share.
+    #[cfg(not(target_os = "android"))]
     pub(crate) fn share_now(&self) -> Option<DesktopShare> {
         let slot = self.host.try_lock().ok()?;
         Some(slot.share(self.background_owns()))
@@ -186,7 +208,7 @@ pub(super) struct LocalIdentity {
     pub(super) remembered: bool,
     /// The relay session the host is published through, which the
     /// computer-use host follows.
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", windows, target_os = "android"))]
     pub(super) relay: HostRelay,
 }
 
@@ -257,6 +279,7 @@ pub(super) async fn revoke_trust_with_background(
         Ok(())
     };
     slot.identity = None;
+    host_gone();
     stopped?;
     revoked?;
     Ok(())
@@ -402,6 +425,7 @@ pub(super) async fn host_stop(handle: &PbMapperHandle, on_exit: bool) -> Result<
         Ok(())
     };
     slot.identity = None;
+    host_gone();
     if on_exit {
         // The system service owns its host. Closing this UI only
         // releases the temporary host owned by this FFI handle.
@@ -596,7 +620,8 @@ pub(super) async fn start_local(handle: &PbMapperHandle, start: Start) -> Result
     {
         saved.identity().clone()
     } else {
-        desktop::HostIdentity::generate().map_err(err)?
+        let directory = scope.directory.clone();
+        blocking(move || fresh_identity(&directory)).await??
     };
     let persisted = remember.then(|| trust::Saved::new(&scope, settings.clone(), &identity));
     let local_identity = LocalIdentity {
@@ -604,7 +629,7 @@ pub(super) async fn start_local(handle: &PbMapperHandle, start: Start) -> Result
         identity: identity.clone(),
         settings,
         remembered: remember,
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(any(target_os = "macos", windows, target_os = "android"))]
         relay: HostRelay::new(client.clone(), credential),
     };
     let host = launch(
@@ -613,11 +638,45 @@ pub(super) async fn start_local(handle: &PbMapperHandle, start: Start) -> Result
         config.lan_first,
         identity,
     )
-    .await?;
-    let host = persist_or_stop(host, persisted, &local_identity.scope.directory).await?;
+    .await
+    .inspect_err(|_| host_gone())?;
+    let host = persist_or_stop(host, persisted, &local_identity.scope.directory)
+        .await
+        .inspect_err(|_| host_gone())?;
     let invitation = host.invitation().encode();
     slot.hold(host, local_identity);
+    host_held(handle);
     Ok(json!({"invitation": invitation}))
+}
+
+/// The identity of a host nothing remembered: a new one, except on a phone,
+/// whose hosts share the one it keeps (`phone`).
+#[cfg(not(target_os = "android"))]
+fn fresh_identity(_: &Path) -> Result<desktop::HostIdentity, CtlError> {
+    desktop::HostIdentity::generate().map_err(err)
+}
+#[cfg(target_os = "android")]
+fn fresh_identity(directory: &Path) -> Result<desktop::HostIdentity, CtlError> {
+    super::phone::identity(directory)
+}
+
+/// This app's host is gone. On a phone it rested on the screen-share
+/// service, which is told to stop, so Android stops showing that the screen
+/// is captured.
+#[cfg(not(target_os = "android"))]
+fn host_gone() {}
+#[cfg(target_os = "android")]
+fn host_gone() {
+    super::phone::release_screen_share();
+}
+
+/// This app's host started, or started again. On a phone it stops when its
+/// owner or Android ends the screen share under it.
+#[cfg(not(target_os = "android"))]
+fn host_held(_: &PbMapperHandle) {}
+#[cfg(target_os = "android")]
+fn host_held(handle: &PbMapperHandle) {
+    super::phone::follow_screen_share(&handle.desktop, handle.runtime.handle());
 }
 
 /// A local host for `settings` under `identity`, through the helper when
@@ -726,15 +785,19 @@ pub(super) async fn restart_host(
     let host = host
         .restart_on(&client, reason, |restarted| *restarted = options)
         .await
-        .map_err(host_err)?;
-    let host = persist_or_stop(host, persisted, &local.scope.directory).await?;
+        .map_err(host_err)
+        .inspect_err(|_| host_gone())?;
+    let host = persist_or_stop(host, persisted, &local.scope.directory)
+        .await
+        .inspect_err(|_| host_gone())?;
     let invitation = host.invitation().encode();
     let local = LocalIdentity {
         settings,
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(any(target_os = "macos", windows, target_os = "android"))]
         relay: HostRelay::new(client, credential),
         ..local
     };
     slot.hold(host, local);
+    host_held(handle);
     Ok(json!({"invitation": invitation}))
 }

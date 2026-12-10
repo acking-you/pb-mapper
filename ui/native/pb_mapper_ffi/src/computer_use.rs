@@ -28,11 +28,12 @@
 //! change them are `AGENT_COMPUTERS_UNAVAILABLE` until it answers.
 //!
 //! The gateway runs on macOS, Windows and Linux, the host on macOS and
-//! Windows beside the desktop host. On Android the host stands alone,
-//! through the app's accessibility service (`phone`): status, set_host and
-//! restore are served, and STATUS's `host.accessibility` says whether the
-//! service is on. On iOS status says neither, and every other op is
-//! `UNSUPPORTED`.
+//! Windows beside the desktop host. On Android the host follows a switch
+//! of its own, through the app's accessibility service (`phone`), beside
+//! the desktop host while the screen is shared and alone otherwise: status,
+//! set_host and restore are served, and STATUS's `host.accessibility` says
+//! whether the service is on. On iOS status says neither, and every other
+//! op is `UNSUPPORTED`.
 
 use crate::error::CtlError;
 use crate::handle::PbMapperHandle;
@@ -52,7 +53,9 @@ mod live;
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 use live as imp;
 
-#[cfg(target_os = "android")]
+// The phone's host names no Android API: where the desktop's relay session
+// is built, its tests build it too.
+#[cfg(any(target_os = "android", all(test, any(target_os = "macos", windows))))]
 mod phone;
 #[cfg(target_os = "android")]
 use phone as imp;
