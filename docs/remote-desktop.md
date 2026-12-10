@@ -1900,7 +1900,13 @@ the screen on (Settings → Apps → Special app access → Turn screen on, whic
 lists the app because it declares `TURN_SCREEN_ON`); and an activity that
 turns the screen on as it resumes, shows nothing and finishes
 (`WakeActivity`), which Android lets the app start from the background only
-while its accessibility service is bound. So a phone shared view-only on
+while its accessibility service is bound. That activity is the window on
+top for the moment it lives, with the app under it paused: it takes no
+touch (a window that is not touchable and wholly transparent lets one
+through to the window under it), and whoever plays input onto a screen it
+lit waits for it to be gone first, within the same wait, since keys and
+text need the app under it to have its focus back. So a phone shared
+view-only on
 Android 15 or later, with neither, stays dark until its owner lights it. A
 screen that stays dark composes nothing: the viewer is shown black, and a
 still of it is black, rather than the missing picture being taken for a

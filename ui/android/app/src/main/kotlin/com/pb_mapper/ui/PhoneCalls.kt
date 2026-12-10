@@ -19,6 +19,7 @@ import android.view.accessibility.AccessibilityWindowInfo
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -115,11 +116,14 @@ internal class PhoneCalls(
      * An agent's touches, keys and actions are refused while the phone is
      * locked: no PIN is typed for it. A dark screen that is not locked is
      * lit first, as a touch would light it, and waited for: Android drops
-     * what is played onto a dark one.
+     * what is played onto a dark one, and still calls it done, so a screen
+     * that stays dark is a failure the agent hears of.
      */
     private fun requireUnlocked() {
         if (screen.locked) throw CallFailure("secure_desktop", "the phone is locked: unlock it on the phone")
-        screen.awake(WAKE_WAIT_MS)
+        if (!screen.awake(WAKE_WAIT_MS)) {
+            throw CallFailure("failed", "the phone's screen is off and did not light: light it on the phone")
+        }
     }
 
     // ---- the screen ----
@@ -161,13 +165,16 @@ internal class PhoneCalls(
         var code = 0
         for (attempt in 1..SCREENSHOT_TRIES) {
             val latch = CountDownLatch(1)
-            var result: AccessibilityService.ScreenshotResult? = null
+            // The screenshot, or [GIVEN_UP] once nobody waits for it.
+            val taken = AtomicReference<Any?>()
             service.takeScreenshot(
                 display,
                 service.mainExecutor,
                 object : AccessibilityService.TakeScreenshotCallback {
                     override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
-                        result = screenshot
+                        // One that comes after the wait gave up gives its
+                        // memory back here: nobody else would.
+                        if (!taken.compareAndSet(null, screenshot)) screenshot.hardwareBuffer.close()
                         latch.countDown()
                     }
 
@@ -178,9 +185,10 @@ internal class PhoneCalls(
                 },
             )
             if (!latch.await(CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                (taken.getAndSet(GIVEN_UP) as? AccessibilityService.ScreenshotResult)?.hardwareBuffer?.close()
                 throw CallFailure("timeout", "Android took no screenshot within 5 s")
             }
-            result?.let { shot ->
+            (taken.get() as? AccessibilityService.ScreenshotResult)?.let { shot ->
                 val buffer = shot.hardwareBuffer
                 try {
                     val wrapped = Bitmap.wrapHardwareBuffer(buffer, shot.colorSpace)
@@ -387,5 +395,8 @@ internal class PhoneCalls(
 
         /** How long a dark screen is given to light before an agent's action is played. */
         const val WAKE_WAIT_MS = 1500L
+
+        /** In place of a screenshot nobody waits for any more. */
+        private val GIVEN_UP = Any()
     }
 }

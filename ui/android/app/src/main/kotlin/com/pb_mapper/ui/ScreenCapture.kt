@@ -133,8 +133,11 @@ internal class ScreenCapture(
             texture.setOnFrameAvailableListener({ arrived() }, callbacks)
             val display = geometry()
             texture.setDefaultBufferSize(display.width, display.height)
+            // Asked of Android before the lock is taken: listing the
+            // encoders takes a while, and a stop must not wait for it.
+            val info = describe(display)
             val taken = synchronized(attaching) {
-                if (stopped) null else api.attach(describe(display)).also { session = it }
+                if (stopped) null else api.attach(info).also { session = it }
             }
             // Stopped while it was setting up: nothing attaches, and
             // whoever stopped it has said so already.
@@ -186,7 +189,8 @@ internal class ScreenCapture(
             window = gl.window(built.inputSurface)
             mirror(width, height)
         } catch (failure: Exception) {
-            window?.let(gl::release)
+            runCatching { unmirror() }
+            runCatching { window?.let(gl::release) }
             window = null
             built.release()
             api.openFailed(session, epoch, PhoneNative.FAILED_CAPTURE, failure.message ?: failure.javaClass.simpleName)
@@ -222,15 +226,21 @@ internal class ScreenCapture(
 
     override fun close() = closeEncoder()
 
-    /** The encoder goes, the display is mirrored no more, and the screen may sleep. */
+    /**
+     * The encoder goes, the display is mirrored no more, and the screen may
+     * sleep. Every step is taken whatever became of the one before: a GL
+     * that failed must not keep the codec, nor the screen lit. The first
+     * failure is the one thrown.
+     */
     private fun closeEncoder() {
         openEpoch.set(0)
-        unmirror()
-        window?.let(gl::release)
-        window = null
-        encoder?.release()
-        encoder = null
-        screen.keepLit(false)
+        val steps = listOf(
+            runCatching { unmirror() },
+            runCatching { window?.let(gl::release) }.also { window = null },
+            runCatching { encoder?.release() }.also { encoder = null },
+            runCatching { screen.keepLit(false) },
+        )
+        steps.firstNotNullOfOrNull { it.exceptionOrNull() }?.let { throw it }
     }
 
     override fun rate(bitrate: Int) {

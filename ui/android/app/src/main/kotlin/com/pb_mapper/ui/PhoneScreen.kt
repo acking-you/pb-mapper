@@ -55,24 +55,24 @@ internal class PhoneScreen(private val context: Context) {
     fun wake() {
         if (power.isInteractive) return
         waker.acquire(WAKE_MS)
-        if (PhoneAccessibilityService.connected) {
-            // Refused where Android does not let the app start it: the wake
-            // lock above was the other way.
-            runCatching { context.startActivity(WakeActivity.intent(context)) }
-        }
+        // Refused where Android does not let the app start it: the wake
+        // lock above was the other way.
+        if (PhoneAccessibilityService.connected) WakeActivity.show(context)
     }
 
     /**
      * Light a dark screen and wait for it, [timeoutMs] at most: whether it
      * is lit. What is played onto a screen still dark is dropped by Android.
-     * Never on the main thread.
+     * The activity that lit it is waited for too, within the same time:
+     * while it is on top the app under it has no focus, and keys and text
+     * would miss it. Never on the main thread.
      */
     fun awake(timeoutMs: Long): Boolean {
-        if (power.isInteractive) return true
+        if (power.isInteractive && !WakeActivity.showing) return true
         wake()
         val deadline = SystemClock.elapsedRealtime() + timeoutMs
-        while (!power.isInteractive) {
-            if (SystemClock.elapsedRealtime() >= deadline) return false
+        while (!power.isInteractive || WakeActivity.showing) {
+            if (SystemClock.elapsedRealtime() >= deadline) return power.isInteractive
             Thread.sleep(WAKE_POLL_MS)
         }
         return true
