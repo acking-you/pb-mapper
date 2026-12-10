@@ -51,14 +51,41 @@ use std::path::PathBuf;
 /// process and the host alive; the handle the app makes when it opens again
 /// must find that host, show it, and stop it when the owner says so, not
 /// start a second one beside a host nothing can turn off.
+///
+/// The handle left behind is never destroyed, and still holds the settings
+/// as they were when its window went. So only the newest handle moves the
+/// host ([`Self::current`]): an older one's hooks find nothing to do.
 pub(crate) struct ComputerUse {
     hosted: std::sync::Arc<Hosted>,
+    /// Which of the handles over `hosted` this is, counted from 1.
+    generation: u64,
 }
 
 #[derive(Default)]
 struct Hosted {
     lane: tokio::sync::Mutex<Lane>,
     view: parking_lot::Mutex<View>,
+    /// The newest handle's generation.
+    newest: std::sync::atomic::AtomicU64,
+}
+
+impl ComputerUse {
+    /// The next handle over `hosted`, which takes it over from the ones
+    /// before it.
+    fn over(hosted: &std::sync::Arc<Hosted>) -> Self {
+        use std::sync::atomic::Ordering;
+        Self {
+            hosted: std::sync::Arc::clone(hosted),
+            generation: hosted.newest.fetch_add(1, Ordering::AcqRel) + 1,
+        }
+    }
+
+    /// Whether this is the newest handle: the one whose window, settings
+    /// and relay client are the app's now.
+    fn current(&self) -> bool {
+        use std::sync::atomic::Ordering;
+        self.hosted.newest.load(Ordering::Acquire) == self.generation
+    }
 }
 
 impl Default for ComputerUse {
@@ -66,16 +93,12 @@ impl Default for ComputerUse {
     fn default() -> Self {
         static PROCESS: std::sync::LazyLock<std::sync::Arc<Hosted>> =
             std::sync::LazyLock::new(Default::default);
-        Self {
-            hosted: std::sync::Arc::clone(&PROCESS),
-        }
+        Self::over(&PROCESS)
     }
     /// Where this is only tested, each handle has its own.
     #[cfg(not(target_os = "android"))]
     fn default() -> Self {
-        Self {
-            hosted: Default::default(),
-        }
+        Self::over(&Default::default())
     }
 }
 
@@ -203,6 +226,11 @@ async fn set(app: &App<'_>, enabled: bool, shell: bool, files: bool) -> Result<(
 /// stopped, left as it is, or started; why a start failed.
 pub(super) async fn apply(app: &App<'_>) -> Option<CtlError> {
     let mut lane = app.computer_use.hosted.lane.lock().await;
+    // A handle whose window is gone holds settings as they were then: the
+    // host is the newest handle's to move.
+    if !app.computer_use.current() {
+        return None;
+    }
     let share = app.desktop.share().await;
     let (settings, lan_first, directory, client) = {
         let state = app.state.lock().await;
@@ -627,6 +655,33 @@ mod tests {
             assert_eq!(host(&status)["running"], false);
             let unsupported = serve(&app, Request::ResetToken {}).await.unwrap_err();
             assert_eq!(unsupported.code(), ErrorCode::Unsupported);
+
+            // The app's window is made again: a new handle over the same
+            // host. The handle left behind, whatever its settings still
+            // say, neither starts the host nor stops it; the new one does.
+            let newer = ComputerUse::over(&computer_use.hosted);
+            let newest = App {
+                computer_use: &newer,
+                desktop: &handle.desktop,
+                state: &handle.state,
+            };
+            let started = starts().await;
+            let stale = serve(&app, on(false)).await.unwrap();
+            assert_eq!(host(&stale)["running"], false);
+            assert_eq!(starts().await, started);
+            assert!(apply(&newest).await.is_none());
+            assert_eq!(starts().await, started + 1);
+            let off = Request::SetHost {
+                enabled: false,
+                shell: false,
+                files: false,
+            };
+            serve(&app, off).await.unwrap();
+            let status = serve(&newest, Request::Status {}).await.unwrap();
+            assert_eq!(host(&status)["running"], true);
+            assert!(apply(&newest).await.is_none());
+            let status = serve(&newest, Request::Status {}).await.unwrap();
+            assert_eq!(host(&status)["running"], false);
         });
     }
 }
