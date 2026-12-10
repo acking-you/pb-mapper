@@ -1309,8 +1309,10 @@ The design and its rules are in `docs/ui-design.md`.
     `android-emulator` job builds with): `PhoneProbe`'s natives, a viewer
     and an agent against this phone played inside the app. `session` runs a
     relay on loopback, the phone's own desktop host on the screen share
-    already started, a viewer that watches as H.264, takes control and
-    taps, and one sent JPEG stills; `computer` makes one call on the
+    already started, a viewer that watches as H.264, takes control, taps
+    and may type (it stays until `leave`, which the test calls once the
+    phone played that: nothing a controller asked for plays after it left),
+    and one sent JPEG stills; `computer` makes one call on the
     computer-use backend with the wire's JSON. `PhoneProbe.kt` and
     `ProbeActivity.kt` (the screen that test shares and works) are in the
     app's debug source set alone (`ui/android/app/src/debug/`)

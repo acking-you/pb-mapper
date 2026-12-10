@@ -17,6 +17,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 import kotlin.math.abs
 import org.json.JSONArray
 import org.json.JSONObject
@@ -136,16 +138,39 @@ class PhoneEndToEndTest {
         return json.getJSONObject("ok")
     }
 
+    /**
+     * One session of the probe's ([request], a `Session` of `phone_probe.rs`)
+     * whose controlling viewer stays until [played] holds: the phone has
+     * played what the viewer sent by then. A viewer that left sooner would
+     * take its input with it, since nothing a controller asked for plays
+     * after it is gone. The session's report.
+     */
+    private fun session(request: JSONObject, what: String, played: () -> Boolean): JSONObject {
+        val answer = AtomicReference<String>()
+        val running = thread(name = "probe-session") {
+            answer.set(PhoneProbe.session(request.put("stay", true).toString()))
+        }
+        try {
+            await(what, 15_000, played)
+        } finally {
+            PhoneProbe.leave()
+            running.join(60_000)
+        }
+        return ok(checkNotNull(answer.get()) { "the probe's session did not end" })
+    }
+
+    /** Whether a tap landed and lifted at ([x], [y]), after the first [after] touches. */
+    private fun tapSeen(after: Int, x: Int, y: Int): Boolean {
+        fun near(touch: ProbeActivity.Touch) = abs(touch.x - x) <= 2 && abs(touch.y - y) <= 2
+        val touches = checkNotNull(activity).touches.drop(after)
+        val down = touches.indexOfFirst { it.action == MotionEvent.ACTION_DOWN && near(it) }
+        return down >= 0 && touches.drop(down).any { it.action == MotionEvent.ACTION_UP && near(it) }
+    }
+
     /** A tap landed and lifted at ([x], [y]), after the first [after] touches. */
     private fun tapped(after: Int, x: Int, y: Int) {
-        val shown = checkNotNull(activity)
-        fun near(touch: ProbeActivity.Touch) = abs(touch.x - x) <= 2 && abs(touch.y - y) <= 2
-        await("tap at $x, $y", 10_000) {
-            val touches = shown.touches.drop(after)
-            val down = touches.indexOfFirst { it.action == MotionEvent.ACTION_DOWN && near(it) }
-            down >= 0 && touches.drop(down).any { it.action == MotionEvent.ACTION_UP && near(it) }
-        }
-        val seen = shown.touches.drop(after).map { it.action }
+        await("tap at $x, $y", 10_000) { tapSeen(after, x, y) }
+        val seen = checkNotNull(activity).touches.drop(after).map { it.action }
         assertTrue("the finger was lifted, not cancelled: $seen", MotionEvent.ACTION_CANCEL !in seen)
     }
 
@@ -185,7 +210,7 @@ class PhoneEndToEndTest {
             .put("tap", JSONArray().put(tapX).put(tapY))
             .put("units", 20)
             .put("wait_ms", 30_000)
-        val report = ok(PhoneProbe.session(request.toString()))
+        val report = session(request, "tap at $tapX, $tapY") { tapSeen(before, tapX, tapY) }
 
         assertEquals("android", report.getString("host_os"))
         assertEquals(width, report.getJSONArray("display").getInt(0))
@@ -228,8 +253,7 @@ class PhoneEndToEndTest {
             .put("text", TYPED)
             .put("units", 1)
             .put("wait_ms", 30_000)
-        ok(PhoneProbe.session(request.toString()))
-        await("typed text", 10_000) {
+        session(request, "typed text") {
             var text = ""
             instrumentation.runOnMainSync { text = shown.field.text.toString() }
             text == TYPED

@@ -105,8 +105,8 @@ pub use phone_jni::{
 };
 #[cfg(all(feature = "phone-probe", target_os = "android"))]
 pub use phone_probe::{
-    Java_com_pb_1mapper_ui_PhoneProbe_computer, Java_com_pb_1mapper_ui_PhoneProbe_picture,
-    Java_com_pb_1mapper_ui_PhoneProbe_session,
+    Java_com_pb_1mapper_ui_PhoneProbe_computer, Java_com_pb_1mapper_ui_PhoneProbe_leave,
+    Java_com_pb_1mapper_ui_PhoneProbe_picture, Java_com_pb_1mapper_ui_PhoneProbe_session,
 };
 pub use relay::pb_mapper_relay_call_json;
 pub use server::{

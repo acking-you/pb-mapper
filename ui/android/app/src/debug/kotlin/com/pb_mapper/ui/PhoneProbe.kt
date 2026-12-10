@@ -20,9 +20,17 @@ object PhoneProbe {
      * A relay, this phone's desktop host on the screen share already
      * started, a viewer that watches as H.264, takes control and taps, and
      * one that is sent JPEG stills: `{"ok": …}` with what they saw, or
-     * `{"error": "…"}`. Blocks for the session.
+     * `{"error": "…"}`. Blocks for the session. With `"stay": true` the
+     * controlling viewer stays until [leave], whatever it has seen.
      */
     @JvmStatic external fun session(request: String): String
+
+    /**
+     * The controlling viewer of the session that stays leaves now. Called
+     * once the phone has played what that viewer sent: nothing a controller
+     * asked for plays after it left.
+     */
+    @JvmStatic external fun leave()
 
     /**
      * One call of an agent's on this phone's computer-use backend ([op] is

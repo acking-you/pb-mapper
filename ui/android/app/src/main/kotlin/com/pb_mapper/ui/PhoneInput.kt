@@ -161,13 +161,14 @@ internal class PhoneInput(
 
     /** Android played or cancelled one piece. */
     private fun done() {
-        val landed = lock.withLock {
+        lock.withLock {
+            // What is typed next waits for the field under this touch: said
+            // before whoever waits for this piece is woken, so that typing
+            // never reads the touch before it.
+            typing.touched(landedAt, SystemClock.uptimeMillis())
             if (unplayed > 0) unplayed -= 1
             played.signalAll()
-            landedAt
         }
-        // What is typed next waits for the field under this touch.
-        typing.touched(landed, SystemClock.uptimeMillis())
     }
 
     /** Android cancelled a piece of landing [mine]; the finger is up if it is still that one. */

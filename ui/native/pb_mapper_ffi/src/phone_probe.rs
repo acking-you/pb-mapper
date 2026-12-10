@@ -5,9 +5,12 @@
 //! - `session` starts a relay on loopback, this phone's own desktop host on
 //!   the screen share the test started, and a viewer that watches it as
 //!   H.264, takes control, taps and may type; then a second viewer without
-//!   a decoder, which is sent JPEG stills. Thread C, the bridge, the JNI, the app's
-//!   two services and Android's own capture, encoder and gestures all run
-//!   as they do for a real viewer; only the network is loopback.
+//!   a decoder, which is sent JPEG stills. Thread C, the bridge, the JNI,
+//!   the app's two services and Android's own capture, encoder and
+//!   gestures all run as they do for a real viewer; only the network is
+//!   loopback. A session that is to `stay` keeps its controlling viewer
+//!   until `leave`, which the test calls once the phone has played what
+//!   the viewer sent: nothing a controller asked for plays after it left.
 //! - `computer` makes one call of an agent's on the phone's computer-use
 //!   backend, with the request and the answer as the wire's JSON.
 //!
@@ -33,12 +36,15 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
 /// The picture the last still or screenshot was, for `picture`.
 static PICTURE: parking_lot::Mutex<Vec<u8>> = parking_lot::Mutex::new(Vec::new());
+
+/// `leave` was called: the controlling viewer of a session that stays goes.
+static LEAVE: AtomicBool = AtomicBool::new(false);
 
 /// The backend an agent's calls reach: one, so the pointer it leaves and
 /// the tree it read are there for the next call.
@@ -228,6 +234,10 @@ struct Session {
     /// The video units to see before the viewer leaves: the test keeps the
     /// screen changing meanwhile.
     units: u64,
+    /// The controlling viewer also stays until `leave` is called: the test
+    /// calls it once the phone has played what the viewer sent.
+    #[serde(default)]
+    stay: bool,
     /// How long each step is given.
     wait_ms: u64,
 }
@@ -268,7 +278,10 @@ async fn watch(client: &Client, host: &Host, session: &Session) -> Result<Value,
     }
 
     let started = Instant::now();
-    while seen.units.load(Ordering::Relaxed) < session.units && started.elapsed() < wait {
+    let staying = || session.stay && !LEAVE.load(Ordering::Acquire);
+    while (seen.units.load(Ordering::Relaxed) < session.units || staying())
+        && started.elapsed() < wait
+    {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let status = viewer.status();
@@ -316,6 +329,7 @@ async fn run(session: Session) -> Result<Value, String> {
 
 fn session(request: &str) -> Result<Value, String> {
     let session: Session = serde_json::from_str(request).map_err(words)?;
+    LEAVE.store(false, Ordering::Release);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -384,6 +398,12 @@ pub extern "system" fn Java_com_pb_1mapper_ui_PhoneProbe_session(
         Err(failure) => json!({"error": failure}),
     };
     java_string(&mut env, &answer.to_string())
+}
+
+/// The controlling viewer of the session that stays leaves now.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_pb_1mapper_ui_PhoneProbe_leave(_env: JNIEnv, _class: JClass) {
+    LEAVE.store(true, Ordering::Release);
 }
 
 /// One call of an agent's on this phone's computer-use backend: `{"ok": …}`
