@@ -24,8 +24,8 @@ import java.util.concurrent.CopyOnWriteArrayList
 /**
  * The emulator job's screen to share and work (`PhoneEndToEndTest`): red
  * above and blue below, so a picture of it shows which way up it is; a bar
- * that never stops moving, so the display keeps composing; a text field;
- * and a record of every touch. It asks Android for the consent to share the
+ * that keeps moving, so the display keeps composing; a text field; and a
+ * record of every touch. It asks Android for the consent to share the
  * screen as the app's own page does, and starts the screen-share service on
  * it. Only in the app's debug build.
  */
@@ -104,11 +104,18 @@ class ProbeActivity : Activity() {
             val left = (frame * 7 % width.coerceAtLeast(1)).toFloat()
             canvas.drawRect(left, tall / 4 - 6, left + 48, tall / 4 + 6, paint)
             frame += 1
-            postInvalidateOnAnimation()
+            // After a pause, not with the next frame: an emulator that
+            // draws slower than its display refreshes would otherwise
+            // never leave the main thread idle, which is what the
+            // instrumentation waits for when it starts this activity.
+            postInvalidateDelayed(FRAME_MS)
         }
     }
 
     private companion object {
         const val REQUEST_SHARE = 7700
+
+        /** The pause between two of the bar's steps: some thirty a second. */
+        const val FRAME_MS = 33L
     }
 }

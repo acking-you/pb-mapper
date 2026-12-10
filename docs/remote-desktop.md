@@ -1976,9 +1976,11 @@ hand. Three things stand in for one, each short of it:
   service turned on over the shell, as only a test may) and plays a viewer
   and an agent against it inside the app (`phone_probe.rs`): a viewer is
   sent H.264 from a keyframe on at the display's shape, its tap arrives as
-  a finger's down and up where aimed, a viewer without a decoder is sent a
-  JPEG of the screen the right way up, an agent's screenshot, tap and typed
-  text arrive, and a dark screen is lit. That is thread C, the bridge, the
+  a finger's down and up where aimed, what it types right after goes into
+  the field it tapped, a viewer without a decoder is sent a JPEG of the
+  screen the right way up, an agent's screenshot, tap and typed text
+  arrive, and a dark screen is lit. The job prints the phone's own log with
+  where each test's time went. That is thread C, the bridge, the
   JNI, both services, and Android's own capture, encoder, gestures and
   keyboard, on Android 14.
 
