@@ -7,7 +7,7 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "The host of pb-mapper's remote desktop: sessions, the capture and encode engine, and the Windows and macOS backends"
+description = "The host of pb-mapper's remote desktop: sessions, the capture and encode engine, and the Windows, macOS and Android backends"
 documentation = "https://docs.rs/pb-mapper-desktop-host"
 publish = ["crates-io"]
 
@@ -65,6 +65,13 @@ objc2-security.workspace = true
 # Thread C's kqueue wait.
 libc.workspace = true
 
+# The Android host works the app's screen-share and accessibility services
+# through the bridge; nothing else of Android is linked.
+[target.'cfg(target_os = "android")'.dependencies]
+pb-mapper-android-bridge.workspace = true
+# The device's API level, from its system property.
+libc.workspace = true
+
 [features]
 windows-helper = [
     "dep:windows-service",
@@ -73,6 +80,8 @@ windows-helper = [
 ]
 
 [dev-dependencies]
+# The Android platform, built and tested everywhere against a played service.
+pb-mapper-android-bridge.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber.workspace = true
 pb-mapper-client = { workspace = true, features = ["relay-quic"] }

@@ -6,6 +6,10 @@
 //! one adds `platform/<os>/` and an arm of [`Current`]. "Platforms" in
 //! `docs/remote-desktop.md` is the guide.
 
+// No Android API is named there (the app's services name them), so every
+// platform builds and tests it.
+#[cfg(any(target_os = "android", test))]
+pub(crate) mod android;
 // When the Windows host keeps the display and the system awake: pure, so
 // every platform tests it.
 #[cfg(any(windows, test))]
@@ -20,7 +24,7 @@ pub(crate) mod login;
 pub(crate) mod macos;
 #[cfg(test)]
 pub(crate) mod synthetic;
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "android")))]
 pub(crate) mod unsupported;
 // Every platform's without a better wait; Windows and macOS test it too.
 #[cfg(any(not(any(windows, target_os = "macos")), test))]
@@ -50,7 +54,9 @@ use std::{
 pub(crate) type Current = windows::Windows;
 #[cfg(target_os = "macos")]
 pub(crate) type Current = macos::Macos;
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(target_os = "android")]
+pub(crate) type Current = android::Android;
+#[cfg(not(any(windows, target_os = "macos", target_os = "android")))]
 pub(crate) type Current = unsupported::Unsupported;
 
 #[cfg(target_os = "macos")]
@@ -468,10 +474,10 @@ pub(crate) trait DisplayModes: Sized {
     fn scope(&mut self, device: &str) -> Result<String>;
 }
 
-/// No mode changes: the unsupported platform's, and the first real platform
-/// without modes (Android, Wayland).
+/// No mode changes: the unsupported platform's, and Android's, whose
+/// display mode is not an app's to change.
 #[cfg_attr(
-    any(windows, target_os = "macos"),
+    all(any(windows, target_os = "macos"), not(test)),
     expect(dead_code, reason = "only the platforms without modes use it")
 )]
 pub(crate) struct NoModes;
@@ -505,7 +511,7 @@ pub(crate) trait StillCapture: Sized {
 }
 
 /// No stills: an encoder the OS fuses with capture has no CPU pixels.
-#[expect(dead_code, reason = "for the first platform without stills (Android)")]
+#[expect(dead_code, reason = "for the first platform without stills")]
 pub(crate) struct NoStill;
 impl StillCapture for NoStill {
     fn jpeg(&mut self, _: &Display) -> Result<Vec<u8>> {
@@ -693,7 +699,7 @@ fn unsupported(reason: Option<UnsupportedReason>) -> std::io::Error {
             .into();
         }
         Some(UnsupportedReason::Platform) | None => {
-            "Desktop hosting requires Windows, or macOS 12.3 or later"
+            "Desktop hosting requires Windows, macOS 12.3 or later, or Android 11 or later"
         }
     };
     BackendError::new(FailureKind::Unsupported, message).into()

@@ -23,6 +23,7 @@ unwrap_used = "deny"
 expect_used = "deny"
 
 [workspace.dependencies]
+pb-mapper-android-bridge = { path = "crates/pb-mapper-android-bridge", version = "0.17.0" }
 pb-mapper-auth = { path = "crates/pb-mapper-auth", version = "0.17.0" }
 pb-mapper-timing-wheel = { path = "crates/pb-mapper-timing-wheel", version = "0.17.0" }
 # Defaults off: the FFI turns port mapping on per target (not on iOS).

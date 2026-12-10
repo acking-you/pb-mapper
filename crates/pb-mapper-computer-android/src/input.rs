@@ -8,6 +8,10 @@
 //!   timeout.
 //! - A drag moves, then rests before it lifts, so the view sees no fling; a
 //!   right-button drag first rests for a long press (moving an icon).
+//! - A button pressed, moved and released within one request is one
+//!   finger: it lands where the pointer is, follows each move, rests for
+//!   each wait and lifts at the release. A touch screen holds nothing
+//!   between requests, so a press without its release is refused.
 //! - A scroll is a swipe the other way that rests before it lifts, by a fixed
 //!   distance per notch, kept away from the screen's edges, where a swipe
 //!   would open the notification shade or go back or home.
@@ -34,9 +38,11 @@ const DRAG_MS: u32 = 600;
 const REST_MS: u32 = 150;
 /// One scroll notch, in density-independent pixels.
 const NOTCH_DP: f64 = 60.0;
-/// How fast a scroll swipe moves, in pixels a millisecond.
+/// How fast a scroll swipe or a held finger moves, in pixels a millisecond.
 const SWIPE_SPEED: f64 = 1.5;
 const MIN_SWIPE_MS: u32 = 250;
+/// The least a held finger takes from one point to the next.
+const MIN_HELD_MOVE_MS: u32 = 100;
 /// The share of the screen kept clear at each edge for scroll swipes.
 const EDGE: f64 = 0.1;
 /// The most swipes one scroll action becomes.
@@ -101,30 +107,121 @@ impl Step {
     }
 }
 
-/// The steps of one action: none for a move, several for a long scroll.
+/// One action as planned: its steps (none for a move, several for a long
+/// scroll), and where it leaves the finger, which the backend remembers
+/// only once the steps were done.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Planned {
     pub steps: Vec<Step>,
+    pub pointer: Option<Point>,
 }
 
-/// Plan `actions` from `pointer`, where the last one left the finger (none
-/// before the first touch); it moves as the actions do.
+/// A finger a `Button` press put down, until its release ends the stroke.
+struct Held {
+    button: MouseButton,
+    segments: Vec<Segment>,
+    at: [f32; 2],
+    moved: bool,
+}
+
+/// Plan `actions` from `pointer`, where the last request left the finger
+/// (none before the first touch).
 pub fn plan(
     actions: &[Action],
-    pointer: &mut Option<Point>,
+    mut pointer: Option<Point>,
     geometry: &Geometry,
 ) -> Result<Vec<Planned>, Failure> {
-    actions
-        .iter()
-        .map(|action| plan_one(action, pointer, geometry))
-        .collect()
+    let mut held: Option<Held> = None;
+    let mut planned = Vec::with_capacity(actions.len());
+    for action in actions {
+        let steps = match held.take() {
+            Some(finger) => {
+                let (steps, still_held) = hold(action, finger, &mut pointer, geometry)?;
+                held = still_held;
+                steps
+            }
+            None => plan_one(action, &mut pointer, &mut held, geometry)?,
+        };
+        planned.push(Planned { steps, pointer });
+    }
+    if held.is_some() {
+        return Err(Failure::unsupported(
+            "a touch screen holds no button between requests: release it in the same request, or drag from one point to another",
+        ));
+    }
+    Ok(planned)
+}
+
+/// `action` while a finger is down: what it adds to the stroke, and the
+/// finger unless the action lifted it.
+fn hold(
+    action: &Action,
+    mut finger: Held,
+    pointer: &mut Option<Point>,
+    geometry: &Geometry,
+) -> Result<(Vec<Step>, Option<Held>), Failure> {
+    match action {
+        Action::Move { at } => {
+            *pointer = Some(*at);
+            let to = geometry.clamp(*at);
+            let distance = f64::from(to[0] - finger.at[0]).hypot(f64::from(to[1] - finger.at[1]));
+            finger.segments.push(Segment {
+                points: vec![finger.at, to],
+                duration_ms: ((distance / SWIPE_SPEED) as u32).clamp(MIN_HELD_MOVE_MS, DRAG_MS),
+            });
+            finger.at = to;
+            finger.moved = true;
+            Ok((Vec::new(), Some(finger)))
+        }
+        Action::Wait { ms } => {
+            if *ms > 0 {
+                finger.segments.push(Segment {
+                    points: vec![finger.at],
+                    duration_ms: *ms,
+                });
+            }
+            Ok((Vec::new(), Some(finger)))
+        }
+        Action::Button {
+            button,
+            down: false,
+        } if *button == finger.button => {
+            if finger.segments.is_empty() {
+                finger.segments.push(Segment {
+                    points: vec![finger.at],
+                    duration_ms: TAP_MS,
+                });
+            } else if finger.moved {
+                finger.segments.push(Segment {
+                    points: vec![finger.at],
+                    duration_ms: REST_MS,
+                });
+            }
+            let touch = DeviceCall::Touch(TouchCall {
+                display: geometry.display,
+                segments: finger.segments,
+            });
+            Ok((vec![Step::Call(touch)], None))
+        }
+        Action::Button { .. } => Err(Failure::invalid(
+            "one finger is down already: release that button first",
+        )),
+        Action::Click { .. }
+        | Action::Drag { .. }
+        | Action::Scroll { .. }
+        | Action::Type { .. }
+        | Action::Keys { .. } => Err(Failure::invalid(
+            "a button is down: only moves and waits go between its press and its release",
+        )),
+    }
 }
 
 fn plan_one(
     action: &Action,
     pointer: &mut Option<Point>,
+    held: &mut Option<Held>,
     geometry: &Geometry,
-) -> Result<Planned, Failure> {
+) -> Result<Vec<Step>, Failure> {
     let display = geometry.display;
     let steps = match action {
         // A finger has no hover: moving only says where the next touch goes.
@@ -162,11 +259,32 @@ fn plan_one(
                 strokes,
             }))]
         }
-        Action::Button { .. } => {
-            return Err(Failure::unsupported(
-                "a touch screen cannot hold a button between requests: click, or drag from one point to another",
-            ));
+        Action::Button { button, down: true } => {
+            let at = pointer.ok_or_else(|| {
+                Failure::invalid("press where? the finger has not touched yet: move first")
+            })?;
+            let at = geometry.clamp(at);
+            let segments = match button {
+                MouseButton::Left => Vec::new(),
+                // A long press first, as a right-button drag has.
+                MouseButton::Right => vec![Segment {
+                    points: vec![at],
+                    duration_ms: geometry.long_press_ms(),
+                }],
+                MouseButton::Middle => {
+                    return Err(Failure::unsupported("a touch screen has no middle button"));
+                }
+            };
+            *held = Some(Held {
+                button: *button,
+                segments,
+                at,
+                moved: false,
+            });
+            Vec::new()
         }
+        // No finger is down: there is nothing to lift.
+        Action::Button { down: false, .. } => Vec::new(),
         Action::Drag { from, to, button } => {
             *pointer = Some(*to);
             let (from, to) = (geometry.clamp(*from), geometry.clamp(*to));
@@ -209,7 +327,7 @@ fn plan_one(
         })],
         Action::Wait { ms } => vec![Step::Wait(*ms)],
     };
-    Ok(Planned { steps })
+    Ok(steps)
 }
 
 /// Scroll by notches at `at`: `dy` > 0 shows what is further down, so the
@@ -311,13 +429,20 @@ mod tests {
         }
     }
 
+    fn button(button: MouseButton, down: bool) -> Action {
+        Action::Button { button, down }
+    }
+
+    fn move_to(x: f64, y: f64) -> Action {
+        Action::Move {
+            at: Point::new(x, y),
+        }
+    }
+
     #[test]
     fn clicks_are_taps_and_a_right_click_a_long_press() {
-        let mut pointer = None;
         let actions = [
-            Action::Move {
-                at: Point::new(100.0, 200.0),
-            },
+            move_to(100.0, 200.0),
             Action::Click {
                 at: None,
                 button: MouseButton::Left,
@@ -329,7 +454,7 @@ mod tests {
                 count: 1,
             },
         ];
-        let planned = plan(&actions, &mut pointer, &phone()).unwrap();
+        let planned = plan(&actions, None, &phone()).unwrap();
         assert!(planned[0].steps.is_empty());
         let DeviceCall::Gesture(GestureCall { strokes, .. }) = calls(&planned)[0] else {
             panic!("not a gesture");
@@ -344,12 +469,21 @@ mod tests {
         // Clamped onto the display, held past the long-press timeout.
         assert_eq!(strokes[0].points, vec![[1079.0, 0.0]]);
         assert_eq!(strokes[0].duration_ms, 800);
-        assert_eq!(pointer, Some(Point::new(5000.0, -3.0)));
+        // Each action says where it leaves the finger, so one that is never
+        // performed leaves it where the one before did.
+        let left: Vec<_> = planned.iter().map(|planned| planned.pointer).collect();
+        assert_eq!(
+            left,
+            [
+                Some(Point::new(100.0, 200.0)),
+                Some(Point::new(100.0, 200.0)),
+                Some(Point::new(5000.0, -3.0)),
+            ]
+        );
     }
 
     #[test]
     fn what_a_touch_screen_cannot_do_fails_before_anything_is_done() {
-        let mut pointer = None;
         let click = |button| Action::Click {
             at: Some(Point::new(1.0, 1.0)),
             button,
@@ -357,26 +491,89 @@ mod tests {
         };
         let failed = plan(
             &[click(MouseButton::Left), click(MouseButton::Middle)],
-            &mut pointer,
+            None,
             &phone(),
         )
         .unwrap_err();
         assert_eq!(failed.kind, FailureKind::Unsupported);
-        let held = Action::Button {
-            button: MouseButton::Left,
-            down: true,
-        };
-        assert!(plan(&[held], &mut pointer, &phone()).is_err());
-        // No pointer yet: a click needs a place.
+        // No pointer yet: a click and a press need a place.
         let nowhere = Action::Click {
             at: None,
             button: MouseButton::Left,
             count: 1,
         };
+        for action in [nowhere, button(MouseButton::Left, true)] {
+            assert_eq!(
+                plan(&[action], None, &phone()).unwrap_err().kind,
+                FailureKind::InvalidRequest
+            );
+        }
+    }
+
+    #[test]
+    fn a_button_pressed_moved_and_released_in_one_request_is_one_finger() {
+        let geometry = phone();
+        let start = Some(Point::new(100.0, 100.0));
+        let actions = [
+            button(MouseButton::Left, true),
+            move_to(100.0, 400.0),
+            Action::Wait { ms: 300 },
+            move_to(700.0, 400.0),
+            button(MouseButton::Left, false),
+        ];
+        let planned = plan(&actions, start, &geometry).unwrap();
+        // Nothing is touched until the release, which is the whole stroke.
+        assert!(planned[..4].iter().all(|planned| planned.steps.is_empty()));
+        let segments = touch(calls(&planned)[0]);
+        assert_eq!(segments.len(), 4);
+        assert_eq!(segments[0].points, vec![[100.0, 100.0], [100.0, 400.0]]);
+        assert_eq!(segments[0].duration_ms, 200);
         assert_eq!(
-            plan(&[nowhere], &mut None, &phone()).unwrap_err().kind,
-            FailureKind::InvalidRequest
+            (segments[1].points.as_slice(), segments[1].duration_ms),
+            (&[[100.0, 400.0]][..], 300)
         );
+        assert_eq!(segments[2].points, vec![[100.0, 400.0], [700.0, 400.0]]);
+        // It rests before it lifts, so the view sees no fling.
+        assert_eq!(
+            (segments[3].points.as_slice(), segments[3].duration_ms),
+            (&[[700.0, 400.0]][..], REST_MS)
+        );
+        assert_eq!(planned[4].pointer, Some(Point::new(700.0, 400.0)));
+
+        // Pressed and released where it is: a tap; with the right button a
+        // long press.
+        let tap = [
+            button(MouseButton::Left, true),
+            button(MouseButton::Left, false),
+        ];
+        let planned = plan(&tap, start, &geometry).unwrap();
+        assert_eq!(touch(calls(&planned)[0])[0].duration_ms, TAP_MS);
+        let long = [
+            button(MouseButton::Right, true),
+            button(MouseButton::Right, false),
+        ];
+        let planned = plan(&long, start, &geometry).unwrap();
+        let segments = touch(calls(&planned)[0]);
+        assert_eq!((segments.len(), segments[0].duration_ms), (1, 800));
+    }
+
+    #[test]
+    fn a_held_button_takes_only_moves_and_waits_and_must_be_released() {
+        let start = Some(Point::new(100.0, 100.0));
+        let down = button(MouseButton::Left, true);
+        let never_released = plan(std::slice::from_ref(&down), start, &phone()).unwrap_err();
+        assert_eq!(never_released.kind, FailureKind::Unsupported);
+        let typed = Action::Type { text: "a".into() };
+        for between in [typed, down.clone(), button(MouseButton::Right, false)] {
+            let actions = [down.clone(), between, button(MouseButton::Left, false)];
+            assert_eq!(
+                plan(&actions, start, &phone()).unwrap_err().kind,
+                FailureKind::InvalidRequest
+            );
+        }
+        // A release with no finger down lifts nothing.
+        let planned = plan(&[button(MouseButton::Left, false)], start, &phone()).unwrap();
+        assert!(planned[0].steps.is_empty());
     }
 
     #[test]
@@ -386,12 +583,12 @@ mod tests {
             to: Point::new(900.0, 100.0),
             button,
         };
-        let planned = plan(&[drag(MouseButton::Left)], &mut None, &phone()).unwrap();
+        let planned = plan(&[drag(MouseButton::Left)], None, &phone()).unwrap();
         let segments = touch(calls(&planned)[0]);
         assert_eq!(segments.len(), 2);
         assert_eq!(segments[0].points, vec![[100.0, 100.0], [900.0, 100.0]]);
         assert_eq!(segments[1].points, vec![[900.0, 100.0]]);
-        let planned = plan(&[drag(MouseButton::Right)], &mut None, &phone()).unwrap();
+        let planned = plan(&[drag(MouseButton::Right)], None, &phone()).unwrap();
         let segments = touch(calls(&planned)[0]);
         assert_eq!(segments.len(), 3);
         assert_eq!(segments[0].points, vec![[100.0, 100.0]]);
@@ -409,7 +606,7 @@ mod tests {
             dx: 0,
             dy: 3,
         };
-        let planned = plan(&[down], &mut None, &geometry).unwrap();
+        let planned = plan(&[down], None, &geometry).unwrap();
         let segments = touch(calls(&planned)[0]);
         let [from, to] = segments[0].points[..] else {
             panic!("a swipe is two points");
@@ -426,7 +623,7 @@ mod tests {
             dx: 0,
             dy: -20,
         };
-        let planned = plan(&[far], &mut None, &geometry).unwrap();
+        let planned = plan(&[far], None, &geometry).unwrap();
         let swipes = calls(&planned);
         assert!(swipes.len() > 1);
         let mut moved = 0.0;
@@ -461,7 +658,7 @@ mod tests {
             },
             Action::Wait { ms: 20 },
         ];
-        let planned = plan(&actions, &mut None, &phone()).unwrap();
+        let planned = plan(&actions, None, &phone()).unwrap();
         assert_eq!(planned.len(), 5);
         assert!(planned[1].steps.is_empty());
         assert_eq!(

@@ -7,12 +7,13 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "pb-mapper's computer-use backend for Android: requests planned into the calls the app's accessibility service serves over an in-process bridge"
+description = "pb-mapper's computer-use backend for Android: requests planned into the calls the app's accessibility service serves over pb-mapper-android-bridge"
 publish = false
 
 # No OS API here: the Kotlin accessibility service names Android's. The crate
 # builds and tests on every OS, and only an Android host selects it.
 [dependencies]
+pb-mapper-android-bridge.workspace = true
 pb-mapper-computer-backend.workspace = true
 pb-mapper-computer-proto.workspace = true
 serde.workspace = true

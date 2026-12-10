@@ -6,6 +6,7 @@
 //! So `home` here is the home screen, and `shift+home` the start of the
 //! line.
 
+use pb_mapper_android_bridge::keycodes::{global, key, meta as bits};
 use pb_mapper_computer_proto::{Chord, Failure, KeyName, Modifiers};
 
 /// The `AccessibilityService.GLOBAL_ACTION_*` this backend offers.
@@ -24,13 +25,13 @@ impl Global {
     /// Android's value of the constant.
     pub fn code(self) -> i32 {
         match self {
-            Self::Back => 1,
-            Self::Home => 2,
-            Self::Recents => 3,
-            Self::Notifications => 4,
-            Self::QuickSettings => 5,
-            Self::PowerDialog => 6,
-            Self::LockScreen => 8,
+            Self::Back => global::BACK,
+            Self::Home => global::HOME,
+            Self::Recents => global::RECENTS,
+            Self::Notifications => global::NOTIFICATIONS,
+            Self::QuickSettings => global::QUICK_SETTINGS,
+            Self::PowerDialog => global::POWER_DIALOG,
+            Self::LockScreen => global::LOCK_SCREEN,
         }
     }
 
@@ -83,44 +84,42 @@ pub fn parse(chord: &str) -> Result<KeyPress, Failure> {
 }
 
 /// `KeyEvent.KEYCODE_*`, by US-layout position.
-fn code(key: KeyName) -> Option<i32> {
-    Some(match key {
+fn code(name: KeyName) -> Option<i32> {
+    Some(match name {
         KeyName::Char(c) => match c {
-            'a'..='z' => 29 + (c as i32 - 'a' as i32),
-            '0'..='9' => 7 + (c as i32 - '0' as i32),
-            ',' => 55,
-            '.' => 56,
-            '`' => 68,
-            '-' => 69,
-            '=' => 70,
-            '[' => 71,
-            ']' => 72,
-            '\\' => 73,
-            ';' => 74,
-            '\'' => 75,
-            '/' => 76,
+            'a'..='z' => key::letter(c)?,
+            '0'..='9' => key::digit(c)?,
+            ',' => key::COMMA,
+            '.' => key::PERIOD,
+            '`' => key::GRAVE,
+            '-' => key::MINUS,
+            '=' => key::EQUALS,
+            '[' => key::LEFT_BRACKET,
+            ']' => key::RIGHT_BRACKET,
+            '\\' => key::BACKSLASH,
+            ';' => key::SEMICOLON,
+            '\'' => key::APOSTROPHE,
+            '/' => key::SLASH,
             _ => return None,
         },
-        KeyName::Up => 19,
-        KeyName::Down => 20,
-        KeyName::Left => 21,
-        KeyName::Right => 22,
-        KeyName::Tab => 61,
-        KeyName::Space => 62,
-        KeyName::Enter => 66,
-        // KEYCODE_DEL deletes backwards.
-        KeyName::Backspace => 67,
-        KeyName::PageUp => 92,
-        KeyName::PageDown => 93,
-        KeyName::Escape => 111,
-        KeyName::Delete => 112,
-        KeyName::CapsLock => 115,
-        KeyName::PrintScreen => 120,
-        KeyName::Home => 122,
-        KeyName::End => 123,
-        KeyName::Insert => 124,
-        KeyName::F(n @ 1..=12) => 131 + i32::from(n - 1),
-        KeyName::F(_) => return None,
+        KeyName::Up => key::DPAD_UP,
+        KeyName::Down => key::DPAD_DOWN,
+        KeyName::Left => key::DPAD_LEFT,
+        KeyName::Right => key::DPAD_RIGHT,
+        KeyName::Tab => key::TAB,
+        KeyName::Space => key::SPACE,
+        KeyName::Enter => key::ENTER,
+        KeyName::Backspace => key::DEL,
+        KeyName::PageUp => key::PAGE_UP,
+        KeyName::PageDown => key::PAGE_DOWN,
+        KeyName::Escape => key::ESCAPE,
+        KeyName::Delete => key::FORWARD_DEL,
+        KeyName::CapsLock => key::CAPS_LOCK,
+        KeyName::PrintScreen => key::SYSRQ,
+        KeyName::Home => key::MOVE_HOME,
+        KeyName::End => key::MOVE_END,
+        KeyName::Insert => key::INSERT,
+        KeyName::F(n) => key::function(n)?,
     })
 }
 
@@ -132,20 +131,15 @@ fn meta(modifiers: Modifiers) -> i32 {
         alt,
         meta,
     } = modifiers;
-    let mut bits = 0;
-    if shift {
-        bits |= 0x1 | 0x40;
-    }
-    if alt {
-        bits |= 0x2 | 0x10;
-    }
-    if ctrl {
-        bits |= 0x1000 | 0x2000;
-    }
-    if meta {
-        bits |= 0x10000 | 0x20000;
-    }
-    bits
+    [
+        (shift, bits::SHIFT),
+        (alt, bits::ALT),
+        (ctrl, bits::CTRL),
+        (meta, bits::META),
+    ]
+    .into_iter()
+    .filter(|(held, _)| *held)
+    .fold(0, |state, (_, bit)| state | bit)
 }
 
 #[cfg(test)]

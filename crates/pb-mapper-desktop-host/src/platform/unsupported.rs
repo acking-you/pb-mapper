@@ -23,18 +23,14 @@ pub(crate) enum Never {}
 fn unsupported() -> std::io::Error {
     BackendError::new(
         FailureKind::Unsupported,
-        "Desktop hosting requires Windows, or macOS 12.3 or later",
+        "Desktop hosting requires Windows, macOS 12.3 or later, or Android 11 or later",
     )
     .into()
 }
 
 impl Platform for Unsupported {
     /// This build's operating system, though it does not host.
-    const OS: HostOs = if cfg!(target_os = "android") {
-        HostOs::Android
-    } else {
-        HostOs::Linux
-    };
+    const OS: HostOs = HostOs::Linux;
     type Grant = Never;
     type Desktop = Never;
     type Video = Never;

@@ -3098,6 +3098,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pb-mapper-android-bridge"
+version = "0.17.0"
+dependencies = [
+ "parking_lot",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pb-mapper-auth"
 version = "0.17.0"
 dependencies = [
@@ -3192,6 +3201,7 @@ dependencies = [
 name = "pb-mapper-computer-android"
 version = "0.17.0"
 dependencies = [
+ "pb-mapper-android-bridge",
  "pb-mapper-computer-backend",
  "pb-mapper-computer-proto",
  "serde",
@@ -3442,6 +3452,7 @@ dependencies = [
  "objc2-security",
  "objc2-video-toolbox",
  "parking_lot",
+ "pb-mapper-android-bridge",
  "pb-mapper-client",
  "pb-mapper-core",
  "pb-mapper-desktop-codec",

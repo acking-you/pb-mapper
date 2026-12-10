@@ -1,31 +1,34 @@
-//! The in-process bridge between the GUI thread and the app's accessibility
-//! service. It is pull-only, as the desktop video feeder's JNI is: the
-//! service's worker thread asks for the next call and answers it, so Rust
-//! holds no `JavaVM`, no global reference and no Android context, and never
-//! calls into Java. One service session is attached at a time; a call made
-//! while none is fails `permission_denied` with the steps that turn it on.
+//! Calls that are answered: computer use's questions to the accessibility
+//! service (a screenshot, a gesture, a window's nodes). One call is a JSON
+//! object, whatever its caller serialises, with an `id` the answer echoes;
+//! an answer is JSON and, for some, binary data (a screenshot's bytes).
+//!
+//! One service session is attached at a time. A newer one replaces it: what
+//! the older one had pulled fails, and what was still queued waits for the
+//! newer. A call made while none is attached fails [`CallErrorKind::Off`].
 
-use crate::device::DeviceCall;
-use pb_mapper_computer_proto::{Failure, FailureKind};
+use parking_lot::{Condvar, Mutex};
+use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
+use std::fmt;
 use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
-use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-/// Calls queued for the service before a caller is told `busy`. The GUI
-/// lane makes one at a time; this bounds any other caller.
+/// Calls queued for the service before a caller is told `Busy`. A host
+/// makes one at a time; this bounds any other caller.
 const MAX_QUEUED: usize = 16;
 /// The largest reply the service may give, its JSON and binary together: a
-/// screenshot is bounded well below this by the host, and a tree by its node
-/// budget.
+/// screenshot is bounded well below this by its host, and a tree by its
+/// node budget.
 pub const MAX_REPLY: usize = 64 * 1024 * 1024;
-/// What `next` hands a session that is no longer attached: its worker stops.
+/// What `next` hands a session that is no longer attached, as the JSON its
+/// worker reads: it stops.
 pub const DETACHED: &str = r#"{"id":0,"op":"detached"}"#;
 
 /// What a service's `next` gets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pulled {
-    /// A call's JSON: [`DeviceCall`] with its `id`, which `reply` echoes.
+    /// A call's JSON, with its `id`, which `reply` echoes.
     Call(String),
     /// No call came within the wait.
     Idle,
@@ -34,15 +37,66 @@ pub enum Pulled {
     Detached,
 }
 
-/// A call's answer as the service gave it: an `Outcome`'s JSON, and the
-/// binary data some replies carry (a screenshot's bytes).
+/// A call's answer as the service gave it.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Answer {
     pub json: Vec<u8>,
     pub binary: Vec<u8>,
 }
 
-type Waiter = SyncSender<Result<Answer, Failure>>;
+/// Why a call got no answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CallErrorKind {
+    /// No service is attached.
+    Off,
+    /// Too many calls wait for the service.
+    Busy,
+    /// The service did not answer in time. The call may still happen.
+    Timeout,
+    /// The service went away, or a newer one replaced it, before it
+    /// answered.
+    Restarted,
+    /// The answer was larger than [`MAX_REPLY`].
+    TooLarge,
+    /// The call does not encode as a JSON object.
+    Invalid,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallError {
+    pub kind: CallErrorKind,
+    message: String,
+}
+
+impl CallError {
+    fn new(kind: CallErrorKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for CallError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+impl std::error::Error for CallError {}
+
+fn off() -> CallError {
+    CallError::new(CallErrorKind::Off, "the accessibility service is off")
+}
+
+fn restarted() -> CallError {
+    CallError::new(
+        CallErrorKind::Restarted,
+        "the accessibility service stopped before it answered",
+    )
+}
+
+type Waiter = SyncSender<Result<Answer, CallError>>;
 
 struct Queued {
     id: u64,
@@ -64,50 +118,23 @@ struct State {
     pulled: HashMap<u64, Waiter>,
 }
 
-/// The bridge one process shares between its computer-use host and its
-/// accessibility service ([`shared`]); tests make their own.
+/// The queue of calls between a host and the accessibility service.
 #[derive(Default)]
-pub struct Bridge {
+pub struct Calls {
     state: Mutex<State>,
     changed: Condvar,
 }
 
-static SHARED: LazyLock<Arc<Bridge>> = LazyLock::new(Arc::default);
-
-/// The process's bridge: what the app's service attaches to and the host's
-/// backend calls through.
-pub fn shared() -> Arc<Bridge> {
-    Arc::clone(&SHARED)
-}
-
-/// Why a GUI call fails while no service is attached, with what turns it on.
-pub fn service_off() -> Failure {
-    Failure::new(
-        FailureKind::PermissionDenied,
-        "the pb-mapper accessibility service is off: turn it on in Settings > Accessibility > pb-mapper (on Android 13 and later, first allow restricted settings in the app's App info)",
-    )
-}
-
-fn restarted() -> Failure {
-    Failure::failed("the accessibility service stopped before it answered")
-}
-
-impl Bridge {
-    fn lock(&self) -> MutexGuard<'_, State> {
-        // The state stays consistent across a panic: each change is one
-        // field write or one map operation.
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
+impl Calls {
     /// Whether a service is attached now.
     pub fn attached(&self) -> bool {
-        self.lock().session.is_some()
+        self.state.lock().session.is_some()
     }
 
     /// A service connected: its session, which replaces any other. Calls
     /// the other pulled fail; calls still queued wait for this one.
     pub fn attach(&self) -> u64 {
-        let mut state = self.lock();
+        let mut state = self.state.lock();
         state.sessions = state.sessions.wrapping_add(1).max(1);
         let session = state.sessions;
         state.session = Some(session);
@@ -122,7 +149,7 @@ impl Bridge {
     /// The service of `session` went away: every call it had or would have
     /// had fails. Nothing when another session replaced it already.
     pub fn detach(&self, session: u64) {
-        let mut state = self.lock();
+        let mut state = self.state.lock();
         if state.session != Some(session) {
             return;
         }
@@ -131,7 +158,7 @@ impl Bridge {
             let _ = waiter.try_send(Err(restarted()));
         }
         for queued in state.queue.drain(..) {
-            let _ = queued.answer.try_send(Err(service_off()));
+            let _ = queued.answer.try_send(Err(off()));
         }
         drop(state);
         self.changed.notify_all();
@@ -140,7 +167,7 @@ impl Bridge {
     /// The next call for `session`, waiting up to `wait` for one.
     pub fn next(&self, session: u64, wait: Duration) -> Pulled {
         let deadline = Instant::now() + wait;
-        let mut state = self.lock();
+        let mut state = self.state.lock();
         loop {
             if state.session != Some(session) {
                 return Pulled::Detached;
@@ -154,22 +181,19 @@ impl Bridge {
                 state.pulled.insert(id, answer);
                 return Pulled::Call(envelope);
             }
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Pulled::Idle;
+            if self.changed.wait_until(&mut state, deadline).timed_out() {
+                return match state.session == Some(session) {
+                    true => Pulled::Idle,
+                    false => Pulled::Detached,
+                };
             }
-            state = self
-                .changed
-                .wait_timeout(state, left)
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
         }
     }
 
     /// `session`'s answer to call `id`; whether a caller still waited for
     /// it. A reply larger than [`MAX_REPLY`] fails the call instead.
     pub fn reply(&self, session: u64, id: u64, answer: Answer) -> bool {
-        let mut state = self.lock();
+        let mut state = self.state.lock();
         if state.session != Some(session) {
             return false;
         }
@@ -178,7 +202,8 @@ impl Bridge {
         };
         drop(state);
         let outcome = if answer.json.len().saturating_add(answer.binary.len()) > MAX_REPLY {
-            Err(Failure::failed(
+            Err(CallError::new(
+                CallErrorKind::TooLarge,
                 "the accessibility service's reply is too large",
             ))
         } else {
@@ -187,24 +212,25 @@ impl Bridge {
         waiter.try_send(outcome).is_ok()
     }
 
-    /// Ask the attached service to do `call`, waiting up to `wait` for its
-    /// answer. A call that runs out of time may still happen.
-    pub fn call(&self, call: &DeviceCall, wait: Duration) -> Result<Answer, Failure> {
+    /// Ask the attached service to do `call`, which must serialise as a JSON
+    /// object, waiting up to `wait` for its answer. A call that runs out of
+    /// time may still happen.
+    pub fn call<C: Serialize>(&self, call: &C, wait: Duration) -> Result<Answer, CallError> {
         let (answer, answered) = sync_channel(1);
         let id = {
-            let mut state = self.lock();
+            let mut state = self.state.lock();
             if state.session.is_none() {
-                return Err(service_off());
+                return Err(off());
             }
             if state.queue.len() >= MAX_QUEUED {
-                return Err(Failure::new(
-                    FailureKind::Busy,
+                return Err(CallError::new(
+                    CallErrorKind::Busy,
                     "the accessibility service has too many calls queued; try again",
                 ));
             }
-            state.calls = state.calls.wrapping_add(1);
-            let id = state.calls;
+            let id = state.calls.wrapping_add(1).max(1);
             let envelope = envelope(id, call)?;
+            state.calls = id;
             state.queue.push_back(Queued {
                 id,
                 envelope,
@@ -216,11 +242,11 @@ impl Bridge {
         match answered.recv_timeout(wait) {
             Ok(outcome) => outcome,
             Err(RecvTimeoutError::Timeout) => {
-                let mut state = self.lock();
+                let mut state = self.state.lock();
                 state.queue.retain(|queued| queued.id != id);
                 state.pulled.remove(&id);
-                Err(Failure::new(
-                    FailureKind::Timeout,
+                Err(CallError::new(
+                    CallErrorKind::Timeout,
                     format!(
                         "the accessibility service did not answer within {} s",
                         wait.as_secs()
@@ -233,12 +259,14 @@ impl Bridge {
     }
 }
 
-/// `call` as the service reads it: its fields, its `op` and its `id`.
-fn envelope(id: u64, call: &DeviceCall) -> Result<String, Failure> {
-    let mut value = serde_json::to_value(call)
-        .map_err(|e| Failure::failed(format!("the call does not encode: {e}")))?;
+/// `call` as the service reads it: its fields and its `id`.
+fn envelope<C: Serialize>(id: u64, call: &C) -> Result<String, CallError> {
+    let invalid =
+        |why: &dyn fmt::Display| CallError::new(CallErrorKind::Invalid, format!("the call {why}"));
+    let mut value =
+        serde_json::to_value(call).map_err(|e| invalid(&format_args!("does not encode: {e}")))?;
     let serde_json::Value::Object(fields) = &mut value else {
-        return Err(Failure::failed("a call encodes as an object"));
+        return Err(invalid(&"is not a JSON object"));
     };
     fields.insert("id".into(), id.into());
     Ok(value.to_string())
@@ -247,6 +275,8 @@ fn envelope(id: u64, call: &DeviceCall) -> Result<String, Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{Value, json};
+    use std::sync::Arc;
     use std::thread;
 
     fn answer(json: &str) -> Answer {
@@ -257,16 +287,16 @@ mod tests {
     }
 
     /// A service that answers every call with its `op`.
-    fn echo(bridge: Arc<Bridge>, session: u64) -> thread::JoinHandle<usize> {
+    fn echo(calls: Arc<Calls>, session: u64) -> thread::JoinHandle<usize> {
         thread::spawn(move || {
             let mut served = 0;
             loop {
-                match bridge.next(session, Duration::from_secs(5)) {
+                match calls.next(session, Duration::from_secs(5)) {
                     Pulled::Call(envelope) => {
-                        let call: serde_json::Value = serde_json::from_str(&envelope).unwrap();
+                        let call: Value = serde_json::from_str(&envelope).unwrap();
                         let id = call["id"].as_u64().unwrap();
                         let reply = format!(r#"{{"ok":{{"route":{}}}}}"#, call["op"]);
-                        assert!(bridge.reply(session, id, answer(&reply)));
+                        assert!(calls.reply(session, id, answer(&reply)));
                         served += 1;
                     }
                     Pulled::Idle => {}
@@ -278,115 +308,111 @@ mod tests {
 
     #[test]
     fn calls_reach_the_attached_service_and_its_answers_come_back() {
-        let bridge = Arc::new(Bridge::default());
-        assert_eq!(
-            bridge
-                .call(&DeviceCall::Info, Duration::from_secs(1))
-                .unwrap_err()
-                .kind,
-            FailureKind::PermissionDenied
-        );
-        let session = bridge.attach();
-        let worker = echo(Arc::clone(&bridge), session);
+        let calls = Arc::new(Calls::default());
+        let off = calls.call(&json!({"op": "info"}), Duration::from_secs(1));
+        assert_eq!(off.unwrap_err().kind, CallErrorKind::Off);
+        // A call is an object: nothing else can carry its id.
+        let session = calls.attach();
+        let scalar = calls.call(&7, Duration::from_secs(1));
+        assert_eq!(scalar.unwrap_err().kind, CallErrorKind::Invalid);
+        let worker = echo(Arc::clone(&calls), session);
         for _ in 0..3 {
-            let answer = bridge
-                .call(&DeviceCall::Windows, Duration::from_secs(5))
+            let answer = calls
+                .call(&json!({"op": "windows"}), Duration::from_secs(5))
                 .unwrap();
             assert_eq!(answer.json, br#"{"ok":{"route":"windows"}}"#);
         }
-        bridge.detach(session);
+        calls.detach(session);
         assert_eq!(worker.join().unwrap(), 3);
-        assert!(!bridge.attached());
+        assert!(!calls.attached());
     }
 
     #[test]
     fn a_newer_session_replaces_the_old_one_and_fails_what_it_held() {
-        let bridge = Arc::new(Bridge::default());
-        let old = bridge.attach();
+        let calls = Arc::new(Calls::default());
+        let old = calls.attach();
         let caller = thread::spawn({
-            let bridge = Arc::clone(&bridge);
-            move || bridge.call(&DeviceCall::Info, Duration::from_secs(5))
+            let calls = Arc::clone(&calls);
+            move || calls.call(&json!({"op": "info"}), Duration::from_secs(5))
         });
         // The old session pulls the call and never answers it.
-        let Pulled::Call(envelope) = bridge.next(old, Duration::from_secs(5)) else {
+        let Pulled::Call(envelope) = calls.next(old, Duration::from_secs(5)) else {
             panic!("the call was not queued");
         };
-        assert!(envelope.contains(r#""op":"info""#) && envelope.contains(r#""id":1"#));
-        let new = bridge.attach();
+        let pulled: Value = serde_json::from_str(&envelope).unwrap();
+        assert_eq!((&pulled["op"], &pulled["id"]), (&json!("info"), &json!(1)));
+        let new = calls.attach();
         assert_eq!(
             caller.join().unwrap().unwrap_err().kind,
-            FailureKind::Failed
+            CallErrorKind::Restarted
         );
-        assert_eq!(bridge.next(old, Duration::ZERO), Pulled::Detached);
-        assert!(!bridge.reply(old, 1, answer("{}")));
+        assert_eq!(calls.next(old, Duration::ZERO), Pulled::Detached);
+        assert!(!calls.reply(old, 1, answer("{}")));
         // The old session's detach does not detach the new one.
-        bridge.detach(old);
-        assert!(bridge.attached());
-        assert_eq!(bridge.next(new, Duration::ZERO), Pulled::Idle);
+        calls.detach(old);
+        assert!(calls.attached());
+        assert_eq!(calls.next(new, Duration::ZERO), Pulled::Idle);
     }
 
     #[test]
     fn a_call_that_runs_out_of_time_is_withdrawn() {
-        let bridge = Arc::new(Bridge::default());
-        let session = bridge.attach();
-        let failure = bridge
-            .call(&DeviceCall::Info, Duration::from_millis(20))
+        let calls = Arc::new(Calls::default());
+        let session = calls.attach();
+        let failure = calls
+            .call(&json!({"op": "info"}), Duration::from_millis(20))
             .unwrap_err();
-        assert_eq!(failure.kind, FailureKind::Timeout);
+        assert_eq!(failure.kind, CallErrorKind::Timeout);
         // Nothing is left for the service to pull, and a late answer to a
         // pulled call that timed out reaches nobody.
-        assert_eq!(bridge.next(session, Duration::ZERO), Pulled::Idle);
+        assert_eq!(calls.next(session, Duration::ZERO), Pulled::Idle);
         let caller = thread::spawn({
-            let bridge = Arc::clone(&bridge);
-            move || bridge.call(&DeviceCall::Info, Duration::from_millis(200))
+            let calls = Arc::clone(&calls);
+            move || calls.call(&json!({"op": "info"}), Duration::from_millis(200))
         });
-        let Pulled::Call(_) = bridge.next(session, Duration::from_secs(5)) else {
+        let Pulled::Call(_) = calls.next(session, Duration::from_secs(5)) else {
             panic!("the call was not queued");
         };
         assert_eq!(
             caller.join().unwrap().unwrap_err().kind,
-            FailureKind::Timeout
+            CallErrorKind::Timeout
         );
-        assert!(!bridge.reply(session, 2, answer("{}")));
+        assert!(!calls.reply(session, 2, answer("{}")));
     }
 
     #[test]
     fn detaching_fails_queued_calls_and_oversized_replies_fail_theirs() {
-        let bridge = Arc::new(Bridge::default());
-        let session = bridge.attach();
+        let calls = Arc::new(Calls::default());
+        let session = calls.attach();
         let caller = thread::spawn({
-            let bridge = Arc::clone(&bridge);
-            move || bridge.call(&DeviceCall::Info, Duration::from_secs(5))
+            let calls = Arc::clone(&calls);
+            move || calls.call(&json!({"op": "info"}), Duration::from_secs(5))
         });
         // Wait until it is queued, then go away without pulling it.
-        while bridge.lock().queue.is_empty() {
+        while calls.state.lock().queue.is_empty() {
             thread::yield_now();
         }
-        bridge.detach(session);
-        assert_eq!(
-            caller.join().unwrap().unwrap_err().kind,
-            FailureKind::PermissionDenied
-        );
+        calls.detach(session);
+        assert_eq!(caller.join().unwrap().unwrap_err().kind, CallErrorKind::Off);
 
-        let session = bridge.attach();
+        let session = calls.attach();
         let caller = thread::spawn({
-            let bridge = Arc::clone(&bridge);
-            move || bridge.call(&DeviceCall::Info, Duration::from_secs(5))
+            let calls = Arc::clone(&calls);
+            move || calls.call(&json!({"op": "info"}), Duration::from_secs(5))
         });
-        let Pulled::Call(envelope) = bridge.next(session, Duration::from_secs(5)) else {
+        let Pulled::Call(envelope) = calls.next(session, Duration::from_secs(5)) else {
             panic!("the call was not queued");
         };
-        let id = serde_json::from_str::<serde_json::Value>(&envelope).unwrap()["id"]
+        let id = serde_json::from_str::<Value>(&envelope).unwrap()["id"]
             .as_u64()
             .unwrap();
         let huge = Answer {
             json: b"{}".to_vec(),
             binary: vec![0; MAX_REPLY],
         };
-        assert!(bridge.reply(session, id, huge));
+        assert!(calls.reply(session, id, huge));
         assert_eq!(
             caller.join().unwrap().unwrap_err().kind,
-            FailureKind::Failed
+            CallErrorKind::TooLarge
         );
     }
 }
