@@ -33,6 +33,7 @@ jobs:
       flutter: ${{ steps.filter.outputs.flutter }}
       node: ${{ steps.filter.outputs.node }}
       android: ${{ steps.filter.outputs.android }}
+      android_app: ${{ steps.filter.outputs.android_app }}
       linux: ${{ steps.filter.outputs.linux }}
       apple: ${{ steps.filter.outputs.apple }}
     steps:
@@ -66,6 +67,7 @@ jobs:
             echo "flutter=true" >> "$GITHUB_OUTPUT"
             echo "node=true" >> "$GITHUB_OUTPUT"
             echo "android=true" >> "$GITHUB_OUTPUT"
+            echo "android_app=true" >> "$GITHUB_OUTPUT"
             echo "linux=true" >> "$GITHUB_OUTPUT"
             echo "apple=true" >> "$GITHUB_OUTPUT"
             exit 0
@@ -79,6 +81,8 @@ jobs:
           flutter=false
           node=false
           android=false
+          # The Kotlin itself: what the emulator job runs.
+          android_app=false
           linux=false
           apple=false
           while IFS= read -r file; do
@@ -93,7 +97,7 @@ jobs:
               # The plugin set is part of the Gradle, the Linux and the Xcode
               # builds.
               ui/pubspec.yaml|ui/pubspec.lock) flutter=true; android=true; linux=true; apple=true ;;
-              ui/android/*) flutter=true; android=true ;;
+              ui/android/*) flutter=true; android=true; android_app=true ;;
               # The Linux runner and its GStreamer video module.
               ui/linux/*|scripts/build/check-linux-bundle.sh|scripts/test/linux-desktop-video.sh) flutter=true; linux=true ;;
               # The Apple runners and the video decoder they share.
@@ -113,6 +117,10 @@ jobs:
               # The JNI layer and the Linux video module pull their video
               # units from these crates.
               crates/pb-mapper-desktop*/*) rust=true; android=true; linux=true ;;
+              # The Android app's hosts: the bridge its services drain, and
+              # the computer-use host over it, which only the Android build
+              # of the FFI compiles as a host's backend.
+              crates/pb-mapper-android-bridge/*|crates/pb-mapper-computer-android/*|crates/pb-mapper-computer-host/*|crates/pb-mapper-computer-backend/*|crates/pb-mapper-computer-shell/*|crates/pb-mapper-computer-proto/*) rust=true; android=true ;;
               crates/*|src/*|tests/*|examples/*) rust=true ;;
               # The addon is built from this workspace, and `bun run
               # build:release` consumes the root `release-node` profile — a
@@ -132,7 +140,7 @@ jobs:
               # the unanchored entry above only ever catches the root manifest.
               */Cargo.toml|*/Cargo.lock) rust=true ;;
               # A change to this workflow has to prove itself on every job.
-              .github/workflows/syntax-check.yml) rust=true; flutter=true; node=true; android=true; linux=true; apple=true ;;
+              .github/workflows/syntax-check.yml) rust=true; flutter=true; node=true; android=true; android_app=true; linux=true; apple=true ;;
             esac
           done <<< "$changed"
 
@@ -140,12 +148,14 @@ jobs:
           echo "flutter=$flutter"
           echo "node=$node"
           echo "android=$android"
+          echo "android_app=$android_app"
           echo "linux=$linux"
           echo "apple=$apple"
           echo "rust=$rust" >> "$GITHUB_OUTPUT"
           echo "flutter=$flutter" >> "$GITHUB_OUTPUT"
           echo "node=$node" >> "$GITHUB_OUTPUT"
           echo "android=$android" >> "$GITHUB_OUTPUT"
+          echo "android_app=$android_app" >> "$GITHUB_OUTPUT"
           echo "linux=$linux" >> "$GITHUB_OUTPUT"
           echo "apple=$apple" >> "$GITHUB_OUTPUT"
 
@@ -467,6 +477,62 @@ jobs:
       - name: Run the Android unit tests
         working-directory: ui/android
         run: ./gradlew :app:testDebugUnitTest
+
+  # The phone's screen pipeline on a real Android: the GL that draws each
+  # picture into a MediaCodec encoder's surface and reads a still back
+  # (ScreenGl, ScreenEncoder), run as instrumented tests on an emulator.
+  # No device was at hand when it was written, and a JVM test cannot call
+  # EGL or MediaCodec; the emulator's are Android's own, with its software
+  # encoder. Only for changes to the Kotlin: it boots an emulator.
+  android-emulator:
+    needs: changes
+    if: needs.changes.outputs.android_app == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.44.9
+          channel: "stable"
+          cache: true
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      # The emulator needs hardware virtualisation, which the runner has
+      # but does not open to its user.
+      - name: Open KVM to the runner
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Generate the Gradle wrapper
+        working-directory: ui
+        run: |
+          flutter pub get
+          flutter build apk --config-only
+
+      - name: Run the screen pipeline on an emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: default
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          working-directory: ui/android
+          script: ./gradlew :app:connectedDebugAndroidTest
 
   # The Linux runner and its GStreamer video module (ui/linux), which nothing
   # else compiles before a release tag, on the image release-ui builds on:
