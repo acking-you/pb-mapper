@@ -18,17 +18,22 @@ TextStyle? buttonLabel(
 
 /// Why this computer cannot share its desktop, as Rust says it ([reason]:
 /// `platform`, `media_foundation_missing`, `no_display` or
-/// `permission_missing`), in words; [phone] where a phone views and
-/// controls but is never controlled.
+/// `permission_missing`), in words. On [platform] Android that is its
+/// version, below 11; an iPhone or iPad views and controls but is never
+/// controlled.
 String hostUnsupportedText(
   AppLocalizations l10n,
   String? reason, {
-  bool phone = false,
+  TargetPlatform? platform,
 }) => switch (reason) {
   'media_foundation_missing' => l10n.hostNeedsMediaFoundation,
   'no_display' => l10n.hostNoDisplay,
   'permission_missing' => l10n.hostPermissionMissing,
-  _ => phone ? l10n.remoteMobileHostNote : l10n.hostUnsupported,
+  _ => switch (platform) {
+    TargetPlatform.android => l10n.remoteAndroidHostNote,
+    TargetPlatform.iOS => l10n.remoteIosHostNote,
+    _ => l10n.hostUnsupported,
+  },
 };
 
 /// An invitation as the page may show it: its format, the first and last

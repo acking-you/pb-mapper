@@ -1402,6 +1402,66 @@ void main() {
   );
 
   testWidgets(
+    "toward an Android phone the touch viewer's Shortcuts are the phone's "
+    'navigation, and its gesture sheet says what the mouse becomes there',
+    (tester) async {
+      _size(tester, const Size(844, 390));
+      final api = FakeDesktopApi();
+      final store = DesktopStore(api);
+      final demand = store.demand(DesktopDemand.viewer);
+      await store.connect(_target);
+      api.viewerStatusValue = liveStatus(
+        controlling: true,
+        capabilities: const ['os_android', 'lock'],
+      );
+      await tester.pump(const Duration(milliseconds: 500));
+      final prefs = ViewerPrefs(persist: false);
+      await prefs.setGestureSheetSeen(true);
+      await tester.pumpWidget(
+        _app(
+          TouchViewer(
+            desktop: store,
+            prefs: prefs,
+            title: 'Pixel',
+            onBack: () {},
+          ),
+        ),
+      );
+      await tester.pump(kHintDuration);
+
+      await tester.tap(find.byKey(const Key('touch-shortcuts')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('shortcut-start')), findsNothing);
+      expect(find.byKey(const Key('shortcut-back')), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('shortcut-home')),
+        60,
+        scrollable: find.byType(Scrollable).last,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('shortcut-home')));
+      await tester.pumpAndSettle();
+      expect(
+        [
+          for (final e in api.argsOf('input').last['inputs']! as List)
+            ViewerHarness.describe(e as Map),
+        ],
+        ['meta↓', 'h↓', 'h↑', 'meta↑'],
+      );
+
+      await tester.longPress(find.byKey(const Key('touch-mode-toggle')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('gesture-android-host')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      demand.dispose();
+      store.dispose();
+      await tester.pump(const Duration(seconds: 1));
+    },
+  );
+
+  testWidgets(
     'the virtual mouse follows its grip however many moves a frame brings',
     (tester) async {
       _size(tester, const Size(844, 390));

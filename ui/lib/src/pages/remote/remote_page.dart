@@ -38,7 +38,7 @@ class _RemotePageState extends State<RemotePage> {
   /// The store polls the host for this page while it is mounted, where this
   /// device can host.
   DesktopDemandHandle? _demand;
-  bool _hostUnsupported = false, _hasComputers = false;
+  bool _hostUnsupported = false, _hasComputers = false, _phone = false;
 
   /// Why this computer cannot host, as Rust says it.
   String? _unsupportedReason;
@@ -82,7 +82,8 @@ class _RemotePageState extends State<RemotePage> {
     final reason = host.unsupportedReason;
     if (unsupported == _hostUnsupported &&
         any == _hasComputers &&
-        reason == _unsupportedReason) {
+        reason == _unsupportedReason &&
+        host.phone == _phone) {
       return;
     }
     if (!mounted) return;
@@ -90,6 +91,7 @@ class _RemotePageState extends State<RemotePage> {
       _hostUnsupported = unsupported;
       _hasComputers = any;
       _unsupportedReason = reason;
+      _phone = host.phone;
     });
   }
 
@@ -179,12 +181,22 @@ class _RemotePageState extends State<RemotePage> {
     },
   );
 
+  /// A narrow window leads with this computer; a phone, which mostly views
+  /// others, leads with them, and its own card follows, where a phone that
+  /// cannot share says why.
   Widget _compact() => ListView(
     key: const PageStorageKey('remote-page'),
     padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
     children: [
-      if (!_hostUnsupported) ...[const HostCard(), const SizedBox(height: 12)],
+      if (!_hostUnsupported && !_phone) ...[
+        const HostCard(),
+        const SizedBox(height: 12),
+      ],
       const CompactComputerList(),
+      if (!_hostUnsupported && _phone) ...[
+        const SizedBox(height: 16),
+        const HostCard(),
+      ],
       if (_hostUnsupported) ...[
         const SizedBox(height: 12),
         _HostUnsupportedNote(_unsupportedReason),
@@ -196,8 +208,8 @@ class _RemotePageState extends State<RemotePage> {
 
 /// Why there is no host card, as Rust says it ([reason]): Windows shares
 /// only where Media Foundation is installed and a display is there, macOS
-/// from 12.3; on another platform, phones view and control but are not
-/// controlled, and Linux cannot share yet.
+/// from 12.3, Android from 11; an iPhone or iPad views and controls but is
+/// not controlled, and Linux cannot share yet.
 class _HostUnsupportedNote extends StatelessWidget {
   const _HostUnsupportedNote(this.reason);
 
@@ -209,10 +221,10 @@ class _HostUnsupportedNote extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final scheme = Theme.of(context).colorScheme;
+    final platform = defaultTargetPlatform;
     final phone =
-        defaultTargetPlatform == TargetPlatform.android ||
-        defaultTargetPlatform == TargetPlatform.iOS;
-    final note = hostUnsupportedText(l10n, reason, phone: phone);
+        platform == TargetPlatform.android || platform == TargetPlatform.iOS;
+    final note = hostUnsupportedText(l10n, reason, platform: platform);
     final style = TextStyle(fontSize: 12.5, color: quietText(scheme));
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 4),

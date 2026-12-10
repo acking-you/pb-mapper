@@ -39,12 +39,30 @@ enum RemoteShortcut {
   refresh,
 
   /// Releases every key and button this viewer holds on the host.
-  releaseKeys;
+  releaseKeys,
+
+  /// An Android phone's navigation, which its host turns into the system's
+  /// own actions: Back is a tap of Esc, Home Meta + H, Recent apps
+  /// Alt + Tab, and the notification shade Meta + N. None elsewhere.
+  back,
+  home,
+  recents,
+  notifications;
 
   /// The keys that name it on the host's keyboard, in the order they go
   /// down. Empty where the host has no such shortcut, which the menu then
-  /// leaves out, and for the entries that are not keys.
-  List<RemoteKey> keys({bool appleHost = false}) => appleHost
+  /// leaves out, and for the entries that are not keys. An Android phone
+  /// ([androidHost]) has its navigation and nothing of a desktop's.
+  List<RemoteKey> keys({bool appleHost = false, bool androidHost = false}) =>
+      androidHost
+      ? switch (this) {
+          back => const [RemoteKey.escape],
+          home => const [RemoteKey.meta, RemoteKey.h],
+          recents => const [RemoteKey.alt, RemoteKey.tab],
+          notifications => const [RemoteKey.meta, RemoteKey.n],
+          _ => const [],
+        }
+      : appleHost
       ? switch (this) {
           switchWindow => const [RemoteKey.meta, RemoteKey.tab],
           taskManager => const [
@@ -55,7 +73,7 @@ enum RemoteShortcut {
           startMenu => const [RemoteKey.meta, RemoteKey.space],
           switchInputMethod => const [RemoteKey.control, RemoteKey.space],
           lock => const [RemoteKey.control, RemoteKey.meta, RemoteKey.q],
-          showDesktop || ctrlAltDel || refresh || releaseKeys => const [],
+          _ => const [],
         }
       : switch (this) {
           showDesktop => const [RemoteKey.meta, RemoteKey.d],
@@ -73,16 +91,17 @@ enum RemoteShortcut {
             RemoteKey.alt,
             RemoteKey.delete,
           ],
-          refresh || releaseKeys => const [],
+          _ => const [],
         };
 
   /// The keys a chord presses on the host, in order; released in reverse.
   /// Empty for the entries that are not chords. They name the host's keys,
   /// so no modifier swap applies.
-  List<RemoteKey> chord({bool appleHost = false}) => switch (this) {
-    lock || ctrlAltDel || refresh || releaseKeys => const [],
-    _ => keys(appleHost: appleHost),
-  };
+  List<RemoteKey> chord({bool appleHost = false, bool androidHost = false}) =>
+      switch (this) {
+        lock || ctrlAltDel || refresh || releaseKeys => const [],
+        _ => keys(appleHost: appleHost, androidHost: androidHost),
+      };
 }
 
 /// [key] as the host's keyboard names it: Win, Alt and Ctrl on Windows, ⌘,

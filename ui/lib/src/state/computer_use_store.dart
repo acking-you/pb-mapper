@@ -27,17 +27,22 @@ enum ComputerUseAction {
 /// it). While the page is on screen ([watch]) it is also read on a clock,
 /// for whether agents are connected to each computer, which no event
 /// announces. On Android agents may use the phone itself, through the app's
-/// accessibility service; on iOS there is nothing for agents, and nothing is
-/// asked.
+/// accessibility service, whether or not its screen is shared; on iOS there
+/// is nothing for agents, and nothing is asked.
 class ComputerUseStore extends ChangeNotifier {
+  /// [unlockVault] runs before what agents were let use is restored: on
+  /// Android it unlocks the vault whose key seals the phone's identity, so
+  /// the phone's agent invitation stays the same across restarts.
   ComputerUseStore({
     required this.api,
     required Stream<StateChange> changes,
     required ValueListenable<DesktopHostView> hostView,
     this.interval = const Duration(seconds: 10),
     bool? platformSupported,
+    Future<void> Function()? unlockVault,
   }) : _changes = changes,
        _hostView = hostView,
+       _unlockVault = unlockVault,
        platformSupported = platformSupported ?? _platform();
 
   static bool _platform() =>
@@ -50,6 +55,7 @@ class ComputerUseStore extends ChangeNotifier {
   final ComputerUseApi api;
   final Stream<StateChange> _changes;
   final ValueListenable<DesktopHostView> _hostView;
+  final Future<void> Function()? _unlockVault;
 
   /// How often the status is read while something shows it.
   final Duration interval;
@@ -116,6 +122,13 @@ class ComputerUseStore extends ChangeNotifier {
     }, (_) => unawaited(refresh()));
     _hostKey = _keyOf(_hostView.value);
     _hostView.addListener(_onHostView);
+    try {
+      await _unlockVault?.call();
+    } catch (error) {
+      // Restored under an identity of this run's, then.
+      debugPrint('The vault did not unlock: $error');
+    }
+    if (_disposed) return;
     try {
       final restored = await api.computerUseRestore();
       if (_disposed) return;

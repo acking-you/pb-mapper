@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pb_mapper_ui/src/ffi/desktop_api.dart';
-import 'package:pb_mapper_ui/src/pages/remote/agents/phone_settings.dart';
 import 'package:pb_mapper_ui/src/pages/remote/remote_page.dart';
 import 'package:pb_mapper_ui/src/shell/app_scope.dart';
 import 'package:pb_mapper_ui/src/state/remote_computers.dart';
@@ -14,6 +13,7 @@ import 'package:toastification/toastification.dart' show toastification;
 import 'fake_computer_use.dart';
 import 'fake_desktop_api.dart';
 import 'fake_pb_mapper_api.dart';
+import 'fake_phone.dart';
 import 'fake_remote_computer_vault.dart';
 import 'support.dart';
 
@@ -469,16 +469,8 @@ void main() {
 
   testWidgets('a phone is let to agents through its accessibility service, '
       'and the card leads the way to turning that on', (tester) async {
-    final opened = <String>[];
-    final messenger = tester.binding.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(PhoneSettings.channel, (call) async {
-      opened.add(call.method);
-      return true;
-    });
-    addTearDown(
-      () => messenger.setMockMethodCallHandler(PhoneSettings.channel, null),
-    );
-    final api = FakePbMapperApi();
+    final api = FakePhoneApi();
+    final phone = FakePhone(api.desktop)..install();
     api.desktop.computerUse.supportPhone();
     await pumpApp(tester, api, page: AppPage.remote, size: _tall);
     // The phone alone: no endpoint here, no computers to add.
@@ -494,18 +486,21 @@ void main() {
     expect(_key('agents-accessibility-off'), findsOneWidget);
     await _tap(tester, 'agents-accessibility-open');
     await _tap(tester, 'agents-accessibility-app-info');
-    expect(opened, ['accessibility', 'appInfo']);
+    expect(phone.calls, ['accessibility', 'appInfo']);
 
-    // Turned on in Settings: back in the app, the notice goes.
-    api.desktop.computerUse.accessibility = true;
+    // Turned on in Settings: back in the app, the notice goes, and the
+    // phone's own card lets viewers control it too.
+    expect(_key('host-accessibility-off'), findsOneWidget);
+    api.desktop.accessibility = true;
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await settle(tester);
     expect(_key('agents-accessibility-off'), findsNothing);
+    expect(_key('host-accessibility-off'), findsNothing);
     await finish(tester);
 
-    // A phone's width, in Chinese, with everything the card can show.
-    final narrow = FakePbMapperApi();
+    // A phone's width, in Chinese, with everything the cards can show.
+    final narrow = FakePhoneApi();
     narrow.desktop.computerUse
       ..supportPhone()
       ..hostEnabled = true;

@@ -494,7 +494,7 @@ List<ViewerMenuEntry> _qualityItems(AppLocalizations l10n, ViewerActions a) => [
 
 /// How this computer's keyboard reaches the remote one, chosen for that
 /// computer: whose input method types, and, where exactly one of the two
-/// is a Mac, whether Ctrl and Cmd trade places.
+/// is a Mac and the other no phone, whether Ctrl and Cmd trade places.
 List<ViewerMenuEntry> _keyboardItems(AppLocalizations l10n, ViewerActions a) {
   final input = a.input;
   final keyboard = input.keyboard;
@@ -529,7 +529,7 @@ List<ViewerMenuEntry> _keyboardItems(AppLocalizations l10n, ViewerActions a) {
           ),
       ],
     ),
-    if (RemoteInput.appleViewer != input.appleHost)
+    if (!input.androidHost && RemoteInput.appleViewer != input.appleHost)
       ViewerMenuItem(
         key: const Key('keyboard-swap'),
         label: RemoteInput.appleViewer
@@ -546,7 +546,9 @@ List<ViewerMenuEntry> _keyboardItems(AppLocalizations l10n, ViewerActions a) {
 /// latch. Each is the host's own, named as its keyboard names it, and one
 /// the host has none for is left out. Ctrl+Alt+Del is shown on Windows and
 /// never enabled: it cannot be injected. The keyboard's own choices lead.
+/// An Android phone gets its navigation instead ([_phoneShortcuts]).
 List<ViewerMenuEntry> shortcutsMenu(AppLocalizations l10n, ViewerActions a) {
+  if (a.input.androidHost) return _phoneShortcuts(l10n, a);
   final ready = a.input.ready.value;
   final apple = a.input.appleHost;
   final lockable = a.desktop.session.value.capabilities.contains('lock');
@@ -603,6 +605,43 @@ List<ViewerMenuEntry> shortcutsMenu(AppLocalizations l10n, ViewerActions a) {
         onSelected: () {},
       ),
     ],
+    const ViewerMenuDivider(),
+    ..._refreshAndRelease(l10n, a),
+  ];
+}
+
+/// An Android phone's navigation, which its host turns into the system's
+/// own actions, named by what they do rather than by the keys that carry
+/// them; Lock where the phone offers it. Nothing of a desktop's.
+List<ViewerMenuEntry> _phoneShortcuts(AppLocalizations l10n, ViewerActions a) {
+  final ready = a.input.ready.value;
+  final lockable = a.desktop.session.value.capabilities.contains('lock');
+  return [
+    ..._keyboardItems(l10n, a),
+    const ViewerMenuDivider(),
+    for (final (s, key, label) in [
+      (RemoteShortcut.back, 'shortcut-back', l10n.shortcutBack),
+      (RemoteShortcut.home, 'shortcut-home', l10n.shortcutHome),
+      (RemoteShortcut.recents, 'shortcut-recents', l10n.shortcutRecents),
+      (
+        RemoteShortcut.notifications,
+        'shortcut-notifications',
+        l10n.shortcutNotifications,
+      ),
+    ])
+      ViewerMenuItem(
+        key: Key(key),
+        label: label,
+        enabled: ready,
+        onSelected: () => a.input.shortcut(s),
+      ),
+    if (lockable)
+      ViewerMenuItem(
+        key: const Key('shortcut-lock'),
+        label: l10n.shortcutLockPhone,
+        enabled: ready,
+        onSelected: () => a.input.shortcut(RemoteShortcut.lock),
+      ),
     const ViewerMenuDivider(),
     ..._refreshAndRelease(l10n, a),
   ];

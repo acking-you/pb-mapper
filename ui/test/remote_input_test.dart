@@ -739,6 +739,97 @@ void main() {
     },
   );
 
+  testWidgets(
+    'the Shortcuts menu gives an Android phone its navigation, never a '
+    'desktop’s chords, and Ctrl and Cmd never trade places toward it',
+    (tester) async {
+      final l10n = AppLocalizationsEn();
+      final prefs = ViewerPrefs(persist: false);
+      Map<String, ViewerMenuItem> menu(ViewerHarness h) => {
+        for (final item in shortcutsMenu(
+          l10n,
+          ViewerActions(
+            desktop: h.store,
+            input: h.input,
+            prefs: prefs,
+            viewport: h.viewport,
+            onDisconnect: () async {},
+            onQuality: (_) {},
+            onResolution: (_) {},
+            onMaxFps: (_) {},
+            onTypeText: () {},
+            onDisplayMode: (_) {},
+          ),
+        ).whereType<ViewerMenuItem>())
+          (item.key as ValueKey<String>).value: item,
+      };
+      const navigation = [
+        'shortcut-back',
+        'shortcut-home',
+        'shortcut-recents',
+        'shortcut-notifications',
+      ];
+      const desktopOnly = [
+        'shortcut-show-desktop',
+        'shortcut-switch-window',
+        'shortcut-task-manager',
+        'shortcut-start',
+        'shortcut-input-method',
+        'shortcut-cad',
+        'keyboard-swap',
+      ];
+
+      // From a Mac, which would trade Ctrl and Cmd toward any computer.
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      try {
+        final phone = await ViewerHarness.live(
+          tester,
+          capabilities: const ['os_android', 'lock'],
+        );
+        expect(phone.input.swapsModifiers, isFalse);
+        phone.input.keyboard = const KeyboardSettings(swap: true);
+        expect(phone.input.swapsModifiers, isFalse);
+        final items = menu(phone);
+        for (final key in desktopOnly) {
+          expect(items.keys, isNot(contains(key)), reason: key);
+        }
+        for (final key in [...navigation, 'shortcut-lock']) {
+          items[key]!.onSelected();
+        }
+        // Each the chord the phone's host turns into the system's action,
+        // and Lock its own command.
+        expect(phone.sent(), [
+          ['escape↓', 'escape↑'],
+          ['meta↓', 'h↓', 'h↑', 'meta↑'],
+          ['alt↓', 'tab↓', 'tab↑', 'alt↑'],
+          ['meta↓', 'n↓', 'n↑', 'meta↑'],
+          ['lock'],
+        ]);
+        phone.dispose();
+
+        // A phone that cannot lock offers no Lock.
+        final unlockable = await ViewerHarness.live(
+          tester,
+          capabilities: const ['os_android'],
+        );
+        expect(menu(unlockable).keys, isNot(contains('shortcut-lock')));
+        expect(menu(unlockable).keys, containsAll(navigation));
+        unlockable.dispose();
+
+        // A Windows computer keeps its own menu.
+        final windows = await ViewerHarness.live(
+          tester,
+          capabilities: const ['os_windows'],
+        );
+        expect(menu(windows).keys, containsAll(desktopOnly));
+        expect(menu(windows).keys, isNot(contains('shortcut-back')));
+        windows.dispose();
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    },
+  );
+
   test('AltGr arrives as Control + Alt and types a character of its own', () {
     final altGr = KeyDownEvent(
       physicalKey: PhysicalKeyboardKey.keyQ,

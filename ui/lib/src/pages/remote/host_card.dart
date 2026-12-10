@@ -8,6 +8,7 @@ import 'package:pb_mapper_ui/src/common/app_toast.dart';
 import 'package:pb_mapper_ui/src/common/l10n_extension.dart';
 import 'package:pb_mapper_ui/src/common/permission_card.dart';
 import 'package:pb_mapper_ui/src/pages/remote/invite_qr.dart';
+import 'package:pb_mapper_ui/src/pages/remote/phone_widgets.dart';
 import 'package:pb_mapper_ui/src/pages/remote/remote_format.dart';
 import 'package:pb_mapper_ui/src/shell/app_scope.dart';
 import 'package:pb_mapper_ui/src/shell/sharing_indicator.dart';
@@ -57,7 +58,8 @@ String defaultServiceName(String hostname) {
 final _serviceSuffix = RegExp(r'^[A-Za-z0-9._:-]{1,120}$');
 
 /// This computer as a host (HostSetup, Main): the setup steps until it is
-/// enabled, then its invitation, who is viewing, and how it shares. It
+/// enabled, then its invitation, who is viewing, and how it shares. An
+/// Android phone has a setup of its own, since Android asks each time. It
 /// listens to the host value alone.
 class HostCard extends StatelessWidget {
   const HostCard({super.key});
@@ -72,7 +74,8 @@ class HostCard extends StatelessWidget {
         HostCardPhase.unsupported => const SizedBox.shrink(),
         HostCardPhase.notEnabled ||
         HostCardPhase.enabling ||
-        HostCardPhase.restarting => _SetupCard(view: v),
+        HostCardPhase.restarting =>
+          v.phone ? _PhoneSetupCard(view: v) : _SetupCard(view: v),
         HostCardPhase.sharing || HostCardPhase.paused => _SharingCard(view: v),
       },
     );
@@ -108,13 +111,14 @@ class _Card extends StatelessWidget {
 }
 
 /// The card's first row: the computer's tile, its title and a line under
-/// it, and a status pill.
+/// it, and a status pill. A [phone] is named and drawn as one.
 class _HostHeader extends StatelessWidget {
   const _HostHeader({
     required this.active,
     required this.subtitle,
     this.monoSubtitle = false,
     this.trailing,
+    this.phone = false,
   });
 
   /// Blue: this computer is shared, or can resume sharing.
@@ -122,6 +126,7 @@ class _HostHeader extends StatelessWidget {
   final String subtitle;
   final bool monoSubtitle;
   final Widget? trailing;
+  final bool phone;
 
   @override
   Widget build(BuildContext context) {
@@ -136,7 +141,7 @@ class _HostHeader extends StatelessWidget {
             borderRadius: BorderRadius.circular(12),
           ),
           child: Icon(
-            AppIcons.remoteLarge,
+            phone ? AppIcons.phoneLarge : AppIcons.remoteLarge,
             size: AppIconSize.tile,
             color: active ? signalColor(scheme) : scheme.onSurfaceVariant,
           ),
@@ -147,7 +152,9 @@ class _HostHeader extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                context.l10n.hostThisComputer,
+                phone
+                    ? context.l10n.hostThisPhone
+                    : context.l10n.hostThisComputer,
                 style: const TextStyle(
                   fontSize: 17,
                   fontWeight: FontWeight.w600,
@@ -251,7 +258,11 @@ String _hostErrorText(
     'HELPER_MISSING' => reinstall(l10n.hostErrorHelperMissing(install)),
     'HELPER_UNVERIFIED' => reinstall(l10n.hostErrorHelperUnverified(install)),
     'HELPER_OTHER_OWNER' => l10n.hostErrorHelperOtherOwner,
-    'PERMISSION_MISSING' => l10n.hostPermissionMissing,
+    // On a phone: Android's consent went before the host started.
+    'PERMISSION_MISSING' =>
+      view.phone
+          ? l10n.phoneSharePermissionMissing
+          : l10n.hostPermissionMissing,
     'HELPER_STOPPED' => l10n.hostErrorHelperStopped(
       setup ? l10n.hostEnable : '${l10n.more} › ${l10n.hostHelperDisable}',
     ),
@@ -259,13 +270,18 @@ String _hostErrorText(
   };
 }
 
-/// Revokes the invitation once the user confirms it.
-Future<void> _revoke(BuildContext context, DesktopStore desktop) async {
+/// Revokes the invitation once the user confirms it. A [phone]'s one
+/// identity serves its shared screen and its agents: both invitations go.
+Future<void> _revoke(
+  BuildContext context,
+  DesktopStore desktop, {
+  bool phone = false,
+}) async {
   final l10n = context.l10n;
   final yes = await confirmDestructive(
     context,
     title: l10n.hostRevokeConfirmTitle,
-    body: l10n.hostRevokeConfirmBody,
+    body: phone ? l10n.phoneRevokeConfirmBody : l10n.hostRevokeConfirmBody,
     action: l10n.hostRevokeAction,
   );
   if (yes) await desktop.revokeTrust();
@@ -280,10 +296,11 @@ class _LoadingCard extends StatelessWidget {
     padding: 24,
     gap: 20,
     children: [
-      const _HostHeader(
+      _HostHeader(
         active: false,
         subtitle: '',
-        trailing: SizedBox.square(
+        phone: view.phone,
+        trailing: const SizedBox.square(
           dimension: 16,
           child: CircularProgressIndicator(strokeWidth: 2),
         ),
@@ -460,6 +477,148 @@ class _SetupCardState extends State<_SetupCard> {
                     style: TextStyle(fontSize: 13, color: quietText(scheme)),
                   ),
                 ],
+              ),
+            ],
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+/// A phone's setup (Android): what sharing it means, who may control it,
+/// and the one action, which asks Android first. No display to pick, no
+/// service to set up and nothing remembered: Android asks each time, and
+/// shows that the screen is shared until it stops. Control needs the app's
+/// accessibility service; without it the phone can be watched, and a
+/// notice leads the way to it.
+class _PhoneSetupCard extends StatefulWidget {
+  const _PhoneSetupCard({required this.view});
+  final DesktopHostView view;
+
+  @override
+  State<_PhoneSetupCard> createState() => _PhoneSetupCardState();
+}
+
+class _PhoneSetupCardState extends State<_PhoneSetupCard> {
+  bool _allowControl = true;
+
+  /// The owner declined Android's dialog the last time: said quietly, since
+  /// nothing failed.
+  bool _declined = false;
+
+  bool get _canControl => widget.view.permissions?.input ?? true;
+
+  Future<void> _share() async {
+    final desktop = AppScope.of(context).store.desktop;
+    final v = widget.view;
+    setState(() => _declined = false);
+    final outcome = await desktop.sharePhone(
+      service: v.defaultService ?? defaultServiceName(Platform.localHostname),
+      allowControl: _allowControl && _canControl,
+    );
+    if (mounted && outcome == PhoneShare.declined) {
+      setState(() => _declined = true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final scheme = Theme.of(context).colorScheme;
+    final v = widget.view;
+    final busy = hostCardPhase(v) != HostCardPhase.notEnabled;
+    return _Card(
+      padding: 24,
+      gap: 20,
+      children: [
+        _HostHeader(
+          phone: true,
+          active: false,
+          subtitle: l10n.hostOff,
+          trailing: notSharingPill(context),
+        ),
+        if (v.error != null) _HostError(v),
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              l10n.phoneSetupHeadline,
+              style: const TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.w600,
+                height: 1.35,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              l10n.phoneSetupBody,
+              style: TextStyle(
+                fontSize: 13.5,
+                height: 1.5,
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              l10n.hostPermissionLabel,
+              style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
+            ),
+            const SizedBox(height: 8),
+            GlassSegmented<bool>(
+              key: const Key('phone-host-control'),
+              height: 40,
+              selected: _allowControl && _canControl,
+              onChanged: (allow) => setState(() => _allowControl = allow),
+              segments: [
+                GlassSegment(
+                  value: false,
+                  label: l10n.hostPermissionView,
+                  enabled: !busy,
+                ),
+                GlassSegment(
+                  value: true,
+                  label: l10n.hostPermissionControl,
+                  enabled: !busy && _canControl,
+                ),
+              ],
+            ),
+          ],
+        ),
+        if (!_canControl)
+          PhoneAccessibilityNotice(
+            prefix: 'host',
+            text: l10n.phoneControlNeedsAccessibility,
+          ),
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            FilledButton.icon(
+              key: const Key('host-enable'),
+              style: FilledButton.styleFrom(
+                minimumSize: const Size.fromHeight(48),
+                textStyle: buttonLabel(context, 15, weight: FontWeight.w600),
+              ),
+              onPressed: busy ? null : () => unawaited(_share()),
+              icon: busy
+                  ? const SizedBox.square(
+                      dimension: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(AppIcons.screenShare, size: AppIconSize.button),
+              label: Text(busy ? l10n.phoneShareWaiting : l10n.phoneShare),
+            ),
+            if (_declined) ...[
+              const SizedBox(height: 10),
+              Text(
+                l10n.phoneShareDeclined,
+                key: const Key('phone-share-declined'),
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 12.5, color: quietText(scheme)),
               ),
             ],
           ],
@@ -738,7 +897,10 @@ class _StepDisc extends StatelessWidget {
 // ================================================================ sharing
 
 /// Main: this computer shared (or able to resume), its viewer, who may
-/// control it, its invitation, and how it shares.
+/// control it, its invitation, and how it shares. A phone has one display,
+/// no service and no mode to restore: its card keeps who may control it,
+/// with the way to the accessibility service control needs, its
+/// invitation, and a hint while Android may cut it off asleep.
 class _SharingCard extends StatelessWidget {
   const _SharingCard({required this.view});
   final DesktopHostView view;
@@ -757,6 +919,7 @@ class _SharingCard extends StatelessWidget {
       gap: 20,
       children: [
         _HostHeader(
+          phone: v.phone,
           active: true,
           subtitle: v.service ?? '',
           monoSubtitle: true,
@@ -771,7 +934,12 @@ class _SharingCard extends StatelessWidget {
         if (v.error != null) _HostError(v),
         if (v.held) _HeldNotice(desktop: desktop),
         if (v.otherRelay case final relay?)
-          _OtherRelayNotice(relay: relay, busy: v.enabling, desktop: desktop),
+          _OtherRelayNotice(
+            relay: relay,
+            busy: v.enabling,
+            desktop: desktop,
+            phone: v.phone,
+          ),
         if (sharing && viewer != null)
           ViewerPanel(
             viewer: viewer,
@@ -779,9 +947,10 @@ class _SharingCard extends StatelessWidget {
             controlAllowed: v.controlAllowed,
             desktop: desktop,
           ),
-        if (v.displayMode case final mode?)
+        if (v.displayMode case final mode? when !v.phone)
           _DisplayModeNotice(mode: mode, desktop: desktop),
-        if (v.permissions case final permissions? when !permissions.complete)
+        if (v.permissions case final permissions?
+            when !permissions.complete && !v.phone)
           HostPermissions(permissions: permissions),
         Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -815,51 +984,65 @@ class _SharingCard extends StatelessWidget {
             ),
           ],
         ),
+        if (v.phone && v.permissions?.input == false)
+          PhoneAccessibilityNotice(
+            prefix: 'host',
+            text: l10n.phoneControlNeedsAccessibility,
+          ),
         if (v.invitation case final invitation?)
-          InviteWell(invitation: invitation),
-        DecoratedBox(
-          decoration: BoxDecoration(border: Border(top: hairline)),
-          child: Column(
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _SettingRow(
-                label: l10n.hostDisplay,
-                divider: v.backgroundService,
-                value: DisplayPicker(
-                  displays: v.displays,
-                  selected: v.displayId,
-                  disabledHint: v.background
-                      ? l10n.hostBackgroundStopFirst
-                      : null,
-                  onSelected: sharing && !v.background
-                      ? (id) => _switchDisplay(context, desktop, v, id)
-                      : null,
-                ),
-              ),
-              // The service and its helper are Windows': elsewhere the app
-              // shares, and the lock screen is never shared.
-              if (v.backgroundService) ...[
-                _SettingRow(
-                  label: l10n.hostBackground,
-                  divider: true,
-                  value: Text(
-                    v.background
-                        ? l10n.hostBackgroundService
-                        : l10n.hostBackgroundApp,
-                    textAlign: TextAlign.end,
-                  ),
-                ),
-                _SettingRow(
-                  label: l10n.hostSecure,
-                  value: _HelperValue(
-                    helper: v.helper,
-                    desktop: desktop,
-                    offerUpdate: !v.held,
-                  ),
-                ),
-              ],
+              InviteWell(invitation: invitation, phone: v.phone),
+              // Under it, with the card's gap only while it shows.
+              if (v.phone && sharing) const PhoneBatteryHint(top: 20),
             ],
           ),
-        ),
+        // A phone shares its one display, from the app alone.
+        if (!v.phone)
+          DecoratedBox(
+            decoration: BoxDecoration(border: Border(top: hairline)),
+            child: Column(
+              children: [
+                _SettingRow(
+                  label: l10n.hostDisplay,
+                  divider: v.backgroundService,
+                  value: DisplayPicker(
+                    displays: v.displays,
+                    selected: v.displayId,
+                    disabledHint: v.background
+                        ? l10n.hostBackgroundStopFirst
+                        : null,
+                    onSelected: sharing && !v.background
+                        ? (id) => _switchDisplay(context, desktop, v, id)
+                        : null,
+                  ),
+                ),
+                // The service and its helper are Windows': elsewhere the app
+                // shares, and the lock screen is never shared.
+                if (v.backgroundService) ...[
+                  _SettingRow(
+                    label: l10n.hostBackground,
+                    divider: true,
+                    value: Text(
+                      v.background
+                          ? l10n.hostBackgroundService
+                          : l10n.hostBackgroundApp,
+                      textAlign: TextAlign.end,
+                    ),
+                  ),
+                  _SettingRow(
+                    label: l10n.hostSecure,
+                    value: _HelperValue(
+                      helper: v.helper,
+                      desktop: desktop,
+                      offerUpdate: !v.held,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
         Wrap(
           spacing: 10,
           runSpacing: 8,
@@ -880,7 +1063,8 @@ class _SharingCard extends StatelessWidget {
                 child: Text(l10n.hostStop),
               )
             // On another relay, starting again moves it: the notice asks.
-            else if (v.otherRelay == null && !v.held)
+            // A phone never pauses: Android asks again at its setup.
+            else if (v.otherRelay == null && !v.held && !v.phone)
               FilledButton.icon(
                 key: const Key('host-start'),
                 style: FilledButton.styleFrom(
@@ -903,7 +1087,7 @@ class _SharingCard extends StatelessWidget {
             HostMoreMenu(view: v),
             if (sharing && !v.held)
               Text(
-                l10n.hostStopNote,
+                v.phone ? l10n.phoneStopNote : l10n.hostStopNote,
                 style: TextStyle(fontSize: 12.5, color: quietText(scheme)),
               ),
           ],
@@ -1044,11 +1228,16 @@ class _OtherRelayNotice extends StatelessWidget {
     required this.relay,
     required this.busy,
     required this.desktop,
+    this.phone = false,
   });
 
   final String relay;
   final bool busy;
   final DesktopStore desktop;
+
+  /// A phone moves by sharing again, which Android asks for: the notice
+  /// says so and offers no move of its own.
+  final bool phone;
 
   @override
   Widget build(BuildContext context) {
@@ -1056,7 +1245,7 @@ class _OtherRelayNotice extends StatelessWidget {
     final caution = cautionColor(Theme.of(context).colorScheme);
     return Container(
       key: const Key('host-other-relay'),
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
+      padding: EdgeInsets.fromLTRB(16, 12, 16, phone ? 12 : 6),
       decoration: BoxDecoration(
         color: caution.withValues(alpha: 0.12),
         borderRadius: BorderRadius.circular(kRowRadius),
@@ -1078,28 +1267,31 @@ class _OtherRelayNotice extends StatelessWidget {
               const SizedBox(width: 12),
               Expanded(
                 child: Text(
-                  l10n.hostOtherRelay(relay),
+                  phone
+                      ? l10n.phoneOtherRelay(relay)
+                      : l10n.hostOtherRelay(relay),
                   style: const TextStyle(fontSize: 13, height: 1.5),
                 ),
               ),
             ],
           ),
           // Under the words, past the icon.
-          Padding(
-            padding: const EdgeInsetsDirectional.only(start: 28),
-            child: TextButton(
-              key: const Key('host-other-relay-move'),
-              style: TextButton.styleFrom(
-                padding: EdgeInsets.zero,
-                minimumSize: const Size(0, 36),
-                textStyle: buttonLabel(context, 13, weight: FontWeight.w600),
+          if (!phone)
+            Padding(
+              padding: const EdgeInsetsDirectional.only(start: 28),
+              child: TextButton(
+                key: const Key('host-other-relay-move'),
+                style: TextButton.styleFrom(
+                  padding: EdgeInsets.zero,
+                  minimumSize: const Size(0, 36),
+                  textStyle: buttonLabel(context, 13, weight: FontWeight.w600),
+                ),
+                onPressed: busy
+                    ? null
+                    : () => unawaited(_shareOnCurrentRelay(context, desktop)),
+                child: Text(l10n.hostOtherRelayMove),
               ),
-              onPressed: busy
-                  ? null
-                  : () => unawaited(_shareOnCurrentRelay(context, desktop)),
-              child: Text(l10n.hostOtherRelayMove),
             ),
-          ),
         ],
       ),
     );
@@ -1536,7 +1728,8 @@ class DisplayPicker extends StatelessWidget {
 }
 
 /// More: the service name, the helper's maintenance, and revoking the
-/// invitation.
+/// invitation. A phone has no helper: its More renames and revokes, which
+/// gives the phone a new identity, so its agents' invitation goes too.
 class HostMoreMenu extends StatelessWidget {
   const HostMoreMenu({super.key, required this.view});
   final DesktopHostView view;
@@ -1603,7 +1796,7 @@ class HostMoreMenu extends StatelessWidget {
             color: scheme.error,
           ),
           style: MenuItemButton.styleFrom(foregroundColor: scheme.error),
-          onPressed: () => _revoke(context, desktop),
+          onPressed: () => _revoke(context, desktop, phone: v.phone),
           child: Text(l10n.hostRevoke),
         ),
       ],
@@ -1629,7 +1822,10 @@ class HostMoreMenu extends StatelessWidget {
     final service = await showDialog<String>(
       context: context,
       builder: (_) => _RenameServiceDialog(
-        current: v.service ?? defaultServiceName(Platform.localHostname),
+        current:
+            v.service ??
+            v.defaultService ??
+            defaultServiceName(Platform.localHostname),
       ),
     );
     if (service != null && service != v.service) {
@@ -1719,10 +1915,13 @@ class _RenameServiceDialogState extends State<_RenameServiceDialog> {
 /// without one. The QR shows only on request and hides again whenever the
 /// page is left or the app stops being in front (§6.3).
 class InviteWell extends StatefulWidget {
-  const InviteWell({super.key, required this.invitation});
+  const InviteWell({super.key, required this.invitation, this.phone = false});
 
   /// A bearer secret: masked on screen, copied on request, never logged.
   final String invitation;
+
+  /// A phone's: its QR code adds a phone.
+  final bool phone;
 
   @override
   State<InviteWell> createState() => _InviteWellState();
@@ -1862,7 +2061,12 @@ class _InviteWellState extends State<InviteWell> {
         ),
         if (_showQr) ...[
           const SizedBox(height: 12),
-          Center(child: InviteQrPanel(invitation: widget.invitation)),
+          Center(
+            child: InviteQrPanel(
+              invitation: widget.invitation,
+              phone: widget.phone,
+            ),
+          ),
         ],
         const SizedBox(height: 8),
         Text(

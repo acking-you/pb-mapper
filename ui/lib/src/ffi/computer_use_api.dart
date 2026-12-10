@@ -133,8 +133,10 @@ class ComputerUseHost {
   /// way. Null on a computer, which has no such service.
   final bool? accessibility;
 
-  /// This is a phone, whose host stands alone: no desktop to share, no
-  /// endpoint for agents here, its own invitation for each run of the app.
+  /// This is a phone, whose host stands alone, its screen shared or not,
+  /// under the phone's own identity, and no endpoint for agents here. While
+  /// its screen is shared with control allowed, its invitation also carries
+  /// its remote desktop, as the fallback.
   bool get phone => accessibility != null;
 
   /// Why it did not start, in Rust's words, and the FFI code the page

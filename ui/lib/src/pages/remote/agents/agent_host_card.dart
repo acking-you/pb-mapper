@@ -6,9 +6,9 @@ import 'package:pb_mapper_ui/src/common/app_toast.dart';
 import 'package:pb_mapper_ui/src/common/l10n_extension.dart';
 import 'package:pb_mapper_ui/src/ffi/desktop_api.dart';
 import 'package:pb_mapper_ui/src/pages/remote/agents/agent_widgets.dart';
-import 'package:pb_mapper_ui/src/pages/remote/agents/phone_settings.dart';
 import 'package:pb_mapper_ui/src/pages/remote/host_card.dart'
     show defaultServiceName;
+import 'package:pb_mapper_ui/src/pages/remote/phone_widgets.dart';
 import 'package:pb_mapper_ui/src/pages/remote/remote_format.dart';
 import 'package:pb_mapper_ui/src/shell/app_scope.dart';
 import 'package:pb_mapper_ui/src/state/computer_use_store.dart';
@@ -109,7 +109,10 @@ class _AgentHostCardState extends State<AgentHostCard> {
               ],
               if (host.enabled && host.accessibility == false) ...[
                 const SizedBox(height: 8),
-                const _AccessibilityNotice(),
+                PhoneAccessibilityNotice(
+                  prefix: 'agents',
+                  text: l10n.agentsAccessibilityOff,
+                ),
               ],
               if (host.error case final error?) ...[
                 const SizedBox(height: 8),
@@ -226,8 +229,8 @@ class _Invitation extends StatelessWidget {
   final String invitation;
   final String? service;
 
-  /// A phone's, which lasts for this run of the app and carries no
-  /// remote-desktop invitation.
+  /// A phone's: it carries the phone's remote desktop, as the fallback,
+  /// only while the screen is shared with control allowed.
   final bool phone;
 
   @override
@@ -427,38 +430,6 @@ class _BlockedNoticeState extends State<_BlockedNotice> {
       icon: AppIcons.screenShareOff,
       text: text,
       action: action,
-    );
-  }
-}
-
-/// The phone's accessibility service is off: agents cannot see or work the
-/// screen until the owner turns it on, in Accessibility settings, after
-/// allowing restricted settings in App info where Android asks first.
-class _AccessibilityNotice extends StatelessWidget {
-  const _AccessibilityNotice();
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    return AgentNotice(
-      key: const Key('agents-accessibility-off'),
-      icon: AppIcons.phone,
-      text: l10n.agentsAccessibilityOff,
-      action: Wrap(
-        spacing: 16,
-        children: [
-          AgentNoticeAction(
-            key: const Key('agents-accessibility-open'),
-            label: l10n.agentsAccessibilityOpen,
-            onPressed: () => unawaited(PhoneSettings.accessibility()),
-          ),
-          AgentNoticeAction(
-            key: const Key('agents-accessibility-app-info'),
-            label: l10n.agentsAccessibilityAppInfo,
-            onPressed: () => unawaited(PhoneSettings.appInfo()),
-          ),
-        ],
-      ),
     );
   }
 }

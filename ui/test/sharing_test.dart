@@ -11,6 +11,7 @@ import 'package:pb_mapper_ui/src/widgets/status.dart';
 
 import 'fake_desktop_api.dart';
 import 'fake_pb_mapper_api.dart';
+import 'fake_phone.dart';
 import 'support.dart';
 
 /// A host whose enable can be held in flight: the store is busy with it.
@@ -112,6 +113,52 @@ void main() {
       expect(api.desktop.ops, contains('host_stop'));
       await finish(tester);
     },
+  );
+
+  testWidgets(
+    'on a phone that shares its screen, a viewer is shown and let go from '
+    'the bar and from over a dialog, with room to spare in Chinese',
+    (tester) async {
+      final api = FakePhoneApi(accessibility: true);
+      FakePhone(api.desktop).install();
+      api.desktop.sharing = true;
+      api.desktop.hostSnapshot = viewedHost(controlling: true);
+      await pumpApp(
+        tester,
+        api,
+        page: AppPage.tunnels,
+        size: const Size(360, 800),
+        locale: const Locale('zh'),
+      );
+      // The bar's capsule is a dot whose menu holds both actions.
+      await tester.tap(find.byKey(const Key('sharing-indicator')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('sharing-indicator-disconnect')));
+      await settle(tester);
+      expect(api.desktop.ops, contains('host_end_session'));
+
+      // Viewed again, over a dialog: the pill above it stops sharing, and
+      // with it Android's screen share.
+      api.desktop.hostSnapshot = viewedHost();
+      api.desktop.announceHostChange();
+      await settle(tester);
+      unawaited(
+        showDialog<void>(
+          context: tester.element(find.byType(TunnelsPage)),
+          builder: (_) => const AlertDialog(content: Text('busy elsewhere')),
+        ),
+      );
+      await settle(tester);
+      expect(find.byKey(const Key('sharing-fallback')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.tap(find.byKey(const Key('sharing-fallback-stop')));
+      await settle(tester);
+      expect(api.desktop.ops, contains('host_stop'));
+      expect(api.desktop.sharing, isFalse);
+      expect(find.byKey(const Key('sharing-fallback')), findsNothing);
+      await finish(tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
   );
 
   testWidgets(

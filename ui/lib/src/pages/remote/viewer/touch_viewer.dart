@@ -316,7 +316,7 @@ class _TouchViewerState extends State<TouchViewer> {
   /// Shown by itself, the sheet counts as seen however it is closed.
   Future<void> _showGestures({bool first = false}) async {
     final prefs = widget.prefs;
-    await GestureSheet.show(context, prefs);
+    await GestureSheet.show(context, prefs, androidHost: _input.androidHost);
     if (first) unawaited(prefs.setGestureSheetSeen(true));
     _refocus();
   }

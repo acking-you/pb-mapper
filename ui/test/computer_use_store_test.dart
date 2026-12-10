@@ -214,7 +214,40 @@ void main() {
     );
   });
 
-  test('a phone asks Rust nothing and shows nothing', () async {
+  test('the vault whose key seals the phone is unlocked before what agents '
+      'were let use is restored, and a vault that stays locked stops '
+      'nothing', () async {
+    final api = FakeDesktopApi();
+    api.computerUse.supportPhone();
+    List<String>? askedAtUnlock;
+    final s = ComputerUseStore(
+      api: api,
+      changes: changes.stream,
+      hostView: hostView,
+      platformSupported: true,
+      unlockVault: () async => askedAtUnlock = [...api.ops],
+    );
+    addTearDown(s.dispose);
+    await s.start();
+    expect(askedAtUnlock, isEmpty);
+    expect(count(api, 'computer_use_restore'), 1);
+
+    final locked = FakeDesktopApi();
+    locked.computerUse.supportPhone();
+    final t = ComputerUseStore(
+      api: locked,
+      changes: changes.stream,
+      hostView: hostView,
+      platformSupported: true,
+      unlockVault: () async => throw StateError('the Keystore refused'),
+    );
+    addTearDown(t.dispose);
+    await t.start();
+    expect(count(locked, 'computer_use_restore'), 1);
+    expect(t.status.supported.host, isTrue);
+  });
+
+  test('an iPhone asks Rust nothing and shows nothing', () async {
     final api = FakeDesktopApi();
     api.computerUse.supportAll();
     final s = store(api, platformSupported: false);

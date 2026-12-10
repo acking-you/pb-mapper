@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:ffi';
+import 'dart:io' show Platform;
 import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
@@ -69,6 +70,8 @@ class DesktopCapabilities {
     this.reason,
     this.backgroundService = true,
     this.permissions,
+    this.defaultService,
+    this.phone = false,
   });
   final bool host;
   final List<DesktopDisplay> displays;
@@ -80,11 +83,22 @@ class DesktopCapabilities {
   final String? reason;
 
   /// Sharing goes through the background service (Windows' helper); false
-  /// where the app shares the desktop itself (macOS).
+  /// where the app shares the desktop itself (macOS, Android).
   final bool backgroundService;
 
-  /// The permissions hosting asks the owner for (macOS); null elsewhere.
+  /// The permissions hosting asks the owner for (macOS), or on Android
+  /// whether the screen is shared now and the accessibility service is on;
+  /// null elsewhere.
   final DesktopHostPermissions? permissions;
+
+  /// The name a phone is shared under unless its owner gives another
+  /// (Android); null elsewhere.
+  final String? defaultService;
+
+  /// This device is an Android phone, which shares its screen while its
+  /// owner agrees in Android's dialog, asked each time. The client says so
+  /// from the platform it runs on; Rust does not.
+  final bool phone;
 }
 
 /// A host's `HostStatus`. The local host's also carries its [service] and
@@ -725,10 +739,18 @@ class DesktopApi with ComputerUseCalls implements DesktopApiClient {
     final data = await _call('capabilities');
     final capabilities = data['capabilities'] as Map?;
     final permissions = capabilities?['permissions'];
+    final phone = Platform.isAndroid;
     return DesktopCapabilities(
+      phone: phone,
       host: capabilities?['host'] == true,
       reason: capabilities?['reason'] as String?,
-      backgroundService: capabilities?['background_service'] != false,
+      // A library too old to say has the service, except on a phone,
+      // which never has one.
+      backgroundService: switch (capabilities?['background_service']) {
+        final bool service => service,
+        _ => !phone,
+      },
+      defaultService: data['default_service'] as String?,
       permissions: permissions is Map
           ? DesktopHostPermissions.fromJson(
               Map<String, dynamic>.from(permissions),
