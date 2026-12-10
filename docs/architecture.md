@@ -604,7 +604,8 @@ Nothing in the SDK crates knows it exists.
       (`AndroidInput`: the left button a finger, the right Back, the middle
       Home, a scroll a finger that lands, travels and lifts once scrolling
       stops (`NOTCH_DP`, `CONTINUOUS_NOTCH_DP`, `EDGE`, `SCROLL_IDLE`,
-      `LIFT_REST_MS`, `MOVE_MAX_MS`), on whole pixels), `keys.rs` (key codes
+      `LIFT_REST_MS`, `MOVE_MAX_MS`), on whole pixels, and the queue cut
+      when the controller loses the phone), `keys.rs` (key codes
       under a meta state, and Android's system shortcuts as global actions:
       Esc and Meta+Backspace Back, Meta+H and Meta+Enter Home, Alt+Tab and
       Meta+Tab Recent apps, Meta+N Notifications) and `tests.rs` (the
@@ -789,7 +790,9 @@ Nothing in the SDK crates knows it exists.
   service session at a time), `input.rs` (a controller's input, never
   answered: a finger as one stroke Android continues piece by piece, moves
   waiting behind a busy service merged into one piece, global actions,
-  keys and text, and one deferred op, the scroll finger's lift),
+  keys and text, one deferred op, the scroll finger's lift, and `cut`,
+  after which what waited is dropped and what the service already took is
+  no longer `wanted`),
   `capture.rs` (the screen-share service's capture and encoder: open,
   submit, rate, pause and close, one slot each, so nothing queues per
   picture, and stills, a few waiting in turn and each answered by its id;
@@ -1218,7 +1221,8 @@ The design and its rules are in `docs/ui-design.md`.
     `capabilities` answers `background_service` (the Windows service
     exists), `permissions` (macOS and Android) and, on Android,
     `default_service`, the name the phone is shared under unless renamed
-    (`desktop:android-` and eight hex digits of its fingerprint);
+    (`desktop:android-` and eight hex digits of its fingerprint; a host
+    started under no name takes it from the identity it starts with);
     `host_request_permission` asks macOS for one. `connect` takes
     `decoders` (`{h264, h265}`, each `[w, h]` or null) and an optional
     `resolution` (absent: the display's own size), and dials with the app
@@ -1233,14 +1237,15 @@ The design and its rules are in `docs/ui-design.md`.
     `desktop/background.rs` the Windows service's host
     as the app sees it, and `desktop/trust.rs` the remembered host grant.
     `desktop/phone.rs` (built and tested everywhere) holds what only a
-    phone's hosts need: one identity for the phone's desktop and computer-use
-    hosts, kept in `phone-identity.bin` beside the remembered computers'
+    phone's hosts need: its two identities, one for the shared screen and
+    one for the agents (an invitation to watch must not open what agents
+    may do), kept in `phone-identity.bin` beside the remembered computers'
     vault and sealed under its Keystore-wrapped data key (the process's own
     while that vault is locked), the default name `android-<8 hex of the
-    fingerprint>`, the screen share released when the host goes, and the
-    host stopped, and the window told, when Android ends the share; on
-    Android `desktop/host.rs` starts every host under that identity and
-    remembers no grant
+    screen's fingerprint>`, the screen share released when the host goes,
+    and the host stopped, and the window told, when Android ends the share;
+    on Android `desktop/host.rs` starts every host under the screen's
+    identity and remembers no grant
   - `desktop_video.rs`: Video goes from the viewer's `VideoSink` straight to
     its consumer. That is the native decoder: the runner's decoder thread
     (`windows/runner/desktop_video.cpp` with Media Foundation;
@@ -1281,7 +1286,9 @@ The design and its rules are in `docs/ui-design.md`.
     no cached `JavaVM`, and Rust never calls into Java. What is hot crosses
     as primitives (a command or an input op as a code with its numbers in a
     caller-owned array, an encoded unit copied once out of the codec's
-    buffer), what is rare as JSON or a string. A JNI failure or a panic
+    buffer), what is rare as JSON or a string. An input op comes with the
+    count of cuts it was taken under, and `inputWanted` says, right before
+    it is played, whether the controller still has the phone. A JNI failure or a panic
     clears its exception and answers as if nothing happened. The services
     are `ScreenShareService.kt`, a foreground service of type
     `mediaProjection` holding the owner's consent, whose notification

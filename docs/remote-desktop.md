@@ -210,10 +210,12 @@ each time sharing starts, and the host runs only while that consent lasts.
   the card opens App info too.
 - The card shows the invitation, its QR code and who is viewing, as on a
   computer. The phone is shared as `desktop:android-` and eight hex digits
-  of its certificate's fingerprint unless renamed, and keeps one identity
+  of its certificate's fingerprint unless renamed, and keeps its identity
   across restarts, so its invitation stays the same until **More → Revoke
-  invitation and stop sharing**, which gives the phone a new identity:
-  whoever held the old invitation, a viewer's or an agent's, loses access.
+  invitation and stop sharing**, which gives the phone new identities, its
+  screen's and its agents': whoever held an old invitation, a viewer's or
+  an agent's, loses access. An invitation to the screen is not one for
+  agents: the two answer under different certificates and tokens.
 - Android may cut a sleeping phone's connection while it restricts the app in
   the background; while the screen is shared the card offers to let the app
   run unrestricted.
@@ -1838,6 +1840,15 @@ global actions and input method.
   pieces included, so a tap's lift would reach the app as a cancel when the
   next tap followed at once, and a scroll's finger would not lift before it
   landed again. Keys, text and global actions wait the same way.
+- Nothing a controller asked for plays after it lost the phone. The service
+  may hold an op for a while before it plays it (a second for a dark screen
+  to light, a second for the touch before, 400 ms for a field), and more
+  queue behind it. So when control is withdrawn or the session ends, the
+  injector cuts the queue (`InputQueue::cut`): what waits is dropped, and
+  an op the service already took is asked about once more right before it
+  is played (`wanted`, by the count of cuts it was taken under) and dropped
+  too. A finger that is down is then lifted where it is, and held keys are
+  released, as the first ops after the cut.
 - What is typed right after a tap waits for the field under it
   (`PhoneTyping`). A tap moves the focus, and the field's input starts
   again, a moment after the finger lifted; text sent before that goes to
@@ -1896,24 +1907,38 @@ marks secure (`FLAG_SECURE`) is black in the picture, by Android's doing. An
 agent's touches are refused while the phone is locked (computer use's
 service types no PIN), a controlling viewer's are not.
 
-**Name and identity.** The FFI's `capabilities` answers `default_service` on
-a phone: `desktop:android-` and eight hex digits of its certificate's
-fingerprint, since a phone's host name is `localhost` and would tell no two
-phones apart. The phone's desktop host and its computer-use host share one
-identity, kept across restarts in `phone-identity.bin` beside the remembered
-computers' vault and sealed under that vault's data key, which an Android
+**Name and identity.** A phone is named `android-` and eight hex digits of
+the fingerprint of its shared screen's certificate, since a phone's host
+name is `localhost` and would tell no two phones apart. The app starts the
+host under no name (`service: ""`), and Rust names it `desktop:android-…`
+from the identity the host starts with; the FFI's `capabilities` answers
+the same name as `default_service`, for the window to show, which may be
+read before the vault is unlocked and is therefore never what the host is
+started under.
+
+The phone keeps two identities, one for its shared screen and one for its
+agents, across restarts in `phone-identity.bin` beside the remembered
+computers' vault, sealed under that vault's data key, which an Android
 Keystore key wraps (`desktop/phone.rs`). So a viewer's pinned certificate
 and an agent's invitation stay good, and the agents' host is named after
 the phone (`computer:android-…`) whatever the shared screen is called, so
-its invitation does not change as sharing starts and stops. While the vault
-is locked the identity is the process's own, and the next start after it is
-unlocked takes the kept one; a file the Keystore's key no longer opens is
-replaced by a new identity. Nothing else of a host is remembered: no grant
-is kept, and no host restores after a restart. **Revoke invitation and stop
-sharing** (More, on the card) forgets the identity: the host stops, the
-next one answers with another certificate and token, and the agents' host,
-which shared it, starts again under the new one, so both invitations stop
-working.
+its invitation does not change as sharing starts and stops. Two, where a
+computer has one: on a computer the agents' host runs only while viewers
+may control the desktop, so one invitation may stand for both, but a
+phone's agents are served whether or not its screen is shared, and under
+one identity whoever was invited only to watch would hold the certificate's
+fingerprint and the token an agent's invitation is made of. The screen's
+invitation opens nothing on the agents' host, which has a certificate and
+a token of its own.
+
+While the vault is locked the identities are the process's own, and the
+next start after it is unlocked takes the kept ones; a file the Keystore's
+key no longer opens is replaced by new ones. Nothing else of a host is
+remembered: no grant is kept, and no host restores after a restart.
+**Revoke invitation and stop sharing** (More, on the card) forgets both
+identities: the host stops, the next one answers with another certificate
+and token, and the agents' host starts again under its new one, so both
+invitations stop working.
 
 **Power.** Android may cut a sleeping phone's connection while it restricts
 the app in the background, so while the screen is shared the card offers

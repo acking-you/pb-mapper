@@ -67,10 +67,11 @@ Rules for changing this repository. `CLAUDE.md` is a symlink to this file.
   relay CLI. On a computer the app's computer-use host shares its desktop
   host's identity and token, so it runs only beside the app's own desktop
   host with control allowed, and stops with it, before any op that
-  withdraws that control. On Android the phone's two hosts share one kept
-  identity; the computer-use host follows its own switch, beside the
-  desktop host while the screen is shared and alone otherwise, and carries
-  the desktop's invitation only while that host allows control.
+  withdraws that control. On Android the phone keeps two identities, its
+  shared screen's and its agents', so an invitation to the screen opens
+  nothing an agent may do; the computer-use host follows its own switch,
+  beside the desktop host while the screen is shared and alone otherwise,
+  and carries the desktop's invitation only while that host allows control.
 - The app calls Rust through `ui/native/pb_mapper_ffi`, the Flutter C ABI. A
   call changes on every side at once: the Rust export, the Dart lookup, the
   client interface, its implementation and the test fake. A new relay or
