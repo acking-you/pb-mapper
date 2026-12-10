@@ -54,7 +54,8 @@ pb-mapper-computer serve                              pb-mapper-computer mcp  �
 | `pb-mapper-computer-cli` | 二进制 `pb-mapper-computer`：`serve`、`mcp`、`gateway`、`exec`、`proxy`、`screenshot`、`status` |
 
 computer 服务与远程桌面共用一个 `HostIdentity`：同一张证书、同一个令牌，靠不同的 ALPN
-（`pb-mapper/computer/1` 与 `pb-mapper/desktop/2`）区分，互相握手即失败。`pbc1.` 邀请里装着
+（`pb-mapper/computer/1` 与 `pb-mapper/desktop/2`）区分，互相握手即失败（Android 手机例外：屏幕与
+agent 各用一份身份，见 [Android：无障碍服务](#android无障碍服务)）。`pbc1.` 邀请里装着
 服务名、证书指纹、令牌，以及（开启回退时）同一主机的 `pbd1.` 桌面邀请。computer 的 crate 暂不发布
 （`publish = false`）；`pb-mapper-android-bridge` 随 SDK 发布，因为远程桌面主机依赖它。`pb-mapper`
 中继 CLI 不链接任何采集、输入代码。

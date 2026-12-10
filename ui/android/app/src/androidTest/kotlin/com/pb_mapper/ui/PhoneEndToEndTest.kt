@@ -11,6 +11,7 @@ import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.DisplayMetrics
+import android.util.Log
 import android.view.Display
 import android.view.MotionEvent
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -68,11 +69,18 @@ class PhoneEndToEndTest {
     }
 
     private fun await(what: String, timeoutMs: Long, done: () -> Boolean) {
-        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        val began = SystemClock.elapsedRealtime()
+        val deadline = began + timeoutMs
         while (!done()) {
             assertTrue("no $what within $timeoutMs ms", SystemClock.elapsedRealtime() < deadline)
             Thread.sleep(50)
         }
+        note("$what after ${SystemClock.elapsedRealtime() - began} ms")
+    }
+
+    /** A line in the run's log, which CI prints: where a test's time went. */
+    private fun note(what: String) {
+        Log.i(TAG, what)
     }
 
     @Before
@@ -97,16 +105,19 @@ class PhoneEndToEndTest {
         val intent = Intent(context, ProbeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         activity = instrumentation.startActivitySync(intent) as ProbeActivity
         instrumentation.waitForIdleSync()
+        note("set up")
     }
 
     @After
     fun tearDown() {
         if (automation == null) return
+        note("tearing down")
         ScreenShareService.stop(context)
         activity?.let { shown -> instrumentation.runOnMainSync { shown.finish() } }
         shell("settings delete secure enabled_accessibility_services")
         shell("input keyevent KEYCODE_WAKEUP")
         shell("wm dismiss-keyguard")
+        note("torn down")
     }
 
     /** The display's size in physical pixels, as the host's geometry is. */
@@ -130,6 +141,7 @@ class PhoneEndToEndTest {
         }
         assertTrue("Android answered the consent to share", answered.await(30, TimeUnit.SECONDS))
         assertTrue("the screen-share service attached", attached)
+        note("screen shared")
     }
 
     private fun ok(answer: String): JSONObject {
@@ -154,7 +166,9 @@ class PhoneEndToEndTest {
             await(what, 15_000, played)
         } finally {
             PhoneProbe.leave()
+            val left = SystemClock.elapsedRealtime()
             running.join(60_000)
+            note("the session ended ${SystemClock.elapsedRealtime() - left} ms after its viewer was told to leave")
         }
         return ok(checkNotNull(answer.get()) { "the probe's session did not end" })
     }
@@ -330,5 +344,6 @@ class PhoneEndToEndTest {
 
     private companion object {
         const val TYPED = "pb-mapper 42"
+        const val TAG = "PbMapperTest"
     }
 }

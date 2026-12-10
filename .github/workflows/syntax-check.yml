@@ -563,8 +563,9 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
           working-directory: ui/android
           script: |
+            adb logcat -G 16M
             adb logcat -c
-            ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.requireProbe=true; status=$?; find ../build . -path '*androidTest-results*' -name '*.xml' -exec grep -hE '<testsuite |<testcase |<skipped|<failure' {} + | cut -c1-260; if [ "$status" -ne 0 ]; then adb logcat -d -t 1500 PbMapperPhone:V AndroidRuntime:E TestRunner:V MediaProjection:V '*:S'; fi; exit "$status"
+            ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.requireProbe=true; status=$?; find ../build . -path '*androidTest-results*' -name '*.xml' -exec grep -hE '<testsuite |<testcase |<skipped|<failure' {} + | cut -c1-260; adb logcat -d -v time -s PbMapperPhone:V PbMapperTest:V TestRunner:I AndroidRuntime:E MediaProjection:V | cut -c1-320 | tail -n 600; exit "$status"
 
   # The Linux runner and its GStreamer video module (ui/linux), which nothing
   # else compiles before a release tag, on the image release-ui builds on:

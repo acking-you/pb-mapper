@@ -44,8 +44,9 @@ import org.json.JSONObject
  *
  * [onAttached] is called once, on the capture thread: true when the session
  * is attached and the host may start, false when the screen share could not
- * be set up. [onEnded] is called once the thread is done, when the host let
- * go of the session or [stop] was called.
+ * be set up; never for a capture that was stopped before it attached.
+ * [onEnded] is called once the thread is done, when the host let go of the
+ * session or [stop] was called.
  */
 @TargetApi(Build.VERSION_CODES.R)
 internal class ScreenCapture(
@@ -65,6 +66,13 @@ internal class ScreenCapture(
     @Volatile private var session = 0L
     @Volatile private var loop: CaptureLoop? = null
     @Volatile private var stopped = false
+
+    /**
+     * Held to stop and to attach: a capture stopped before it attached
+     * never attaches. Its session would take the place of one started
+     * after it, and end that one when this thread let go of its own.
+     */
+    private val attaching = Any()
 
     /** Pictures the mirrored display composed so far. */
     private val frames = AtomicLong()
@@ -107,9 +115,11 @@ internal class ScreenCapture(
 
     /** Stops the capture: detaching wakes the loop's pull at once. */
     fun stop() {
-        stopped = true
+        val attached = synchronized(attaching) {
+            stopped = true
+            session
+        }
         loop?.running = false
-        val attached = session
         if (attached != 0L) api.detach(attached)
     }
 
@@ -123,12 +133,17 @@ internal class ScreenCapture(
             texture.setOnFrameAvailableListener({ arrived() }, callbacks)
             val display = geometry()
             texture.setDefaultBufferSize(display.width, display.height)
-            session = api.attach(describe(display))
-            check(session != 0L) { "the native bridge took no session" }
+            val taken = synchronized(attaching) {
+                if (stopped) null else api.attach(describe(display)).also { session = it }
+            }
+            // Stopped while it was setting up: nothing attaches, and
+            // whoever stopped it has said so already.
+            if (taken == null) return
+            check(taken != 0L) { "the native bridge took no session" }
             displays.registerDisplayListener(displayListener, callbacks)
             attached = true
             onAttached(true)
-            val commands = CaptureLoop(api, session, this).also { loop = it }
+            val commands = CaptureLoop(api, taken, this).also { loop = it }
             // A stop that came before the loop was there is seen here.
             if (!stopped) commands.run()
         } catch (failure: Throwable) {

@@ -105,7 +105,9 @@ class ScreenShareService : Service() {
                 PhoneScreen(this),
                 onAttached = { attached ->
                     main.post {
-                        answer(attached)
+                        // A service that stopped has answered its own
+                        // start; whoever waits now started another.
+                        if (!stopped) answer(attached)
                         if (!attached) stopSharing()
                     }
                 },

@@ -527,7 +527,7 @@ mod tests {
         &status["host"]
     }
 
-    /// The host stands alone under the phone's identity, is left running by
+    /// The host stands alone under the agents' identity, is left running by
     /// a save that changes nothing it serves, started again when what it
     /// serves changes, and tried again once settings it could not start
     /// under are put right.

@@ -186,8 +186,9 @@ pb-mapper-computer-agent ─▶ pb-mapper-computer-{ocr,proto},
 The host and the agent never depend on each other outside tests. The
 computer service shares the desktop host's `HostIdentity` under its own ALPN
 (`pb-mapper/computer/1`, through `security::client_for` and
-`HostIdentity::acceptor_for`), and the agent's fallback is an ordinary
-desktop viewer that asks for JPEG. The design, what it borrows from cua and
+`HostIdentity::acceptor_for`), except on a phone, whose agents answer under
+an identity of their own, and the agent's fallback is an ordinary desktop
+viewer that asks for JPEG. The design, what it borrows from cua and
 its limits are in [computer-use.zh-CN.md](computer-use.zh-CN.md).
 
 `pb-mapper-galaxy` sits outside that graph: a leaf with no dependencies that
@@ -1322,7 +1323,7 @@ The design and its rules are in `docs/ui-design.md`.
     wraps, which Dart unwraps through the `pb_mapper/keystore` channel
     (`ComputerKeystore.kt`) to unlock the vault once per process;
     `BesideVault` lends that data key to what is kept beside the vault
-    under a purpose of its own (the phone's identity).
+    under a purpose of its own (the phone's identities).
     Invitations never return to Dart: a computer is remembered from the
     live, pinned session, and `connect` takes its `computer_id`. The vault
     is version 2: a resolution only when chosen (a version-1 `1080p`
