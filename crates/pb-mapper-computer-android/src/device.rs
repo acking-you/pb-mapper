@@ -1,5 +1,5 @@
 //! What the accessibility service is asked to do, and what it answers: the
-//! JSON the Kotlin side (`ComputerDevice`) reads and writes. A call is one
+//! JSON the Kotlin side (`PhoneCalls`) reads and writes. A call is one
 //! object tagged by `op` with the bridge's `id` beside its fields; an answer
 //! is an `Outcome` (`{"ok": …}` or `{"error": {"kind", "message"}}`), with
 //! a screenshot's bytes as its binary data.

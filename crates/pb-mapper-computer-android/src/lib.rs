@@ -218,7 +218,9 @@ fn failure(error: CallError) -> Failure {
         CallErrorKind::Off => return service_off(),
         CallErrorKind::Busy => FailureKind::Busy,
         CallErrorKind::Timeout => FailureKind::Timeout,
-        _ => FailureKind::Failed,
+        CallErrorKind::Restarted | CallErrorKind::TooLarge | CallErrorKind::Invalid => {
+            FailureKind::Failed
+        }
     };
     Failure::new(kind, error.to_string())
 }

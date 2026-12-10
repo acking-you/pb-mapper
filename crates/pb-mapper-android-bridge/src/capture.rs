@@ -15,15 +15,20 @@
 //!   JPEG.
 //!
 //! Commands that wait for the service are one slot each: a newer submit or
-//! rate replaces the one not yet taken, so nothing queues per picture. The
+//! rate replaces the one not yet taken, so nothing queues per picture.
+//! Stills are the exception: the host's thread and an agent's screenshot
+//! may each ask for one, so a few wait in turn, each answered by its id. The
 //! service reports back without being asked: each picture the display
 //! composed ([`Capture::frame`]), each encoded unit ([`Capture::unit`]), a
 //! rotation ([`Capture::geometry`]) and failures. A unit or a picture wakes
 //! the host's thread through the wake it gave [`Capture::open`].
 //!
 //! An encoder is an *epoch*: what the service reports of an older one is
-//! dropped. When the owner or Android ends the consent the service
-//! detaches, and everything fails [`CaptureErrorKind::Ended`].
+//! dropped. A host *claims* the session it starts on, the owner's one
+//! consent, and lets go of it when it stops ([`Capture::release`]). When the
+//! owner or Android ends the consent instead, the service detaches,
+//! everything fails [`CaptureErrorKind::Ended`], and the host is told
+//! ([`Capture::on_ended`]).
 
 use parking_lot::{Condvar, Mutex};
 use serde::Deserialize;
@@ -41,6 +46,8 @@ pub const MAX_UNIT: usize = 4 * 1024 * 1024;
 /// Units waiting for the host before the encoder counts as failed: the
 /// host's thread, woken for each, has stopped collecting.
 const MAX_UNITS: usize = 16;
+/// Stills waiting for the service at once, before another is refused.
+const MAX_STILLS: usize = 4;
 /// How long a session no host claimed stays attached. The owner consented
 /// in order to share; a host that never started must not leave the phone
 /// showing that it is being captured.
@@ -171,7 +178,6 @@ pub struct Opened {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum CaptureErrorKind {
     /// No service is attached: the owner has not consented to sharing.
     Off,
@@ -185,7 +191,8 @@ pub enum CaptureErrorKind {
     Size,
     /// The virtual display or drawing into the encoder failed.
     Capture,
-    /// The host stopped collecting what the encoder made.
+    /// The host stopped collecting what the encoder made, or asked for
+    /// more stills at once than wait in turn.
     Overrun,
 }
 
@@ -229,8 +236,6 @@ pub struct Unit {
     pub pts_us: u64,
     /// The encoder's configuration (parameter sets), not a picture.
     pub config: bool,
-    /// When the service handed it over.
-    pub at: Instant,
 }
 
 /// A picture the display composed and no submit has taken yet.
@@ -251,6 +256,12 @@ struct Encoder {
     wake: Wake,
 }
 
+/// A still a caller waits for, with its answer once it came.
+struct StillWait {
+    id: u64,
+    outcome: Option<Result<Vec<u8>, CaptureError>>,
+}
+
 struct Session {
     id: u64,
     info: CaptureInfo,
@@ -263,10 +274,12 @@ struct Session {
     rate: Option<u32>,
     pause: Option<bool>,
     submit: Option<Submit>,
-    still: Option<StillRequest>,
+    /// Stills the service has not taken yet, oldest first.
+    stills: VecDeque<StillRequest>,
+    /// The stills a caller waits for.
+    still_waits: Vec<StillWait>,
     /// The encoder the host has open, or is opening.
     encoder: Option<Encoder>,
-    still_done: Option<(u64, Result<Vec<u8>, CaptureError>)>,
 }
 
 impl Session {
@@ -318,7 +331,8 @@ impl Capture {
     }
 
     /// A host takes the attached session: it stays until the host lets go
-    /// of it or the consent ends. Its number.
+    /// of it or the consent ends. Its number, which the host keeps: another
+    /// session in its place is another consent, not the host's.
     pub fn claim(&self) -> Result<u64, CaptureError> {
         let mut state = self.state.lock();
         let session = state.session.as_mut().ok_or_else(CaptureError::off)?;
@@ -326,20 +340,43 @@ impl Capture {
         Ok(session.id)
     }
 
-    /// The host is done sharing: the service is told to stop, and Android
-    /// stops showing that the screen is captured. The ended hook is not
-    /// called: the host knows.
+    /// The attached session, if a host claimed it.
+    pub fn claimed(&self) -> Option<u64> {
+        let state = self.state.lock();
+        state
+            .session
+            .as_ref()
+            .filter(|session| session.claimed)
+            .map(|session| session.id)
+    }
+
+    /// The host that claimed the attached session is done sharing: the
+    /// service is told to stop, and Android stops showing that the screen
+    /// is captured. The ended hook is not called: the host knows. A session
+    /// no host claimed is left to its owner, who may have just agreed to it
+    /// for the next host.
     pub fn release(&self) {
-        let ended = self.state.lock().session.take();
+        let ended = {
+            let mut state = self.state.lock();
+            if !state
+                .session
+                .as_ref()
+                .is_some_and(|session| session.claimed)
+            {
+                return;
+            }
+            state.session.take()
+        };
         self.changed.notify_all();
         if let Some(wake) = ended.and_then(|session| session.encoder).map(|e| e.wake) {
             wake();
         }
     }
 
-    /// Call `hook` whenever the consent ends under a host: the owner or
-    /// Android stopped the sharing, or the service died. From the service's
-    /// thread, so it must not block.
+    /// Call `hook` whenever a consent ends under the host that claimed it:
+    /// the owner or Android stopped the sharing, the service died, or
+    /// another consent took its place. From the service's thread, so it
+    /// must not block.
     pub fn on_ended(&self, hook: Wake) {
         self.state.lock().ended = Some(hook);
     }
@@ -534,38 +571,49 @@ impl Capture {
     }
 
     /// What the display shows now as a JPEG, waiting up to `wait` for the
-    /// service.
+    /// service. Callers on different threads wait in turn, each for its own
+    /// picture.
     pub fn still(&self, still: Still, wait: Duration) -> Result<Vec<u8>, CaptureError> {
         let deadline = Instant::now() + wait;
         let mut state = self.state.lock();
         state.stills = state.stills.wrapping_add(1).max(1);
         let id = state.stills;
         let session = state.session.as_mut().ok_or_else(CaptureError::off)?;
-        session.still = Some(StillRequest {
+        if session.still_waits.len() >= MAX_STILLS {
+            return Err(CaptureError::new(
+                CaptureErrorKind::Overrun,
+                "too many pictures are being read back at once",
+            ));
+        }
+        let asked = session.id;
+        session.stills.push_back(StillRequest {
             id,
             still: Still {
                 quality: still.quality.clamp(1, 100),
                 ..still
             },
         });
-        session.still_done = None;
+        session.still_waits.push(StillWait { id, outcome: None });
         self.changed.notify_all();
         loop {
-            let Some(session) = state.session.as_mut() else {
+            // Another session in its place never heard of this still.
+            let Some(session) = state.session.as_mut().filter(|s| s.id == asked) else {
                 return Err(CaptureError::ended());
             };
-            if let Some((done, outcome)) = session.still_done.take() {
-                if done == id {
-                    return outcome;
-                }
-                // An older still's answer, which nobody waits for.
-                continue;
+            let answered = session
+                .still_waits
+                .iter()
+                .position(|wait| wait.id == id && wait.outcome.is_some());
+            if let Some(position) = answered
+                && let Some(outcome) = session.still_waits.swap_remove(position).outcome
+            {
+                return outcome;
             }
             if self.changed.wait_until(&mut state, deadline).timed_out() {
-                if let Some(session) = state.session.as_mut()
-                    && session.still.is_some_and(|waiting| waiting.id == id)
-                {
-                    session.still = None;
+                // Withdrawn: a late answer reaches nobody.
+                if let Some(session) = state.session.as_mut().filter(|s| s.id == asked) {
+                    session.stills.retain(|waiting| waiting.id != id);
+                    session.still_waits.retain(|wait| wait.id != id);
                 }
                 return Err(CaptureError::new(
                     CaptureErrorKind::Timeout,
@@ -594,14 +642,22 @@ impl Capture {
             rate: None,
             pause: None,
             submit: None,
-            still: None,
+            stills: VecDeque::new(),
+            still_waits: Vec::new(),
             encoder: None,
-            still_done: None,
         });
+        // A consent a host rested on ended as this one took its place.
+        let hook = state
+            .ended
+            .clone()
+            .filter(|_| replaced.as_ref().is_some_and(|session| session.claimed));
         drop(state);
         self.changed.notify_all();
         if let Some(wake) = replaced.and_then(|session| session.encoder).map(|e| e.wake) {
             wake();
+        }
+        if let Some(hook) = hook {
+            hook();
         }
         id
     }
@@ -650,7 +706,7 @@ impl Capture {
             if std::mem::take(&mut current.close) {
                 return Command::Close;
             }
-            if let Some(still) = current.still.take() {
+            if let Some(still) = current.stills.pop_front() {
                 return Command::Still(still);
             }
             if let Some(paused) = current.pause.take() {
@@ -739,7 +795,6 @@ impl Capture {
                     bytes: bytes.to_vec(),
                     pts_us,
                     config,
-                    at: Instant::now(),
                 });
             }
             Arc::clone(&encoder.wake)
@@ -786,11 +841,17 @@ impl Capture {
         }
     }
 
-    /// The service's answer to still `id`.
+    /// The service's answer to still `id`, for the caller that still waits
+    /// for it.
     pub fn still_done(&self, session: u64, id: u64, outcome: Result<Vec<u8>, CaptureError>) {
         let mut state = self.state.lock();
-        if let Some(current) = state.session.as_mut().filter(|s| s.id == session) {
-            current.still_done = Some((id, outcome));
+        if let Some(wait) = state
+            .session
+            .as_mut()
+            .filter(|current| current.id == session)
+            .and_then(|current| current.still_waits.iter_mut().find(|wait| wait.id == id))
+        {
+            wait.outcome = Some(outcome);
             drop(state);
             self.changed.notify_all();
         }
@@ -798,304 +859,4 @@ impl Capture {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::thread;
-
-    const WAIT: Duration = Duration::from_secs(5);
-
-    fn phone() -> CaptureInfo {
-        CaptureInfo {
-            sdk: 34,
-            display: DisplayGeometry {
-                width: 1080,
-                height: 2400,
-                rotation: 0,
-                density_dpi: 420,
-                refresh_mhz: 120_000,
-            },
-            h264: Some(EncoderInfo {
-                hardware: true,
-                max_long: 4096,
-                max_short: 2304,
-                alignment: 2,
-            }),
-            h265: None,
-        }
-    }
-
-    fn counter() -> (Wake, Arc<AtomicUsize>) {
-        let count = Arc::new(AtomicUsize::new(0));
-        let woken = Arc::clone(&count);
-        let wake: Wake = Arc::new(move || {
-            woken.fetch_add(1, Ordering::SeqCst);
-        });
-        (wake, count)
-    }
-
-    /// A service that opens whatever it is asked and then stops.
-    fn opener(capture: &Arc<Capture>, session: u64) -> thread::JoinHandle<Open> {
-        let capture = Arc::clone(capture);
-        thread::spawn(move || {
-            loop {
-                match capture.next(session, WAIT) {
-                    Command::Open(open) => {
-                        let opened = Opened {
-                            encoder: "c2.test.avc.encoder".into(),
-                            hardware: true,
-                        };
-                        capture.opened(session, open.epoch, Ok(opened));
-                        return open;
-                    }
-                    Command::Idle => {}
-                    other => panic!("unexpected {other:?}"),
-                }
-            }
-        })
-    }
-
-    /// The whole display as a picture of `width` x `height`.
-    fn still(width: u32, height: u32) -> Still {
-        Still {
-            crop: [0, 0, 1080, 2400],
-            width,
-            height,
-            quality: 80,
-        }
-    }
-
-    fn open(capture: &Arc<Capture>, wake: Wake) -> Result<(u64, Opened), CaptureError> {
-        capture.open(Codec::H264, 1080, 2400, 4_000_000, 60, wake, WAIT)
-    }
-
-    #[test]
-    fn info_is_read_from_what_the_service_sends() {
-        let info: CaptureInfo = serde_json::from_str(
-            r#"{"sdk":34,"display":{"width":1080,"height":2400,"rotation":1,"density_dpi":420,"refresh_mhz":60000},
-                "h264":{"hardware":true,"max_long":4096,"max_short":2304,"alignment":2},"later":1}"#,
-        )
-        .unwrap();
-        assert_eq!(info.display.rotation, 1);
-        assert_eq!(info.encoder(Codec::H264).map(|e| e.max_long), Some(4096));
-        assert_eq!(info.encoder(Codec::H265), None);
-    }
-
-    #[test]
-    fn an_encoder_is_opened_fed_and_drained_through_its_epoch() {
-        let capture = Arc::new(Capture::default());
-        let (wake, woken) = counter();
-        assert_eq!(
-            open(&capture, Arc::clone(&wake)).unwrap_err().kind,
-            CaptureErrorKind::Off
-        );
-        let session = capture.attach(phone());
-        assert_eq!(capture.claim(), Ok(session));
-        let service = opener(&capture, session);
-        let (epoch, opened) = open(&capture, wake).unwrap();
-        assert_eq!(service.join().unwrap().epoch, epoch);
-        assert!(opened.hardware);
-
-        // A picture wakes the host and is new once.
-        assert!(!capture.has_fresh(epoch));
-        capture.frame(session);
-        capture.frame(session);
-        assert_eq!(woken.load(Ordering::SeqCst), 2);
-        assert_eq!(
-            capture.take_fresh(epoch).map(|fresh| fresh.pictures),
-            Some(2)
-        );
-        assert_eq!(capture.take_fresh(epoch), None);
-
-        // A submit not yet taken is replaced, its keyframe kept; a rate
-        // goes before it.
-        let submit = |pts_us, keyframe| capture.submit(epoch, Submit { pts_us, keyframe });
-        submit(1000, true).unwrap();
-        submit(2000, false).unwrap();
-        capture.set_rate(epoch, 2_000_000);
-        assert_eq!(capture.next(session, WAIT), Command::Rate(2_000_000));
-        assert_eq!(
-            capture.next(session, WAIT),
-            Command::Submit(Submit {
-                pts_us: 2000,
-                keyframe: true
-            })
-        );
-        assert_eq!(capture.next(session, Duration::ZERO), Command::Idle);
-
-        // Units come back in order; one of another epoch is dropped.
-        assert!(capture.unit(session, epoch, &[0, 0, 0, 1, 0x67], 0, true));
-        assert!(capture.unit(session, epoch, &[0, 0, 0, 1, 0x65], 2000, false));
-        assert!(!capture.unit(session, epoch + 1, &[1], 3000, false));
-        assert_eq!(capture.units(epoch), 2);
-        let config = capture.take_unit(epoch).unwrap().unwrap();
-        assert!(config.config && config.bytes == [0, 0, 0, 1, 0x67]);
-        assert_eq!(capture.take_unit(epoch).unwrap().unwrap().pts_us, 2000);
-        assert_eq!(capture.take_unit(epoch), Ok(None));
-
-        // Closing tells the service once, and its late reports reach nobody.
-        capture.close(epoch);
-        capture.close(epoch);
-        assert_eq!(capture.next(session, WAIT), Command::Close);
-        assert_eq!(capture.next(session, Duration::ZERO), Command::Idle);
-        assert!(!capture.unit(session, epoch, &[1], 4000, false));
-        assert!(submit(5000, false).is_err());
-    }
-
-    #[test]
-    fn a_failed_open_and_a_failed_encoder_reach_the_host() {
-        let capture = Arc::new(Capture::default());
-        let session = capture.attach(phone());
-        let refuse = thread::spawn({
-            let capture = Arc::clone(&capture);
-            move || {
-                let Command::Open(open) = capture.next(session, WAIT) else {
-                    panic!("no open");
-                };
-                let failure = CaptureError::new(CaptureErrorKind::Size, "too large");
-                capture.opened(session, open.epoch, Err(failure));
-            }
-        });
-        let (wake, woken) = counter();
-        let refused = open(&capture, Arc::clone(&wake)).unwrap_err();
-        assert_eq!(refused.kind, CaptureErrorKind::Size);
-        refuse.join().unwrap();
-
-        // An open nobody answers is withdrawn, and the service told to
-        // close whatever it may have built.
-        let unanswered = capture.open(
-            Codec::H264,
-            64,
-            64,
-            1_000_000,
-            30,
-            Arc::clone(&wake),
-            Duration::from_millis(20),
-        );
-        assert_eq!(unanswered.unwrap_err().kind, CaptureErrorKind::Timeout);
-        assert_eq!(capture.next(session, WAIT), Command::Close);
-
-        let service = opener(&capture, session);
-        let (epoch, _) = open(&capture, wake).unwrap();
-        service.join().unwrap();
-        let failure = CaptureError::new(CaptureErrorKind::Encoder, "codec error");
-        capture.failed(session, epoch, failure.clone());
-        assert_eq!(woken.load(Ordering::SeqCst), 1);
-        assert_eq!(capture.take_unit(epoch), Err(failure));
-        // Nothing more is taken from a failed encoder.
-        assert!(!capture.unit(session, epoch, &[1], 0, false));
-    }
-
-    #[test]
-    fn a_host_that_stops_collecting_fails_its_encoder() {
-        let capture = Arc::new(Capture::default());
-        let session = capture.attach(phone());
-        let service = opener(&capture, session);
-        let (wake, _) = counter();
-        let (epoch, _) = open(&capture, wake).unwrap();
-        service.join().unwrap();
-        for pts in 0..=MAX_UNITS as u64 {
-            assert!(capture.unit(session, epoch, &[1], pts, false));
-        }
-        assert_eq!(
-            capture.take_unit(epoch).unwrap_err().kind,
-            CaptureErrorKind::Overrun
-        );
-        let oversized = vec![0; MAX_UNIT + 1];
-        let service = opener(&capture, session);
-        let (wake, _) = counter();
-        let (epoch, _) = open(&capture, wake).unwrap();
-        service.join().unwrap();
-        capture.unit(session, epoch, &oversized, 0, false);
-        assert_eq!(
-            capture.take_unit(epoch).unwrap_err().kind,
-            CaptureErrorKind::Encoder
-        );
-    }
-
-    #[test]
-    fn the_end_of_the_consent_fails_everything_and_tells_the_host() {
-        let capture = Arc::new(Capture::default());
-        let (hook, ended) = counter();
-        capture.on_ended(hook);
-        // A session no host claimed ends quietly.
-        let unclaimed = capture.attach(phone());
-        capture.detach(unclaimed);
-        assert_eq!(ended.load(Ordering::SeqCst), 0);
-
-        let session = capture.attach(phone());
-        capture.claim().unwrap();
-        let service = opener(&capture, session);
-        let (wake, woken) = counter();
-        let (epoch, _) = open(&capture, wake).unwrap();
-        service.join().unwrap();
-        let waiting = thread::spawn({
-            let capture = Arc::clone(&capture);
-            move || capture.still(still(64, 64), WAIT)
-        });
-        // The still is asked for, then the owner stops sharing.
-        let Command::Still(asked) = capture.next(session, WAIT) else {
-            panic!("no still");
-        };
-        assert_eq!(asked.still, still(64, 64));
-        capture.detach(session);
-        assert_eq!(
-            waiting.join().unwrap().unwrap_err().kind,
-            CaptureErrorKind::Ended
-        );
-        assert_eq!(ended.load(Ordering::SeqCst), 1);
-        assert_eq!(woken.load(Ordering::SeqCst), 1);
-        assert!(!capture.attached());
-        assert_eq!(
-            capture.take_unit(epoch).unwrap_err().kind,
-            CaptureErrorKind::Ended
-        );
-        assert_eq!(capture.next(session, Duration::ZERO), Command::Detached);
-        // The old session's late detach does not end a newer one.
-        let newer = capture.attach(phone());
-        capture.detach(session);
-        assert_eq!(capture.session(), Some(newer));
-    }
-
-    #[test]
-    fn a_host_that_lets_go_stops_the_service_without_the_hook() {
-        let capture = Arc::new(Capture::default());
-        let (hook, ended) = counter();
-        capture.on_ended(hook);
-        let session = capture.attach(phone());
-        capture.claim().unwrap();
-        capture.release();
-        assert_eq!(capture.next(session, Duration::ZERO), Command::Detached);
-        assert_eq!(ended.load(Ordering::SeqCst), 0);
-        assert_eq!(capture.claim().unwrap_err().kind, CaptureErrorKind::Off);
-    }
-
-    #[test]
-    fn a_still_is_answered_by_its_own_id_and_a_rotation_is_seen() {
-        let capture = Arc::new(Capture::default());
-        let session = capture.attach(phone());
-        let answer = thread::spawn({
-            let capture = Arc::clone(&capture);
-            move || {
-                let Command::Still(still) = capture.next(session, WAIT) else {
-                    panic!("no still");
-                };
-                // A stale answer first: nobody waits for it.
-                capture.still_done(session, still.id + 7, Ok(vec![0]));
-                capture.still_done(session, still.id, Ok(vec![0xff, 0xd8]));
-            }
-        });
-        assert_eq!(capture.still(still(1080, 2400), WAIT), Ok(vec![0xff, 0xd8]));
-        answer.join().unwrap();
-
-        let turned = DisplayGeometry {
-            width: 2400,
-            height: 1080,
-            rotation: 1,
-            ..phone().display
-        };
-        capture.geometry(session, turned);
-        assert_eq!(capture.display(), Some(turned));
-        assert_eq!(capture.info().map(|info| info.display.rotation), Some(0));
-    }
-}
+mod tests;

@@ -46,7 +46,6 @@ pub struct Answer {
 
 /// Why a call got no answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum CallErrorKind {
     /// No service is attached.
     Off,
@@ -200,7 +199,6 @@ impl Calls {
         let Some(waiter) = state.pulled.remove(&id) else {
             return false;
         };
-        drop(state);
         let outcome = if answer.json.len().saturating_add(answer.binary.len()) > MAX_REPLY {
             Err(CallError::new(
                 CallErrorKind::TooLarge,
@@ -209,6 +207,9 @@ impl Calls {
         } else {
             Ok(answer)
         };
+        // Under the lock, and never blocking (the channel holds one): a
+        // caller that ran out of time meanwhile finds either its waiter
+        // still here, or the answer.
         waiter.try_send(outcome).is_ok()
     }
 
@@ -245,6 +246,11 @@ impl Calls {
                 let mut state = self.state.lock();
                 state.queue.retain(|queued| queued.id != id);
                 state.pulled.remove(&id);
+                // Answered just as the wait ran out: the call happened, and
+                // its caller must not be told otherwise and try it again.
+                if let Ok(outcome) = answered.try_recv() {
+                    return outcome;
+                }
                 Err(CallError::new(
                     CallErrorKind::Timeout,
                     format!(
@@ -365,18 +371,26 @@ mod tests {
         // Nothing is left for the service to pull, and a late answer to a
         // pulled call that timed out reaches nobody.
         assert_eq!(calls.next(session, Duration::ZERO), Pulled::Idle);
-        let caller = thread::spawn({
-            let calls = Arc::clone(&calls);
-            move || calls.call(&json!({"op": "info"}), Duration::from_millis(200))
-        });
-        let Pulled::Call(_) = calls.next(session, Duration::from_secs(5)) else {
-            panic!("the call was not queued");
-        };
-        assert_eq!(
-            caller.join().unwrap().unwrap_err().kind,
-            CallErrorKind::Timeout
-        );
-        assert!(!calls.reply(session, 2, answer("{}")));
+        // The service pulls a call that then runs out of time. Given more
+        // time until the pull came first, however slow the machine.
+        let mut wait = Duration::from_millis(50);
+        loop {
+            let caller = thread::spawn({
+                let calls = Arc::clone(&calls);
+                move || calls.call(&json!({"op": "info"}), wait)
+            });
+            let pulled = calls.next(session, wait * 4);
+            assert_eq!(
+                caller.join().unwrap().unwrap_err().kind,
+                CallErrorKind::Timeout
+            );
+            if matches!(pulled, Pulled::Call(_)) {
+                break;
+            }
+            wait *= 2;
+        }
+        let id = calls.state.lock().calls;
+        assert!(!calls.reply(session, id, answer("{}")));
     }
 
     #[test]

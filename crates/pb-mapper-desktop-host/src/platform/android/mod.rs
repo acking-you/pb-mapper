@@ -20,8 +20,9 @@
 //!
 //! - **Consent is the grant.** The owner agrees in Android's own dialog
 //!   each time sharing starts, and the service attaches; a host starts only
-//!   then (`acquire`). When the owner or Android ends it, every call fails
-//!   `ConsentRevoked` and the session ends without reconnecting.
+//!   then (`acquire`), on that one consent. When the owner or Android ends
+//!   it, every call fails `ConsentRevoked` and the session ends without
+//!   reconnecting; a consent given later is the next host's, not this one's.
 //! - **Control is a second permission.** Without the accessibility service
 //!   the phone is watched, not controlled: input fails `PermissionMissing`
 //!   for `Permission::Input`, as on a Mac without Accessibility.
@@ -79,16 +80,8 @@ const STILL_QUALITY: u8 = 80;
 pub(crate) struct Grant {
     pub(super) capture: Arc<Capture>,
     pub(super) input: Arc<InputQueue>,
-}
-
-impl Grant {
-    fn shared() -> Self {
-        let bridge = pb_mapper_android_bridge::shared();
-        Self {
-            capture: Arc::clone(&bridge.capture),
-            input: Arc::clone(&bridge.input),
-        }
-    }
+    /// The screen-share session the host claimed: the owner's one consent.
+    pub(super) session: u64,
 }
 
 /// The owner has not agreed to share the screen yet, as a failure.
@@ -193,9 +186,16 @@ impl Platform for Android {
     /// attached; a host cannot wait on Android's dialog, which only the
     /// app's own screen raises.
     fn acquire(_: &DisplaySelection) -> impl Future<Output = Result<(Grant, Display)>> + Send {
-        let grant = Grant::shared();
-        let acquired = match (grant.capture.claim(), grant.capture.display()) {
-            (Ok(_), Some(geometry)) => Ok((grant, display_of(geometry))),
+        let bridge = pb_mapper_android_bridge::shared();
+        let acquired = match (bridge.capture.claim(), bridge.capture.display()) {
+            (Ok(session), Some(geometry)) => {
+                let grant = Grant {
+                    capture: Arc::clone(&bridge.capture),
+                    input: Arc::clone(&bridge.input),
+                    session,
+                };
+                Ok((grant, display_of(geometry)))
+            }
             _ => Err(not_shared()),
         };
         std::future::ready(acquired)
@@ -206,7 +206,7 @@ impl Platform for Android {
             cursor: NoCursor,
             modes: NoModes,
             still: AndroidStill(Arc::clone(&grant.capture)),
-            desktop: AndroidDesktop::new(Arc::clone(&grant.capture))?,
+            desktop: AndroidDesktop::new(Arc::clone(&grant.capture), grant.session)?,
         })
     }
     /// Nothing to restore after a crash: a phone's display mode is never
@@ -220,45 +220,36 @@ impl Platform for Android {
 }
 
 /// The phone's screen as the session's desktop: its geometry now, and the
-/// consent the capture rests on.
+/// consent the host rests on.
 pub(crate) struct AndroidDesktop {
     capture: Arc<Capture>,
-    /// The screen-share session the binding was made on.
+    /// The screen-share session the host claimed.
     session: u64,
-    /// Advanced when another consent replaces it.
-    generation: u64,
 }
 
 impl AndroidDesktop {
-    fn new(capture: Arc<Capture>) -> Result<Self> {
-        let session = capture.session().ok_or_else(video::revoked)?;
-        Ok(Self {
-            capture,
-            session,
-            generation: 0,
-        })
+    fn new(capture: Arc<Capture>, session: u64) -> Result<Self> {
+        let desktop = Self { capture, session };
+        desktop.held()?;
+        Ok(desktop)
+    }
+
+    /// The host's consent still holds. Another one in its place (the owner
+    /// stopped and agreed again) was not given to this host: it is the
+    /// next one's.
+    fn held(&self) -> Result<()> {
+        match self.capture.session() {
+            Some(session) if session == self.session => Ok(()),
+            _ => Err(video::revoked()),
+        }
     }
 }
 
 impl Desktop for AndroidDesktop {
     type Scope = ();
     fn scope(&self) {}
-    /// The consent must still hold. Another one in its place (the owner
-    /// stopped and shared again under a running host) is another desktop.
     fn prepare(&mut self, on_switch: impl FnOnce()) -> Result<()> {
-        match self.capture.session() {
-            Some(session) if session == self.session => Ok(()),
-            Some(session) => {
-                on_switch();
-                self.session = session;
-                self.generation += 1;
-                Ok(())
-            }
-            None => {
-                on_switch();
-                Err(video::revoked())
-            }
-        }
+        self.held().inspect_err(|_| on_switch())
     }
     fn display(&mut self) -> Result<Display> {
         self.capture
@@ -275,8 +266,9 @@ impl Desktop for AndroidDesktop {
             && expected.height == geometry.height
             && expected.name == DISPLAY_NAME)
     }
+    /// One consent, one desktop: a rotation changes the display, not this.
     fn generation(&self) -> u64 {
-        self.generation
+        0
     }
 }
 

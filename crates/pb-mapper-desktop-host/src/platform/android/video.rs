@@ -21,7 +21,10 @@
 //! newest unit back until the next one comes (some do, by one frame) would
 //! hold a still screen's last picture until the liveness repeat; so a
 //! picture whose unit has not come out [`NUDGE_PERIODS`] frames later is
-//! submitted once more, which pushes it out.
+//! submitted once more, which pushes it out. What such an encoder then
+//! keeps back is that repeat, which the next liveness repeat pushes out in
+//! turn: a unit is late by how long it took after the newest submit, not
+//! after its own, or every one of those would be late.
 //!
 //! The encoded size is the display fitted inside the viewer's limits and
 //! the encoder's largest picture, its sides multiples of what the encoder
@@ -148,7 +151,9 @@ pub(super) fn failed(codec: VideoCodec, failure: CaptureError) -> std::io::Error
         CaptureErrorKind::Capture => {
             BackendError::new(FailureKind::CaptureFailed, failure.to_string()).into()
         }
-        _ => error(failure),
+        // The host's own doing: it stopped collecting, or asked for more
+        // stills at once than wait in turn.
+        CaptureErrorKind::Overrun => error(failure),
     }
 }
 
@@ -322,17 +327,27 @@ impl AndroidVideo {
                     error("the encoder returned a unit that was never submitted"),
                 ));
             };
-            // What was submitted before it and never came out: a keyframe
-            // among them is asked for again.
+            // What was submitted before it and never came out. A keyframe
+            // among them is asked for again unless this unit is one: an
+            // encoder that drops a picture may make the next the keyframe,
+            // and a service that fell behind makes one unit of two
+            // submits, a keyframe when either asked.
+            let mut owed = false;
             for dropped in self.flight.drain(..position) {
-                self.keyframe |= dropped.keyframe;
+                owed |= dropped.keyframe;
             }
             let Some(flight) = self.flight.pop_front() else {
                 continue;
             };
             let (bytes, keyframe) = self.annex_b(unit.bytes)?;
-            let previous = self.last_output.replace(unit.at);
-            if late(flight.at, previous, unit.at) {
+            self.keyframe |= owed && !keyframe;
+            let previous = self.last_output.replace(now);
+            // A unit an encoder kept back waited for the submit that pushed
+            // it out, not on the encoder.
+            let pushed = self
+                .last_submit
+                .map_or(flight.at, |last| last.max(flight.at));
+            if late(pushed, previous, now) {
                 // Not a newly captured picture any more: output resumes at
                 // an IDR.
                 self.resync = true;
@@ -347,7 +362,7 @@ impl AndroidVideo {
             // A unit before it carried this picture out already.
             let duplicate = flight.picture <= self.kept;
             self.kept = self.kept.max(flight.picture);
-            let encode_us = unit.at.saturating_duration_since(flight.at).as_micros();
+            let encode_us = now.saturating_duration_since(flight.at).as_micros();
             return Ok(Some(EncodedFrame {
                 format: VideoFormat {
                     codec: self.codec,

@@ -45,6 +45,8 @@ struct Script {
     refuses: Vec<(u32, u32)>,
     /// Submits whose units it drops.
     drops: usize,
+    /// A keyframe asked of a submit it dropped is made of the next one.
+    keeps_request: bool,
     /// It keeps each unit back until the next submit.
     keeps_back: bool,
     opens: Vec<Open>,
@@ -121,6 +123,7 @@ impl Phone {
         Arc::new(Grant {
             capture: Arc::clone(&self.capture),
             input: Arc::clone(&self.input),
+            session: self.share,
         })
     }
 
@@ -165,7 +168,7 @@ impl Drop for Phone {
 /// unit carrying its sample time, a keyframe when asked, after its
 /// parameter sets.
 fn share_service(capture: &Capture, session: u64, script: &Mutex<Script>) {
-    let (mut epoch, mut configured) = (0, false);
+    let (mut epoch, mut configured, mut owed) = (0, false, false);
     let mut kept_back: Option<Submit> = None;
     loop {
         let command = capture.next(session, WAIT);
@@ -180,7 +183,7 @@ fn share_service(capture: &Capture, session: u64, script: &Mutex<Script>) {
                     capture.opened(session, open.epoch, Err(refused));
                     continue;
                 }
-                (epoch, configured, kept_back) = (open.epoch, false, None);
+                (epoch, configured, kept_back, owed) = (open.epoch, false, None, false);
                 let opened = Opened {
                     encoder: "c2.test.avc.encoder".into(),
                     hardware: true,
@@ -195,8 +198,13 @@ fn share_service(capture: &Capture, session: u64, script: &Mutex<Script>) {
                 script.submits.push(submit);
                 if script.drops > 0 {
                     script.drops -= 1;
+                    owed |= submit.keyframe && script.keeps_request;
                     continue;
                 }
+                let submit = Submit {
+                    keyframe: submit.keyframe || std::mem::take(&mut owed),
+                    ..submit
+                };
                 if !std::mem::replace(&mut configured, true) {
                     capture.unit(session, epoch, &SETS, 0, true);
                 }
@@ -436,8 +444,11 @@ fn dropped_units_are_seen_and_an_encoder_that_gives_nothing_is_stuck() {
     let (mut video, waiter) = video(&phone);
     let start = Instant::now();
     let after = |ms| start + Duration::from_millis(ms);
-    // The keyframe's unit is dropped; the liveness repeat's comes out.
+    // The keyframe's unit is dropped; the liveness repeat's comes out. The
+    // service takes the first before the second is given, or the two would
+    // be one submit to it.
     submit(&mut video, &waiter, true, start);
+    phone.submitted(1);
     assert!(video.submit_at(false, after(300)).unwrap());
     let carried = unit(&mut video, &waiter, after(300));
     assert!(
@@ -459,8 +470,60 @@ fn dropped_units_are_seen_and_an_encoder_that_gives_nothing_is_stuck() {
     assert!(video.drain_at(after(5_000)).unwrap().is_none());
     assert!(video.submit_at(false, after(700)).unwrap());
     assert!(video.drain_at(after(2_600)).unwrap().is_none());
+    // An H.264 encoder's failure carries no kind: thread C builds another.
     let stuck = video.drain_at(after(2_800)).err().unwrap();
-    assert!(stuck.to_string().contains("stalled"));
+    assert_eq!(failure_kind(&stuck), None);
+}
+
+/// A unit that comes out long after its submit, with nothing submitted
+/// since that it could have waited for, is no newly captured picture: it is
+/// discarded, and the next picture is a keyframe.
+#[test]
+fn a_unit_that_comes_out_late_is_discarded_for_a_keyframe() {
+    let phone = Phone::new(Script::default());
+    let (mut video, waiter) = video(&phone);
+    let start = Instant::now();
+    let after = |ms| start + Duration::from_millis(ms);
+    submit(&mut video, &waiter, true, start);
+    assert!(unit(&mut video, &waiter, after(10)).format.keyframe);
+    phone.frame();
+    assert!(video.submit_at(false, after(20)).unwrap());
+    // Collected 300 ms after its submit.
+    let deadline = Instant::now() + WAIT;
+    while video.pending() > 0 {
+        assert!(video.drain_at(after(320)).unwrap().is_none());
+        if video.pending() > 0 {
+            assert!(waiter.wait(deadline).unwrap(), "no unit came");
+        }
+    }
+    phone.frame();
+    assert!(video.submit_at(false, after(340)).unwrap());
+    phone.submitted(3);
+    assert!(phone.script.lock().submits[2].keyframe);
+    assert!(unit(&mut video, &waiter, after(350)).format.keyframe);
+}
+
+/// An encoder that dropped a keyframe's unit and made the next unit the
+/// keyframe has answered the request: it is not asked again.
+#[test]
+fn a_keyframe_that_comes_one_unit_late_is_not_asked_for_again() {
+    let phone = Phone::new(Script {
+        drops: 1,
+        keeps_request: true,
+        ..Script::default()
+    });
+    let (mut video, waiter) = video(&phone);
+    let start = Instant::now();
+    let after = |ms| start + Duration::from_millis(ms);
+    submit(&mut video, &waiter, true, start);
+    phone.submitted(1);
+    assert!(video.submit_at(false, after(300)).unwrap());
+    let carried = unit(&mut video, &waiter, after(300));
+    assert!(carried.format.keyframe && !carried.format.duplicate);
+    phone.frame();
+    assert!(video.submit_at(false, after(320)).unwrap());
+    phone.submitted(3);
+    assert!(!phone.script.lock().submits[2].keyframe);
 }
 
 /// The encoded size is the display inside the viewer's limits and the
@@ -510,7 +573,9 @@ fn the_encoded_size_fits_the_limits_and_the_encoder() {
     )
     .err()
     .unwrap();
-    assert!(refused.to_string().contains("size not supported"));
+    // The one size the limits leave was asked for, and no other.
+    assert_eq!(failure_kind(&refused), None);
+    assert_eq!(phone.script.lock().opens.len(), 1);
     // With room below it the next size is taken.
     phone.script.lock().refuses = vec![(972, 2160)];
     let (waker, _waiter) = wake();
