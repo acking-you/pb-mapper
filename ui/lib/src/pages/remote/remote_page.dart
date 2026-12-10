@@ -3,11 +3,9 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:pb_mapper_ui/src/common/l10n_extension.dart';
-import 'package:pb_mapper_ui/src/pages/remote/add_computer.dart';
-import 'package:pb_mapper_ui/src/pages/remote/agents/agents_section.dart';
 import 'package:pb_mapper_ui/src/pages/remote/computer_list.dart';
 import 'package:pb_mapper_ui/src/pages/remote/computer_list_compact.dart';
-import 'package:pb_mapper_ui/src/pages/remote/host_card.dart';
+import 'package:pb_mapper_ui/src/pages/remote/device_orbit.dart';
 import 'package:pb_mapper_ui/src/pages/remote/remote_format.dart';
 import 'package:pb_mapper_ui/src/shell/app_scope.dart';
 import 'package:pb_mapper_ui/src/shell/page_frame.dart';
@@ -17,11 +15,13 @@ import 'package:pb_mapper_ui/src/state/desktop_store.dart';
 import 'package:pb_mapper_ui/src/theme/app_icons.dart';
 import 'package:pb_mapper_ui/src/theme/app_theme.dart';
 
-/// Remote desktop: this computer as a host, the computers it views (Main,
-/// HostSetup, MobileHome), and what AI agents may use ([AgentsSection]).
-/// The page itself rebuilds only for its layout, whether this device can
-/// host, and whether any computer is remembered; each card listens to its
-/// own sources.
+/// Remote desktop: the computers this device views (Main, MobileHome).
+/// What the device itself offers, sharing it and letting AI agents use it,
+/// circles the orb in the title bar ([DeviceOrb]): its orbit is the first
+/// level and a planet's panel the second, so the page stays the list. The
+/// page itself rebuilds only for its layout, whether this device can host,
+/// and whether any computer is remembered; each part listens to its own
+/// sources.
 class RemotePage extends StatefulWidget {
   const RemotePage({super.key});
 
@@ -38,7 +38,7 @@ class _RemotePageState extends State<RemotePage> {
   /// The store polls the host for this page while it is mounted, where this
   /// device can host.
   DesktopDemandHandle? _demand;
-  bool _hostUnsupported = false, _hasComputers = false, _phone = false;
+  bool _hostUnsupported = false, _hasComputers = false;
 
   /// Why this computer cannot host, as Rust says it.
   String? _unsupportedReason;
@@ -82,8 +82,7 @@ class _RemotePageState extends State<RemotePage> {
     final reason = host.unsupportedReason;
     if (unsupported == _hostUnsupported &&
         any == _hasComputers &&
-        reason == _unsupportedReason &&
-        host.phone == _phone) {
+        reason == _unsupportedReason) {
       return;
     }
     if (!mounted) return;
@@ -91,7 +90,6 @@ class _RemotePageState extends State<RemotePage> {
       _hostUnsupported = unsupported;
       _hasComputers = any;
       _unsupportedReason = reason;
-      _phone = host.phone;
     });
   }
 
@@ -109,8 +107,6 @@ class _RemotePageState extends State<RemotePage> {
     final store = AppScope.of(context).store;
     return PageFrame(
       title: wide ? l10n.navRemoteDesktop : l10n.navRemote,
-      // The host card's viewer panel offers the same controls (D15).
-      sharingIndicator: false,
       actions: [
         if (wide && _hasComputers)
           IconButton(
@@ -119,89 +115,45 @@ class _RemotePageState extends State<RemotePage> {
             onPressed: () => unawaited(store.checkRelay(force: true)),
             icon: const Icon(AppIcons.refresh),
           ),
+        const SizedBox(width: 6),
+        const DeviceOrb(),
       ],
-      primary: _hasComputers || !wide
-          ? PrimaryAction(
-              key: const Key('remote-add'),
-              icon: AppIcons.add,
-              label: l10n.remoteAddComputer,
-              onPressed: () => unawaited(showAddComputer(context)),
-            )
-          : null,
       body: wide ? _wide() : _compact(),
     );
   }
 
-  Widget _wide() => LayoutBuilder(
-    builder: (context, box) {
-      final twoColumns = box.maxWidth - 64 >= 1000;
-      final List<Widget> content;
-      if (_hostUnsupported) {
-        content = [
-          const RemoteComputerList(),
-          const SizedBox(height: 14),
-          _HostUnsupportedNote(_unsupportedReason),
-          const AgentsSection(),
-        ];
-      } else if (twoColumns) {
-        content = [
-          const Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+  Widget _wide() => ListView(
+    key: const PageStorageKey('remote-page'),
+    padding: const EdgeInsets.fromLTRB(32, 4, 32, 32),
+    children: [
+      Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 920),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              SizedBox(width: 560, child: HostCard()),
-              SizedBox(width: 20),
-              Expanded(child: RemoteComputerList(emptyMinHeight: 520)),
+              const RemoteComputerList(emptyMinHeight: 520),
+              if (_hostUnsupported) ...[
+                const SizedBox(height: 14),
+                _HostUnsupportedNote(_unsupportedReason),
+              ],
             ],
           ),
-          const AgentsSection(leadingWidth: 560),
-        ];
-      } else {
-        content = [
-          Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 760),
-              child: const Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  HostCard(),
-                  SizedBox(height: 20),
-                  RemoteComputerList(),
-                  AgentsSection(),
-                ],
-              ),
-            ),
-          ),
-        ];
-      }
-      return ListView(
-        key: const PageStorageKey('remote-page'),
-        padding: const EdgeInsets.fromLTRB(32, 4, 32, 32),
-        children: content,
-      );
-    },
+        ),
+      ),
+    ],
   );
 
-  /// A narrow window leads with this computer; a phone, which mostly views
-  /// others, leads with them, and its own card follows, where a phone that
-  /// cannot share says why.
+  /// The computers; a device that cannot be shared says why under them.
   Widget _compact() => ListView(
     key: const PageStorageKey('remote-page'),
     padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
     children: [
-      if (!_hostUnsupported && !_phone) ...[
-        const HostCard(),
-        const SizedBox(height: 12),
-      ],
       const CompactComputerList(),
-      if (!_hostUnsupported && _phone) ...[
-        const SizedBox(height: 16),
-        const HostCard(),
-      ],
       if (_hostUnsupported) ...[
         const SizedBox(height: 12),
         _HostUnsupportedNote(_unsupportedReason),
       ],
-      const AgentsSection(),
     ],
   );
 }

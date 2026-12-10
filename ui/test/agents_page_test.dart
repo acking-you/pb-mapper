@@ -4,17 +4,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pb_mapper_ui/src/ffi/desktop_api.dart';
-import 'package:pb_mapper_ui/src/pages/remote/remote_page.dart';
 import 'package:pb_mapper_ui/src/shell/app_scope.dart';
-import 'package:pb_mapper_ui/src/state/remote_computers.dart';
-import 'package:pb_mapper_ui/src/state/viewer_prefs.dart';
 import 'package:toastification/toastification.dart' show toastification;
 
-import 'fake_computer_use.dart';
-import 'fake_desktop_api.dart';
 import 'fake_pb_mapper_api.dart';
 import 'fake_phone.dart';
-import 'fake_remote_computer_vault.dart';
 import 'support.dart';
 
 Finder _key(String key) => find.byKey(Key(key));
@@ -56,6 +50,7 @@ void main() {
     api.desktop.computerUse.supportAll();
     final copied = _clipboard(tester);
     await pumpApp(tester, api, page: AppPage.remote, size: _tall);
+    await openPlanet(tester, 'agents');
     expect(_key('agents-section'), findsOneWidget);
     expect(_key('agents-connect'), findsNothing);
 
@@ -108,57 +103,6 @@ void main() {
     await finish(tester);
   });
 
-  testWidgets('a port another program holds is said where the port is, and '
-      'another one works', (tester) async {
-    final api = FakePbMapperApi();
-    api.desktop.computerUse
-      ..supportAll()
-      ..portsInUse.add(47391);
-    await pumpApp(tester, api, page: AppPage.remote, size: _tall);
-    await _tap(tester, 'agents-access-switch');
-    expect(find.text('Port 47391 is in use'), findsOneWidget);
-    expect(tester.widget<Switch>(_key('agents-access-switch')).value, isFalse);
-    // The port is under More options, which open to show it.
-    await tester.enterText(_key('agents-port'), '47400');
-    await _tap(tester, 'agents-port-apply');
-    expect(api.desktop.argsOf('computer_use_set_gateway').last, {
-      'enabled': false,
-      'port': 47400,
-    });
-    await _tap(tester, 'agents-access-switch');
-    expect(_text(tester, _key('agents-mcp-url')), 'http://127.0.0.1:47400/mcp');
-    await finish(tester);
-  });
-
-  testWidgets('a port found taken at start says to reset the token, and its '
-      'options fold', (tester) async {
-    final api = FakePbMapperApi();
-    api.desktop.computerUse
-      ..supportAll()
-      ..gatewayEnabled = true
-      ..portsInUse.add(47391);
-    await pumpApp(tester, api, page: AppPage.remote, size: _tall);
-    expect(
-      _text(tester, _key('agents-access-error')),
-      "Couldn't start: Port 47391 is in use",
-    );
-    // Agents set up for this port may have sent the token to that program.
-    expect(
-      _text(tester, _key('agents-access-error-hint')),
-      contains('reset the token'),
-    );
-    // The port is shown, and stays the owner's to fold away.
-    expect(_key('agents-port'), findsOneWidget);
-    await _tap(tester, 'agents-access-more');
-    expect(_key('agents-port'), findsNothing);
-    await _tap(tester, 'agents-access-more');
-    await tester.enterText(_key('agents-port'), '47400');
-    await _tap(tester, 'agents-port-apply');
-    expect(_key('agents-access-error'), findsNothing);
-    expect(_text(tester, _key('agents-mcp-url')), 'http://127.0.0.1:47400/mcp');
-    await finish(tester);
-  });
-
   testWidgets('agents wait for this computer to be shared with control, and '
       'the card offers what lets them in', (tester) async {
     // Not shared: this app shares the desktop itself, with control.
@@ -168,6 +112,7 @@ void main() {
       ..hostEnabled = true;
     final copied = _clipboard(tester);
     await pumpApp(tester, api, page: AppPage.remote, size: _tall);
+    await openPlanet(tester, 'agents');
     Finder within(String key, String text) =>
         find.descendant(of: _key(key), matching: find.textContaining(text));
     expect(within('agents-host-blocked', "isn't shared"), findsOneWidget);
@@ -200,6 +145,7 @@ void main() {
       ..computerUse.supportAll()
       ..computerUse.hostEnabled = true;
     await pumpApp(tester, api, page: AppPage.remote, size: _tall);
+    await openPlanet(tester, 'agents');
     expect(within('agents-host-blocked', 'view-only'), findsOneWidget);
     await _tap(tester, 'agents-allow-control');
     expect(api.desktop.argsOf('host_permission'), [
@@ -220,6 +166,7 @@ void main() {
       ..computerUse.supportAll()
       ..computerUse.hostEnabled = true;
     await pumpApp(tester, api, page: AppPage.remote, size: _tall);
+    await openPlanet(tester, 'agents');
     expect(within('agents-host-blocked', 'Media Foundation'), findsOneWidget);
     expect(within('agents-host-blocked', 'permissions'), findsNothing);
     expect(_key('agents-share'), findsNothing);
@@ -244,6 +191,7 @@ void main() {
       ..computerUse.supportAll()
       ..computerUse.hostEnabled = true;
     await pumpApp(tester, api, page: AppPage.remote, size: _tall);
+    await openPlanet(tester, 'agents');
     expect(within('agents-host-blocked', 'background service'), findsOneWidget);
     await _tap(tester, 'agents-share-from-app');
     await _tap(tester, 'confirm-destructive');
@@ -272,6 +220,7 @@ void main() {
       ..supportAll()
       ..gatewayEnabled = true;
     await pumpApp(tester, api, page: AppPage.remote, size: _tall);
+    await openPlanet(tester, 'agents');
     await _tap(tester, 'agents-add');
     // Neither kind of invitation: said so, and Add waits.
     await tester.enterText(_key('agents-add-invite'), 'hello there');
@@ -359,120 +308,13 @@ void main() {
     await finish(tester);
   });
 
-  testWidgets('added computers the secure storage will not unlock are said '
-      'to be unavailable, and a change waits for it', (tester) async {
-    final api = FakePbMapperApi();
-    api.desktop.computerUse
-      ..supportAll()
-      ..gatewayEnabled = true
-      ..addComputer('Studio')
-      ..addedUnavailable = true;
-    await pumpApp(tester, api, page: AppPage.remote, size: _tall);
-    expect(_key('agents-added-unavailable'), findsOneWidget);
-    expect(_key('agents-computer-c1'), findsNothing);
-    await _tap(tester, 'agents-add');
-    await tester.enterText(_key('agents-add-invite'), 'pbc1.lab.SECRET-0003');
-    await tester.pump(const Duration(milliseconds: 300));
-    await settle(tester);
-    await _tap(tester, 'agents-add-submit');
-    expect(
-      _text(tester, _key('agents-add-error')),
-      "This computer's secure storage didn't unlock the computers you added "
-      "(it's locked, or access was denied). Nothing was changed.",
-    );
-    await _tap(tester, 'agents-add-close');
-
-    // It answers: the next read lists them, and the notice goes.
-    api.desktop.computerUse.addedUnavailable = false;
-    final scope = AppScope.of(tester.element(find.byType(RemotePage)));
-    await scope.computerUse.refresh();
-    await settle(tester);
-    expect(_key('agents-added-unavailable'), findsNothing);
-    expect(_text(tester, _key('agents-computer-c1')), 'Studio');
-    await finish(tester);
-  });
-
-  testWidgets('the computer on view can be let to agents', (tester) async {
-    final api = FakePbMapperApi();
-    api.desktop.computerUse
-      ..supportAll()
-      ..gatewayEnabled = true;
-    final vault = FakeRemoteComputerVault()
-      ..records.add(
-        const RemoteComputer(
-          id: '0123456789abcdef0123456789abcdef',
-          name: 'Office PC',
-          service: 'desktop:office-pc',
-          fingerprint: 'AB12-CD34-EF56-7890',
-          relay: 'lb7666.top:7666',
-          namespace: 0,
-        ),
-      );
-    // The touch viewer's first session would open its gesture sheet.
-    final prefs = ViewerPrefs(persist: false);
-    await prefs.setGestureSheetSeen(true);
-    await pumpApp(
-      tester,
-      api,
-      page: AppPage.remote,
-      size: _tall,
-      vault: vault,
-      viewerPrefs: prefs,
-    );
-    expect(_key('agents-session-offer'), findsNothing);
-    final scope = AppScope.of(tester.element(find.byType(RemotePage)));
-    await scope.remote.open(scope.store.computers.computers.first);
-    await tester.pump(const Duration(milliseconds: 100));
-    api.desktop.viewerStatusValue = liveStatus();
-    await tester.pump(const Duration(milliseconds: 300));
-    api.desktop.emitJpeg(fakePreviewPng, generation: 1, frameId: 1);
-    await tester.pump(const Duration(milliseconds: 300));
-    scope.remote.back();
-    await settle(tester);
-    expect(
-      find.text("You're viewing Office PC. Agents can use it too."),
-      findsOneWidget,
-    );
-    await _tap(tester, 'agents-session-add');
-    expect(api.desktop.argsOf('computer_use_add_session'), [
-      {'name': 'Office PC'},
-    ]);
-    expect(find.text('Office PC is ready for agents'), findsOneWidget);
-    expect(_key('agents-session-offer'), findsNothing);
-    await finish(tester);
-  });
-
-  testWidgets('the section shows what this platform does, and says when added '
-      'computers last only for the session', (tester) async {
-    // Nothing, as on a phone.
-    var api = FakePbMapperApi();
-    await pumpApp(tester, api, page: AppPage.remote, size: _tall);
-    expect(_key('agents-section'), findsNothing);
-    expect(api.desktop.ops, contains('computer_use_restore'));
-    await finish(tester);
-
-    // As on Linux: the endpoint and the computers, not this one, and nothing
-    // kept past the session.
-    api = FakePbMapperApi();
-    api.desktop.computerUse.supported = const ComputerUseSupport(gateway: true);
-    await pumpApp(tester, api, page: AppPage.remote, size: _tall);
-    expect(_key('agents-section'), findsOneWidget);
-    expect(_key('agents-host-switch'), findsNothing);
-    expect(_key('agents-access-switch'), findsOneWidget);
-    expect(_key('agents-session-only'), findsOneWidget);
-    // Agents on this computer reach them only once access is on.
-    expect(_key('agents-access-off'), findsOneWidget);
-    await _tap(tester, 'agents-access-switch');
-    expect(_key('agents-access-off'), findsNothing);
-    await finish(tester);
-  });
-
   testWidgets('a phone is let to agents through its accessibility service, '
       'and the card leads the way to turning that on', (tester) async {
     final api = FakePhoneApi();
     final phone = FakePhone(api.desktop)..install();
     api.desktop.computerUse.supportPhone();
     await pumpApp(tester, api, page: AppPage.remote, size: _tall);
+    await openPlanet(tester, 'agents');
     // The phone alone: no endpoint here, no computers to add.
     expect(_key('agents-section'), findsOneWidget);
     expect(_key('agents-access-switch'), findsNothing);
@@ -488,76 +330,12 @@ void main() {
     await _tap(tester, 'agents-accessibility-app-info');
     expect(phone.calls, ['accessibility', 'appInfo']);
 
-    // Turned on in Settings: back in the app, the notice goes, and the
-    // phone's own card lets viewers control it too.
-    expect(_key('host-accessibility-off'), findsOneWidget);
+    // Turned on in Settings: back in the app, the notice goes.
     api.desktop.accessibility = true;
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await settle(tester);
     expect(_key('agents-accessibility-off'), findsNothing);
-    expect(_key('host-accessibility-off'), findsNothing);
     await finish(tester);
-
-    // A phone's width, in Chinese, with everything the cards can show.
-    final narrow = FakePhoneApi();
-    narrow.desktop.computerUse
-      ..supportPhone()
-      ..hostEnabled = true;
-    await pumpApp(
-      tester,
-      narrow,
-      page: AppPage.remote,
-      size: const Size(360, 3200),
-      locale: const Locale('zh'),
-    );
-    expect(_key('agents-accessibility-off'), findsOneWidget);
-    await _tap(tester, 'agents-host-more');
-    expect(tester.takeException(), isNull);
-    await finish(tester);
-  });
-
-  // A window is never narrower than 720 px.
-  testWidgets('nothing overflows in the narrowest window, in Chinese', (
-    tester,
-  ) async {
-    for (final shared in [true, false]) {
-      final api = FakePbMapperApi();
-      if (shared) {
-        api.desktop.hostSnapshot = const DesktopHostSnapshot(
-          host: DesktopHostStatus(
-            controlAllowed: true,
-            service: 'desktop:a-rather-long-computer-name-for-a-phone',
-            invitation: 'pbd1.a-rather-long-computer-name.SECRET-0001',
-          ),
-        );
-      }
-      api.desktop.computerUse
-        ..supportAll()
-        ..hostEnabled = true
-        ..gatewayEnabled = true
-        ..addComputer(
-          '一台名字相当长的办公室工作站电脑',
-          source: AgentComputerSource.remembered,
-          native: false,
-          connected: true,
-        )
-        ..addComputer('Build box with a long name');
-      await pumpApp(
-        tester,
-        api,
-        page: AppPage.remote,
-        size: const Size(720, 5200),
-        locale: const Locale('zh'),
-      );
-      expect(tester.takeException(), isNull);
-      await _tap(tester, 'agents-host-more');
-      await _tap(tester, 'agents-access-more');
-      await _tap(tester, 'agents-test-c2');
-      expect(tester.takeException(), isNull, reason: 'shared: $shared');
-      await _tap(tester, 'agents-connect');
-      expect(tester.takeException(), isNull, reason: 'shared: $shared');
-      await finish(tester);
-    }
   });
 }

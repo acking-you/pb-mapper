@@ -7,13 +7,17 @@ import 'package:pb_mapper_ui/src/shell/app_scope.dart';
 import 'package:pb_mapper_ui/src/theme/app_icons.dart';
 import 'package:pb_mapper_ui/src/theme/app_theme.dart';
 
-/// The Remote desktop page's AI agents section: whether agents may use this
-/// computer, the endpoint on this computer they connect to, and the
-/// computers they can use. On an Android phone only the phone itself;
-/// nothing where this platform does none of it, as on iOS. Its first two
-/// cards stand side by side where there is room.
+/// What AI agents may use, the body of the Remote page's agents panel:
+/// whether agents may use this computer, the endpoint on this computer
+/// they connect to, and the computers they can use. On an Android phone
+/// only the phone itself; nothing where this platform does none of it, as
+/// on iOS. Its first two cards stand side by side where there is room.
 class AgentsSection extends StatelessWidget {
-  const AgentsSection({super.key, this.leadingWidth});
+  const AgentsSection({super.key, this.leadingWidth, this.headed = true});
+
+  /// Whether it carries its own title; a panel that has one says only what
+  /// the section is for.
+  final bool headed;
 
   /// The narrowest the section sets two cards side by side.
   static const double sideBySide = 840;
@@ -38,7 +42,11 @@ class AgentsSection extends StatelessWidget {
           key: const Key('agents-section'),
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _Header(host: supported.host, phone: store.host.phone),
+            _Header(
+              host: supported.host,
+              phone: store.host.phone,
+              titled: headed,
+            ),
             LayoutBuilder(
               builder: (context, box) {
                 if (box.maxWidth < sideBySide || top.length < 2) {
@@ -79,7 +87,13 @@ class AgentsSection extends StatelessWidget {
 
 /// The section's title, and what it is for.
 class _Header extends StatelessWidget {
-  const _Header({required this.host, required this.phone});
+  const _Header({
+    required this.host,
+    required this.phone,
+    required this.titled,
+  });
+
+  final bool titled;
 
   /// Agents may use this computer too, not only the ones added here.
   final bool host;
@@ -92,33 +106,35 @@ class _Header extends StatelessWidget {
     final l10n = context.l10n;
     final scheme = Theme.of(context).colorScheme;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(4, 30, 4, 14),
+      padding: EdgeInsets.fromLTRB(4, titled ? 30 : 0, 4, 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Semantics(
-            header: true,
-            child: Row(
-              children: [
-                Icon(
-                  AppIcons.agent,
-                  size: AppIconSize.nav,
-                  color: scheme.onSurface,
-                ),
-                const SizedBox(width: 10),
-                Flexible(
-                  child: Text(
-                    l10n.agentsTitle,
-                    style: const TextStyle(
-                      fontSize: 17,
-                      fontWeight: FontWeight.w600,
+          if (titled) ...[
+            Semantics(
+              header: true,
+              child: Row(
+                children: [
+                  Icon(
+                    AppIcons.agent,
+                    size: AppIconSize.nav,
+                    color: scheme.onSurface,
+                  ),
+                  const SizedBox(width: 10),
+                  Flexible(
+                    child: Text(
+                      l10n.agentsTitle,
+                      style: const TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-          const SizedBox(height: 4),
+            const SizedBox(height: 4),
+          ],
           Text(
             phone
                 ? l10n.agentsIntroPhone

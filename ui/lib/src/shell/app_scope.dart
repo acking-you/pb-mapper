@@ -125,6 +125,24 @@ class AppScope extends InheritedWidget {
   static AppScope? maybeOf(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<AppScope>();
 
+  /// This scope again, around [child]: for what a route shows, which lies
+  /// beside the page that opened it and not under it. [go] takes the place
+  /// of the scope's own, for a route that must close before the page
+  /// changes.
+  AppScope around(Widget child, {ValueChanged<AppPage>? go}) => AppScope(
+    store: store,
+    relay: relay,
+    computerUse: computerUse,
+    prefs: prefs,
+    updates: updates,
+    galaxy: galaxy,
+    remote: remote,
+    sharing: sharing,
+    page: page,
+    go: go ?? this.go,
+    child: child,
+  );
+
   @override
   bool updateShouldNotify(AppScope old) =>
       old.store != store ||
