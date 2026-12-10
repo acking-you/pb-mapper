@@ -26,9 +26,10 @@ use crate::error::CtlError;
 use crate::events::{self, ChangeKind};
 use pb_mapper::desktop::{HostIdentity, StopReason};
 use std::path::Path;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 const FILE: &str = "phone-identity.bin";
+#[cfg(any(target_os = "android", all(test, any(target_os = "macos", windows))))]
 const AAD: &[u8] = b"pb-mapper/phone-identity/1";
 /// A sealed identity is a certificate, a key and a token: far below this.
 const LIMIT: u64 = 64 * 1024;
@@ -40,6 +41,7 @@ pub(crate) trait Sealing {
     fn open(&self, sealed: Vec<u8>) -> Option<Result<Vec<u8>, CtlError>>;
 }
 
+#[cfg(any(target_os = "android", all(test, any(target_os = "macos", windows))))]
 impl Sealing for crate::desktop_computers::BesideVault<'_> {
     fn seal(&self, plain: Vec<u8>) -> Option<Result<Vec<u8>, CtlError>> {
         crate::desktop_computers::BesideVault::seal(self, plain)
@@ -61,7 +63,8 @@ pub(crate) struct Phone {
     kept: parking_lot::Mutex<Option<Kept>>,
 }
 
-static PHONE: LazyLock<Phone> = LazyLock::new(Phone::default);
+#[cfg(any(target_os = "android", all(test, any(target_os = "macos", windows))))]
+static PHONE: std::sync::LazyLock<Phone> = std::sync::LazyLock::new(Phone::default);
 
 fn io(failure: impl std::fmt::Display) -> CtlError {
     CtlError::io(format!("the phone's identity: {failure}"))
@@ -127,6 +130,19 @@ impl Phone {
     }
 
     /// The identity made for this process, made now if there is none.
+    /// Forget the identity, here and in `directory`: the next host is
+    /// given a new one, and no invitation made from this one opens it.
+    pub(crate) fn forget(&self, directory: &Path) -> Result<(), CtlError> {
+        let mut kept = self.kept.lock();
+        match std::fs::remove_file(directory.join(FILE)) {
+            Ok(()) => {}
+            Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => {}
+            Err(failure) => return Err(io(failure)),
+        }
+        *kept = None;
+        Ok(())
+    }
+
     fn own(kept: &mut Option<Kept>) -> Result<HostIdentity, CtlError> {
         if let Some(kept) = kept.as_ref() {
             return Ok(kept.identity.clone());
@@ -142,12 +158,20 @@ impl Phone {
 
 /// The identity this phone's hosts share, kept in `directory` beside the
 /// remembered computers' vault.
+#[cfg(any(target_os = "android", all(test, any(target_os = "macos", windows))))]
 pub(crate) fn identity(directory: &Path) -> Result<HostIdentity, CtlError> {
     let sealing = crate::desktop_computers::BesideVault {
         directory,
         aad: AAD,
     };
     PHONE.identity(directory, &sealing)
+}
+
+/// The owner revoked the phone's invitations: its identity is forgotten,
+/// so the hosts started next answer with another certificate and token.
+#[cfg(target_os = "android")]
+pub(crate) fn forget(directory: &Path) -> Result<(), CtlError> {
+    PHONE.forget(directory)
 }
 
 /// The name a phone's services carry unless its owner gives another:
@@ -180,8 +204,11 @@ pub(crate) fn release_screen_share() {
 }
 
 /// Stop `desktop`'s host when the owner or Android ends the screen share
-/// under it, and tell the window. The hook holds the state weakly: a
-/// destroyed handle's is not kept alive by it.
+/// under it, tell the window, and then run `stopped`, which puts what
+/// rested on that host right. Set before a host starts: the host lock a
+/// start holds makes a consent that ends meanwhile stop the host once it
+/// is held. The hook holds the state weakly: a destroyed handle's is not
+/// kept alive by it.
 #[cfg_attr(
     not(target_os = "android"),
     expect(
@@ -189,14 +216,31 @@ pub(crate) fn release_screen_share() {
         reason = "only a phone's host calls it; built here to be checked"
     )
 )]
-pub(crate) fn follow_screen_share(desktop: &Arc<DesktopState>, runtime: &tokio::runtime::Handle) {
+pub(crate) fn follow_screen_share<S, F>(
+    desktop: &Arc<DesktopState>,
+    runtime: &tokio::runtime::Handle,
+    stopped: S,
+) where
+    S: Fn() -> F + Send + Sync + 'static,
+    F: Future<Output = ()> + Send + 'static,
+{
     let (desktop, runtime) = (Arc::downgrade(desktop), runtime.clone());
     let ended = move || {
         let Some(desktop) = desktop.upgrade() else {
             return;
         };
+        let stopped = stopped();
         runtime.spawn(async move {
             let mut slot = desktop.host.lock().await;
+            // A host that holds a consent now started after the one that
+            // ended: it is not the one this is about.
+            if pb_mapper_android_bridge::shared()
+                .capture
+                .claimed()
+                .is_some()
+            {
+                return;
+            }
             if let Some(host) = slot.host.take()
                 && let Err(failure) = host.stop_with(StopReason::HostStopped).await
             {
@@ -205,6 +249,7 @@ pub(crate) fn follow_screen_share(desktop: &Arc<DesktopState>, runtime: &tokio::
             slot.identity = None;
             drop(slot);
             events::emit(ChangeKind::DesktopHost, None, Origin::Internal);
+            stopped.await;
         });
     };
     pb_mapper_android_bridge::shared()
@@ -319,5 +364,25 @@ mod tests {
         assert_eq!(fingerprint(&kept), fingerprint(&own));
         let next = Phone::default().identity(root.path(), &vault).unwrap();
         assert_eq!(fingerprint(&next), fingerprint(&own));
+    }
+
+    /// Revoking forgets the identity for good: this process and the next
+    /// answer with another, which is kept in its turn.
+    #[test]
+    fn a_forgotten_identity_is_replaced_for_good() {
+        let root = TempRoot::new("phone-identity-forgotten");
+        let vault = Vault::new(true, 0x5a);
+        let phone = Phone::default();
+        let first = phone.identity(root.path(), &vault).unwrap();
+        phone.forget(root.path()).unwrap();
+        assert!(!root.path().join(FILE).exists());
+        let second = phone.identity(root.path(), &vault).unwrap();
+        assert_ne!(fingerprint(&second), fingerprint(&first));
+        let next = Phone::default().identity(root.path(), &vault).unwrap();
+        assert_eq!(fingerprint(&next), fingerprint(&second));
+        // Nothing kept is nothing to forget.
+        Phone::default()
+            .forget(&root.path().join("absent"))
+            .unwrap();
     }
 }

@@ -86,6 +86,9 @@ pub(crate) use imp::ComputerUse;
 // changed, an op is about to withdraw control, the remembered computers
 // changed, the relay settings were saved.
 pub(crate) use imp::{computers_changed, desktop_host_changed, relay_changed, withdrawing};
+// A phone's own: Android or its owner ended the screen share.
+#[cfg(target_os = "android")]
+pub(crate) use imp::screen_share_ended;
 
 #[derive(Deserialize)]
 #[serde(tag = "op", deny_unknown_fields)]

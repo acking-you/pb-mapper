@@ -9,11 +9,15 @@
 //! agent was given stays good whether or not the screen is shared:
 //!
 //! - **The screen is not shared**: the host stands alone, through the relay
-//!   the app is set to, under the phone's own name.
-//! - **The screen is shared**: the host goes beside the desktop host, under
-//!   its name and through its relay session, and while that host allows
-//!   control the invitation carries its `pbd1.`, so an agent falls back to
-//!   the remote desktop where the native path refuses.
+//!   the app is set to.
+//! - **The screen is shared**: the host goes beside the desktop host,
+//!   through its relay session, and while that host allows control the
+//!   invitation carries its `pbd1.`, so an agent falls back to the remote
+//!   desktop where the native path refuses.
+//!
+//! Either way it is `computer:` and the phone's own name
+//! (`phone::default_name`), whatever the owner calls the shared screen: the
+//! name is part of the invitation.
 //!
 //! The host is started again only when what it serves changes: the name,
 //! the identity, the relay session, the commands and files switches, or the
@@ -35,7 +39,7 @@ use crate::state::{ComputerUseConfig, DEFAULT_GATEWAY_PORT, PbMapperState, proce
 use pb_mapper::desktop::HostIdentity;
 use pb_mapper_client::sdk::{Client, RegisterOptions};
 use pb_mapper_computer_host::{ComputerHost, ComputerOptions, StartError};
-use pb_mapper_computer_proto::{FailureKind, service_beside};
+use pb_mapper_computer_proto::FailureKind;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -247,14 +251,10 @@ async fn wanted(
     client: Result<Client, CtlError>,
 ) -> Result<Wanted, CtlError> {
     if let DesktopShare::Local(local) = share {
-        let service = service_beside(&local.invitation.service).ok_or_else(|| {
-            CtlError::invalid_argument(
-                "the shared screen's name is one character too long for computer use: rename it",
-            )
-        })?;
+        let name = phone::default_name(&local.identity)?;
         return Ok(Wanted {
             desired: Desired {
-                service,
+                service: format!("computer:{name}"),
                 fingerprint: local.invitation.fingerprint,
                 desktop: local.control_allowed.then(|| local.invitation.encode()),
                 shell: settings.shell,
@@ -390,7 +390,7 @@ async fn status(app: &App<'_>) -> Value {
 /// The app's own hooks, where a phone's host is the app's computer use.
 #[cfg(target_os = "android")]
 mod hooks {
-    use super::{App, Request, apply, emit, serve};
+    use super::{App, ComputerUse, DesktopState, PbMapperState, Request, apply, emit, serve};
     use crate::error::CtlError;
     use crate::handle::PbMapperHandle;
     use serde_json::Value;
@@ -429,10 +429,28 @@ mod hooks {
         apply(&app(handle)).await;
         emit();
     }
+
+    /// The owner or Android ended the screen share, and the desktop host
+    /// stopped with it: the host that went beside it stands alone again.
+    pub(crate) async fn screen_share_ended(
+        computer_use: &ComputerUse,
+        desktop: &DesktopState,
+        state: &tokio::sync::Mutex<PbMapperState>,
+    ) {
+        let app = App {
+            computer_use,
+            desktop,
+            state,
+        };
+        apply(&app).await;
+        emit();
+    }
 }
 
 #[cfg(target_os = "android")]
-pub(crate) use hooks::{call, computers_changed, desktop_host_changed, relay_changed, withdrawing};
+pub(crate) use hooks::{
+    call, computers_changed, desktop_host_changed, relay_changed, screen_share_ended, withdrawing,
+};
 
 #[cfg(test)]
 mod tests {
@@ -530,6 +548,46 @@ mod tests {
             let status = serve(&app, Request::Status {}).await.unwrap();
             assert_eq!(host(&status)["running"], true);
             assert_eq!(host(&status)["service"], service);
+
+            // Beside a shared screen its owner renamed, the host keeps the
+            // phone's own name, so an agent's invitation stays good as
+            // sharing starts and stops; it carries that screen's invitation
+            // while its viewers may control it.
+            let (settings, directory, client) = {
+                let state = app.state.lock().await;
+                let client = state.relay_client().unwrap();
+                (state.computer_use(), state.desktop_config_dir(), client)
+            };
+            let identity = phone::identity(&directory).unwrap();
+            let shared = identity.invitation("desktop:my-phone".into()).unwrap();
+            let share = |control_allowed| {
+                DesktopShare::Local(Box::new(crate::desktop::LocalShare {
+                    identity: identity.clone(),
+                    invitation: shared.clone(),
+                    control_allowed,
+                    allow_direct: true,
+                    lan_first: true,
+                    relay: HostRelay::new(client.clone(), process_credential().unwrap()),
+                }))
+            };
+            let beside = |control| {
+                let (share, directory, client) =
+                    (share(control), directory.clone(), client.clone());
+                let settings = &settings;
+                async move {
+                    wanted(&share, settings, true, directory, Ok(client))
+                        .await
+                        .unwrap()
+                }
+            };
+            let controlled = beside(true).await;
+            assert_eq!(controlled.desired.service, service);
+            assert_eq!(controlled.desired.desktop, Some(shared.encode()));
+            assert_eq!(
+                controlled.desktop_service.as_deref(),
+                Some("desktop:my-phone")
+            );
+            assert_eq!(beside(false).await.desired.desktop, None);
 
             let off = Request::SetHost {
                 enabled: false,

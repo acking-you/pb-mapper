@@ -43,6 +43,7 @@ use background::{
 pub(crate) use host::DesktopShare;
 #[cfg(any(target_os = "android", all(test, any(target_os = "macos", windows))))]
 pub(crate) use host::HostRelay;
+// A phone's computer use reads it as a share; its tests build one.
 #[cfg(any(target_os = "macos", windows))]
 pub(crate) use host::LocalShare;
 #[cfg(any(target_os = "macos", windows, target_os = "android"))]

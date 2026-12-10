@@ -263,7 +263,10 @@ pub(super) async fn revoke_trust_with_background(
         host.set_control_allowed(false);
     }
     let directory = handle.state.lock().await.desktop_config_dir();
-    let retired = revoke_trust(directory).await;
+    let retired = match revoke_trust(directory.clone()).await {
+        Ok(()) => retire_identity(directory).await,
+        Err(failure) => Err(failure),
+    };
     // Retire pending automatic setup before deleting the service grant, so a
     // later startup cannot recreate access from a leftover local identity.
     let revoked = match retired {
@@ -283,6 +286,18 @@ pub(super) async fn revoke_trust_with_background(
     stopped?;
     revoked?;
     Ok(())
+}
+
+/// Revoking retires what invitations were made from. A computer's host
+/// identity is its remembered grant, already forgotten; a phone keeps one
+/// identity for all its hosts, which goes here.
+#[cfg(not(target_os = "android"))]
+async fn retire_identity(_: PathBuf) -> Result<(), CtlError> {
+    Ok(())
+}
+#[cfg(target_os = "android")]
+async fn retire_identity(directory: PathBuf) -> Result<(), CtlError> {
+    blocking(move || super::phone::forget(&directory)).await?
 }
 
 /// The remembered grant, read off the runtime.
@@ -632,6 +647,9 @@ pub(super) async fn start_local(handle: &PbMapperHandle, start: Start) -> Result
         #[cfg(any(target_os = "macos", windows, target_os = "android"))]
         relay: HostRelay::new(client.clone(), credential),
     };
+    // Before the host takes the consent: one that ends while it starts
+    // stops the host as soon as it is held.
+    follow_share(handle);
     let host = launch(
         &client,
         &local_identity.settings,
@@ -645,7 +663,6 @@ pub(super) async fn start_local(handle: &PbMapperHandle, start: Start) -> Result
         .inspect_err(|_| host_gone())?;
     let invitation = host.invitation().encode();
     slot.hold(host, local_identity);
-    host_held(handle);
     Ok(json!({"invitation": invitation}))
 }
 
@@ -662,7 +679,7 @@ fn fresh_identity(directory: &Path) -> Result<desktop::HostIdentity, CtlError> {
 
 /// This app's host is gone. On a phone it rested on the screen-share
 /// service, which is told to stop, so Android stops showing that the screen
-/// is captured.
+/// is captured. A consent no host took yet is left to the next one.
 #[cfg(not(target_os = "android"))]
 fn host_gone() {}
 #[cfg(target_os = "android")]
@@ -670,13 +687,27 @@ fn host_gone() {
     super::phone::release_screen_share();
 }
 
-/// This app's host started, or started again. On a phone it stops when its
-/// owner or Android ends the screen share under it.
+/// This app's host is about to start. On a phone it stops when its owner
+/// or Android ends the screen share under it, and computer use, which went
+/// beside it, stands alone again.
 #[cfg(not(target_os = "android"))]
-fn host_held(_: &PbMapperHandle) {}
+fn follow_share(_: &PbMapperHandle) {}
 #[cfg(target_os = "android")]
-fn host_held(handle: &PbMapperHandle) {
-    super::phone::follow_screen_share(&handle.desktop, handle.runtime.handle());
+fn follow_share(handle: &PbMapperHandle) {
+    let computer_use = std::sync::Arc::downgrade(&handle.computer_use);
+    let desktop = std::sync::Arc::downgrade(&handle.desktop);
+    let state = std::sync::Arc::downgrade(&handle.state);
+    let stopped = move || {
+        let (computer_use, desktop, state) = (computer_use.clone(), desktop.clone(), state.clone());
+        async move {
+            if let (Some(computer_use), Some(desktop), Some(state)) =
+                (computer_use.upgrade(), desktop.upgrade(), state.upgrade())
+            {
+                crate::computer_use::screen_share_ended(&computer_use, &desktop, &state).await;
+            }
+        }
+    };
+    super::phone::follow_screen_share(&handle.desktop, handle.runtime.handle(), stopped);
 }
 
 /// A local host for `settings` under `identity`, through the helper when
@@ -798,6 +829,5 @@ pub(super) async fn restart_host(
         ..local
     };
     slot.hold(host, local);
-    host_held(handle);
     Ok(json!({"invitation": invitation}))
 }

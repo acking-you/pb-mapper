@@ -388,13 +388,13 @@ fn open_under(key: &LessSafeKey, aad: &[u8], mut sealed: Vec<u8>) -> Result<Vec<
 /// `directory` with it, for something kept beside the vault under a purpose
 /// of its own (`aad`): the phone's host identity. `None` while that vault is
 /// locked.
-#[cfg(any(target_os = "android", test))]
+#[cfg(any(target_os = "android", all(test, any(target_os = "macos", windows))))]
 pub(crate) struct BesideVault<'a> {
     pub(crate) directory: &'a Path,
     pub(crate) aad: &'static [u8],
 }
 
-#[cfg(any(target_os = "android", test))]
+#[cfg(any(target_os = "android", all(test, any(target_os = "macos", windows))))]
 impl BesideVault<'_> {
     fn with_key<T>(&self, body: impl FnOnce(&LessSafeKey) -> T) -> Option<T> {
         let slot = VAULT.lock();
