@@ -98,7 +98,7 @@ pub fn recognize(_: &[u8], _: u32, _: u32, _: Option<&str>) -> Result<Vec<TextBo
 }
 
 /// Best match first, then by confidence.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 fn rank(mut boxes: Vec<TextBox>) -> Vec<TextBox> {
     boxes.sort_by(|a, b| {
         b.quality
