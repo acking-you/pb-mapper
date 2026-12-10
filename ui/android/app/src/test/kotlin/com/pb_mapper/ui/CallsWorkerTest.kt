@@ -9,9 +9,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class ComputerWorkerTest {
+class CallsWorkerTest {
     /** Hands out queued calls; detaching ends every pull with DETACHED. */
-    private class FakeBridge : ComputerBridgeApi {
+    private class FakeCalls : CallsApi {
         val calls = LinkedBlockingQueue<String>()
         val replies = ConcurrentLinkedQueue<Pair<Long, String>>()
         val detached = CountDownLatch(1)
@@ -19,7 +19,7 @@ class ComputerWorkerTest {
 
         override fun attach() = 7L
         override fun next(session: Long, timeoutMs: Int): String? {
-            if (!attached) return ComputerNative.DETACHED
+            if (!attached) return PhoneNative.DETACHED
             return calls.poll(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
         }
         override fun reply(session: Long, id: Long, json: String, binary: ByteArray?): Boolean {
@@ -30,19 +30,24 @@ class ComputerWorkerTest {
         override fun detach(session: Long) {
             attached = false
             // Wakes a pull blocked meanwhile, as Rust's detach does.
-            calls.add(ComputerNative.DETACHED)
+            calls.add(PhoneNative.DETACHED)
             detached.countDown()
         }
     }
 
     @Test
     fun callsAreAnsweredInOrderUntilTheSessionIsDetached() {
-        val bridge = FakeBridge()
-        val worker = ComputerWorker(bridge) { call ->
-            // A call that cannot be read is left to time out.
-            if (call == "garbage") null else ComputerReply(call.length.toLong(), "{\"ok\":\"$call\"}")
+        val bridge = FakeCalls()
+        val worker = CallsWorker(bridge, bridge.attach()) { call ->
+            when (call) {
+                // A call that cannot be read is left to time out, and one
+                // whose handler throws does not end the worker.
+                "garbage" -> null
+                "broken" -> throw IllegalStateException("Android threw")
+                else -> CallReply(call.length.toLong(), "{\"ok\":\"$call\"}")
+            }
         }
-        bridge.calls.addAll(listOf("one", "garbage", "three"))
+        bridge.calls.addAll(listOf("one", "garbage", "broken", "three"))
         worker.start()
         val deadline = System.currentTimeMillis() + 5000
         while (bridge.replies.size < 2 && System.currentTimeMillis() < deadline) Thread.sleep(5)
@@ -54,16 +59,33 @@ class ComputerWorkerTest {
         assertFalse(bridge.attached)
     }
 
+    /**
+     * A worker closed before its thread ran has its session detached all the
+     * same, and never pulls: its session was attached before it started, so
+     * it cannot attach over the worker that replaced it.
+     */
+    @Test
+    fun aWorkerClosedBeforeItRanDetachesItsSessionAndPullsNothing() {
+        val bridge = FakeCalls()
+        val worker = CallsWorker(bridge, bridge.attach()) { throw AssertionError("handled $it") }
+        worker.close()
+        assertTrue(bridge.detached.await(5, TimeUnit.SECONDS))
+        worker.start()
+        worker.join(5000)
+        assertTrue(bridge.replies.isEmpty())
+    }
+
     @Test
     fun aWorkerWithNoSessionStopsAtOnce() {
-        val bridge = object : ComputerBridgeApi {
+        val bridge = object : CallsApi {
             override fun attach() = 0L
             override fun next(session: Long, timeoutMs: Int): String? = throw AssertionError("pulled")
             override fun reply(session: Long, id: Long, json: String, binary: ByteArray?) = false
             override fun detach(session: Long) = throw AssertionError("detached")
         }
-        val worker = ComputerWorker(bridge) { null }
+        val worker = CallsWorker(bridge, bridge.attach()) { null }
         worker.start()
         worker.join(5000)
+        worker.close()
     }
 }

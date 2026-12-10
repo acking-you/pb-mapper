@@ -126,6 +126,9 @@ impl AndroidInput {
         })
     }
 
+    /// One piece of a stroke, on whole pixels: Android continues a stroke
+    /// only from the exact point the last piece ended at, and whole numbers
+    /// come back out of its path arithmetic as they went in.
     fn touch(
         &mut self,
         phase: TouchPhase,
@@ -134,11 +137,7 @@ impl AndroidInput {
         now: Instant,
     ) -> Result<()> {
         self.piece = Some(now);
-        self.push(Op::Touch(Touch::new(
-            phase,
-            [at[0] as f32, at[1] as f32],
-            duration_ms,
-        )))
+        self.push(Op::Touch(Touch::new(phase, whole(at), duration_ms)))
     }
 
     /// How long the piece queued at `now` plays: the time since the piece
@@ -275,11 +274,7 @@ impl AndroidInput {
             if left[0].abs() < 1.0 && left[1].abs() < 1.0 {
                 self.queue.defer(
                     now + SCROLL_IDLE,
-                    Op::Touch(Touch::new(
-                        TouchPhase::Up,
-                        [at[0] as f32, at[1] as f32],
-                        DOWN_MS,
-                    )),
+                    Op::Touch(Touch::new(TouchPhase::Up, whole(at), DOWN_MS)),
                 );
                 self.scrolling = Some(Scrolling { at });
                 return Ok(());
@@ -289,6 +284,11 @@ impl AndroidInput {
         }
         Ok(())
     }
+}
+
+/// `at` on whole pixels, as a piece of a stroke carries it.
+fn whole(at: [f64; 2]) -> [f32; 2] {
+    [at[0].round() as f32, at[1].round() as f32]
 }
 
 /// Where the scroll finger lands to travel `travel`: at the pointer, inside

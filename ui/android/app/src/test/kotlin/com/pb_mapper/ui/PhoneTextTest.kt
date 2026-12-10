@@ -3,7 +3,7 @@ package com.pb_mapper.ui
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-class ComputerTextTest {
+class PhoneTextTest {
     private fun TextEdit.Edit.pair() = text to caret
 
     @Test

@@ -5,6 +5,15 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Optional: For WiFi network info if needed -->
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!-- Sharing this phone's screen: the foreground service that holds
+         Android's consent, its notification (with Stop), a dark screen lit
+         for a viewer, and the owner's choice to let the app run unrestricted
+         so a shared phone stays reachable while it sleeps. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     
     <application
         android:label="pb-mapper UI"
@@ -48,23 +57,32 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
-        <!-- Computer use: what lets an agent see and work this phone while
-             the owner has turned it on in Settings > Accessibility. On from
-             Android 11, which takes screenshots for a service. Exported for
-             the system to bind; only the system holds the permission. -->
+        <!-- What lets someone the owner invited work this phone: a viewer
+             controlling its shared screen, or an AI agent. The owner turns it
+             on in Settings > Accessibility. On from Android 11, which takes
+             screenshots for a service. Exported for the system to bind; only
+             the system holds the permission. -->
         <service
-            android:name=".ComputerAccessibilityService"
-            android:enabled="@bool/computer_use_service"
+            android:name=".PhoneAccessibilityService"
+            android:enabled="@bool/phone_services"
             android:exported="true"
-            android:label="@string/computer_use_service_label"
+            android:label="@string/phone_service_label"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService" />
             </intent-filter>
             <meta-data
                 android:name="android.accessibilityservice"
-                android:resource="@xml/computer_accessibility_service" />
+                android:resource="@xml/phone_accessibility_service" />
         </service>
+        <!-- What shares this phone's screen, for as long as its owner's
+             consent lasts: a foreground service, so Android shows that the
+             screen is shared and keeps it running behind other apps. -->
+        <service
+            android:name=".ScreenShareService"
+            android:enabled="@bool/phone_services"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.updates"
@@ -84,7 +102,7 @@
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
         </intent>
-        <!-- Computer use launches apps by name: the launchable ones. -->
+        <!-- An agent launches apps by name: the launchable ones. -->
         <intent>
             <action android:name="android.intent.action.MAIN"/>
             <category android:name="android.intent.category.LAUNCHER"/>

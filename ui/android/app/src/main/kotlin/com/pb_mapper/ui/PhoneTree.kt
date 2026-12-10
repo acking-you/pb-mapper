@@ -19,7 +19,7 @@ import org.json.JSONObject
  * model and keeps what each can do; this only reads and acts.
  */
 @TargetApi(Build.VERSION_CODES.R)
-internal class ComputerTree(
+internal class PhoneTree(
     private val service: AccessibilityService,
     private val windowJson: (AccessibilityWindowInfo) -> JSONObject,
     private val requireUnlocked: () -> Unit,

@@ -3,7 +3,6 @@ package com.pb_mapper.ui
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.annotation.TargetApi
-import android.app.KeyguardManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -13,14 +12,8 @@ import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Build
-import android.os.Bundle
-import android.os.PowerManager
-import android.os.SystemClock
 import android.util.DisplayMetrics
-import android.view.KeyCharacterMap
-import android.view.KeyEvent
 import android.view.ViewConfiguration
-import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.CountDownLatch
@@ -35,15 +28,19 @@ internal class CallFailure(val kind: String, message: String) : Exception(messag
 /**
  * The calls of `pb_mapper_computer_android::device`, done with Android's
  * accessibility APIs. Rust plans; this only calls Android and reports what
- * Android said. Every call runs on the service's worker thread and blocks
- * it until Android answers; callbacks arrive on the main thread.
+ * Android said. Every call runs on the service's calls worker and blocks it
+ * until Android answers; callbacks arrive on the main thread.
  */
 @TargetApi(Build.VERSION_CODES.R)
-internal class ComputerDevice(private val service: AccessibilityService) : ComputerCalls {
-    private val tree = ComputerTree(service, ::windowJson, ::requireUnlocked)
+internal class PhoneCalls(
+    private val service: AccessibilityService,
+    private val typing: PhoneTyping,
+    private val screen: PhoneScreen,
+) : CallHandler {
+    private val tree = PhoneTree(service, ::windowJson, ::requireUnlocked)
     private val labels = HashMap<String, String>()
 
-    override fun handle(call: String): ComputerReply? {
+    override fun handle(call: String): CallReply? {
         val request = try {
             JSONObject(call)
         } catch (_: JSONException) {
@@ -53,11 +50,11 @@ internal class ComputerDevice(private val service: AccessibilityService) : Compu
         if (id == 0L) return null
         return try {
             val (ok, binary) = perform(request)
-            ComputerReply(id, JSONObject().put("ok", ok).toString(), binary)
+            CallReply(id, JSONObject().put("ok", ok).toString(), binary)
         } catch (failure: CallFailure) {
-            ComputerReply(id, error(failure.kind, failure.message))
+            CallReply(id, error(failure.kind, failure.message))
         } catch (failure: Exception) {
-            ComputerReply(id, error("failed", failure.message ?: failure.javaClass.simpleName))
+            CallReply(id, error("failed", failure.message ?: failure.javaClass.simpleName))
         }
     }
 
@@ -108,16 +105,19 @@ internal class ComputerDevice(private val service: AccessibilityService) : Compu
             .put("model", Build.MODEL)
             .put("displays", displays)
             .put("long_press_ms", ViewConfiguration.getTapTimeout() + ViewConfiguration.getLongPressTimeout())
-            .put("locked", locked())
-            .put("interactive", service.getSystemService(PowerManager::class.java).isInteractive)
-            .put("input_method", Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+            .put("locked", screen.locked)
+            .put("interactive", screen.interactive)
+            .put("input_method", typing.inputMethod)
     }
 
-    private fun locked() = service.getSystemService(KeyguardManager::class.java).isKeyguardLocked
-
-    /** Touches, keys and actions wait for the owner to unlock: no PIN is typed for them. */
+    /**
+     * An agent's touches, keys and actions wait for the owner to unlock: no
+     * PIN is typed for it. A dark screen that is not locked is lit, as a
+     * touch would light it.
+     */
     private fun requireUnlocked() {
-        if (locked()) throw CallFailure("secure_desktop", "the phone is locked: unlock it on the phone")
+        if (screen.locked) throw CallFailure("secure_desktop", "the phone is locked: unlock it on the phone")
+        screen.wake()
     }
 
     // ---- the screen ----
@@ -296,87 +296,14 @@ internal class ComputerDevice(private val service: AccessibilityService) : Compu
 
     // ---- text and keys ----
 
-    /** The keyboard connection to the focused field (Android 13 and later). */
-    private fun connection() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        service.inputMethod?.currentInputConnection
-    } else {
-        null
-    }
-
-    private fun focusedField(): AccessibilityNodeInfo =
-        service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable }
-            ?: throw CallFailure("not_found", "no text field has focus: tap one first")
-
-    private fun currentText(field: AccessibilityNodeInfo) =
-        if (field.isShowingHintText) "" else field.text?.toString().orEmpty()
-
-    private fun setText(field: AccessibilityNodeInfo, edit: TextEdit.Edit) {
-        val text = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, edit.text)
-        }
-        if (!field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, text)) {
-            throw CallFailure("failed", "the field did not take the text")
-        }
-        val caret = Bundle().apply {
-            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, edit.caret)
-            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, edit.caret)
-        }
-        field.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, caret)
-    }
-
     private fun text(typed: String): JSONObject {
         requireUnlocked()
-        connection()?.let {
-            it.commitText(typed, 1, null)
-            return done("input_method")
-        }
-        val field = focusedField()
-        setText(field, TextEdit.insert(currentText(field), field.textSelectionStart, field.textSelectionEnd, typed))
-        return done("set_text")
+        return done(typing.text(typed))
     }
 
     private fun key(code: Int, meta: Int): JSONObject {
         requireUnlocked()
-        connection()?.let {
-            val now = SystemClock.uptimeMillis()
-            val flags = KeyEvent.FLAG_SOFT_KEYBOARD or KeyEvent.FLAG_KEEP_TOUCH_MODE
-            for (action in intArrayOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
-                it.sendKeyEvent(KeyEvent(now, now, action, code, 0, meta, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, flags))
-            }
-            return done("input_method")
-        }
-        return when (KeyFallback.route(code, meta)) {
-            KeyFallback.Route.IME_ENTER -> {
-                val enter = AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id
-                if (!focusedField().performAction(enter)) throw CallFailure("failed", "the field did not take Enter")
-                done("ime_enter")
-            }
-            KeyFallback.Route.DELETE_BACKWARD, KeyFallback.Route.DELETE_FORWARD -> {
-                val field = focusedField()
-                val current = currentText(field)
-                val (start, end) = field.textSelectionStart to field.textSelectionEnd
-                setText(
-                    field,
-                    if (KeyFallback.route(code, meta) == KeyFallback.Route.DELETE_BACKWARD) {
-                        TextEdit.deleteBackward(current, start, end)
-                    } else {
-                        TextEdit.deleteForward(current, start, end)
-                    },
-                )
-                done("set_text")
-            }
-            KeyFallback.Route.DPAD -> {
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-                    throw CallFailure("unsupported", "arrow keys need Android 13 or later")
-                }
-                global(KeyFallback.dpadAction(code))
-                done("dpad")
-            }
-            KeyFallback.Route.NONE -> throw CallFailure(
-                "unsupported",
-                "this key needs a focused text field on Android 13 or later",
-            )
-        }
+        return done(typing.tap(code, meta))
     }
 
     // ---- windows and apps ----
