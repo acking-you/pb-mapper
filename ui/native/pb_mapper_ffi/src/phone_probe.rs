@@ -4,8 +4,8 @@
 //!
 //! - `session` starts a relay on loopback, this phone's own desktop host on
 //!   the screen share the test started, and a viewer that watches it as
-//!   H.264, takes control and taps; then a second viewer without a decoder,
-//!   which is sent JPEG stills. Thread C, the bridge, the JNI, the app's
+//!   H.264, takes control, taps and may type; then a second viewer without
+//!   a decoder, which is sent JPEG stills. Thread C, the bridge, the JNI, the app's
 //!   two services and Android's own capture, encoder and gestures all run
 //!   as they do for a real viewer; only the network is loopback.
 //! - `computer` makes one call of an agent's on the phone's computer-use
@@ -222,6 +222,9 @@ struct Session {
     directory: String,
     /// Where the controlling viewer taps, in the display's pixels.
     tap: [u32; 2],
+    /// What it types right after the tap, as a keyboard's text.
+    #[serde(default)]
+    text: Option<String>,
     /// The video units to see before the viewer leaves: the test keeps the
     /// screen changing meanwhile.
     units: u64,
@@ -258,6 +261,11 @@ async fn watch(client: &Client, host: &Host, session: &Session) -> Result<Value,
     });
     send(&viewer, &[Input::Move { x, y }], wait).await?;
     send(&viewer, &tap, wait).await?;
+    if let Some(text) = &session.text {
+        for chunk in Input::text_chunks(text) {
+            send(&viewer, &[chunk], wait).await?;
+        }
+    }
 
     let started = Instant::now();
     while seen.units.load(Ordering::Relaxed) < session.units && started.elapsed() < wait {

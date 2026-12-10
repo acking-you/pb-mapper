@@ -213,6 +213,42 @@ class PhoneEndToEndTest {
     }
 
     /**
+     * What a controlling viewer types right after it taps a field goes into
+     * that field: the text waits for the tap to be played and for the field
+     * to take its focus.
+     */
+    @Test
+    fun aViewerTypesIntoTheFieldItTaps() {
+        share()
+        val shown = checkNotNull(activity)
+        val (x, y) = fieldMiddle()
+        val request = JSONObject()
+            .put("directory", context.filesDir.path)
+            .put("tap", JSONArray().put(x).put(y))
+            .put("text", TYPED)
+            .put("units", 1)
+            .put("wait_ms", 30_000)
+        ok(PhoneProbe.session(request.toString()))
+        await("typed text", 10_000) {
+            var text = ""
+            instrumentation.runOnMainSync { text = shown.field.text.toString() }
+            text == TYPED
+        }
+    }
+
+    /** The middle of the probe's text field, in the display's pixels. */
+    private fun fieldMiddle(): Pair<Int, Int> {
+        val shown = checkNotNull(activity)
+        val corner = IntArray(2)
+        var middle = 0 to 0
+        instrumentation.runOnMainSync {
+            shown.field.getLocationOnScreen(corner)
+            middle = corner[0] + shown.field.width / 2 to corner[1] + shown.field.height / 2
+        }
+        return middle
+    }
+
+    /**
      * An agent sees the screen through the accessibility service, taps it,
      * and types into the field it tapped.
      */
@@ -240,12 +276,7 @@ class PhoneEndToEndTest {
         tapped(before, tapX, tapY)
 
         // The field is tapped for its focus, then typed into.
-        val corner = IntArray(2)
-        var middle = 0 to 0
-        instrumentation.runOnMainSync {
-            shown.field.getLocationOnScreen(corner)
-            middle = corner[0] + shown.field.width / 2 to corner[1] + shown.field.height / 2
-        }
+        val middle = fieldMiddle()
         input(
             JSONObject().put("kind", "click").put("at", point(middle.first, middle.second)),
             JSONObject().put("kind", "wait").put("ms", 800),

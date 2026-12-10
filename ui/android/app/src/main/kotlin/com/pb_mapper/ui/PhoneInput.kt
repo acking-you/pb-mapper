@@ -179,7 +179,19 @@ internal class PhoneInput(
 
     override fun text(text: String) {
         settle()
-        typing.text(text)
+        // The field a tap just landed on takes its focus a moment after
+        // the tap was played: text that finds none waits for it, briefly.
+        var tries = FOCUS_TRIES
+        while (true) {
+            try {
+                typing.text(text)
+                return
+            } catch (failure: CallFailure) {
+                tries -= 1
+                if (failure.kind != "not_found" || tries <= 0) throw failure
+                Thread.sleep(FOCUS_POLL_MS)
+            }
+        }
     }
 
     companion object {
@@ -195,5 +207,9 @@ internal class PhoneInput(
          * so this is rarely more than a frame or two.
          */
         const val SETTLE_MS = 1000L
+
+        /** How often, and how many times, text waits for a field to take focus: 400 ms in all. */
+        const val FOCUS_POLL_MS = 50L
+        const val FOCUS_TRIES = 8
     }
 }
