@@ -31,7 +31,7 @@ it is laid out, and how the galaxy view is drawn.
 |---|---|---|
 | Overview | Where everything is, at a glance: the galaxy | `pages/overview_page.dart` |
 | Tunnels | What this computer shares and what it connects to | `pages/tunnels_page.dart` |
-| Remote desktop | Who can see this computer, which computers it can see, and what AI agents may use | `pages/remote/`, `pages/remote/agents/` |
+| Remote desktop | Which computers this device can see; from the orb in its title bar, who can see this device and what AI agents may use | `pages/remote/`, `pages/remote/agents/` |
 | Relay | Whether the relay answers, who this computer is to it, what it holds, and what an administrator can change | `pages/relay_page.dart`, `pages/relay/` |
 | Logs | What the Rust side said | `pages/logs_page.dart` |
 | Settings | Where the relay is, this computer's credential, whether it tries the local network first, theme, language | `pages/settings_page.dart` |
@@ -253,10 +253,42 @@ silent.
 
 ### Remote desktop
 
-The Remote desktop page (`pages/remote/`) holds both ends: a card for this
-computer as a host, and the computers it views. A wide page sets them side
-by side, a narrower one stacks them. An Android phone (Android 11 or later)
-shows the list and then a card for **This phone** (`host_card.dart`'s phone
+The Remote desktop page (`pages/remote/`) is the list of the computers this
+device views, wide or compact, and, where this device cannot be shared, the
+note under it that says why. What the device itself offers is not drawn on
+the page: it circles an orb at the end of the title bar (`DeviceOrb`,
+`device_orbit.dart`), a round button with a phone's or a computer's icon.
+The orb wears a green ring while the device is shared (the ring breathes
+three times as it appears and then rests, since a share can last for hours
+and nothing may keep the window drawing) and a small dot while agents may
+use the device. The page shows the sharing capsule like every other page.
+
+- **The orbit**, the first level. Tapping the orb opens a popup over the
+  dimmed page, with the orb lit at its centre (tapping it closes). Up to
+  three planets leave it, each along an orbit arc of its own: a round button
+  with a label beside it giving its name and what it is doing now. **Share
+  this computer** (**Share this phone** on a phone) reads Not sharing,
+  Sharing or how many viewers are watching, and is lit green while shared;
+  **AI agents** reads On or Off and is lit while on; **Add computer** has no
+  state. Sharing is there where the device can be shared or lacks only a
+  permission, agents where the platform serves them (not iOS), adding
+  always. The planets swing in along their arcs with a spring, one after
+  another; with reduced motion they are simply in place. The barrier,
+  Escape and Back close it.
+- **A planet's panel**, the second level, grows out of where the planet was.
+  Sharing opens the host card itself, with a round close button at its
+  corner; AI agents opens a sheet titled AI agents with the agents section's
+  cards ([AI agents](#ai-agents)); Add computer opens the add dialog or
+  sheet. On a phone a panel rises from the bottom edge; beside the rail it
+  hangs under the title bar's end.
+- **A route lies beside the page, not under it**, so the orbit and the
+  panels carry the page's `AppScope` with them (`AppScope.around`), and a
+  card that would change page closes its panel first. The sharing panel
+  shows the controls for whoever is viewing this device, so the fallback
+  pill is not raised over it (`ShowsSharingControls`).
+
+On an Android phone (Android 11 or later) the sharing panel is the card for
+**This phone** (`host_card.dart`'s phone
 setup, `phone_widgets.dart`): view only or control, **Share this phone**,
 which asks Android's consent through the `pb_mapper/phone` channel
 (`ffi/phone_channel.dart`) and then starts the host, and, while control
@@ -264,9 +296,10 @@ needs the app's accessibility service, a notice with the way to
 Accessibility settings and App info. While it shares, the card is the
 sharing card without a display, a helper or a mode to restore, with a hint
 to let the app run unrestricted, and **More** renames and revokes. An older
-Android, and an iPhone or iPad, show a note that the device can view and
-control but not be controlled. On Windows without Media Foundation the host card is replaced by a
-note saying sharing needs the Media Feature Pack; viewing still works, over
+Android, and an iPhone or iPad, have no sharing planet, and the note under
+the list says the device can view and control but not be controlled. On
+Windows without Media Foundation there is no sharing planet either, and the
+note says sharing needs the Media Feature Pack; viewing still works, over
 JPEG. On a Mac the card has no helper steps: one **Share this computer**
 button, disabled until Screen Recording is granted, and a row for each
 permission macOS still lacks (Screen Recording, Accessibility) with **Allow
@@ -283,7 +316,7 @@ the lock screen are left out.
   maintenance under More.
 - **The invitation stays a secret on screen.** It shows masked, Copy puts
   it on the clipboard, and its QR code (`invite_qr.dart`) appears only when
-  asked for and hides again when the page is left or the app goes inactive.
+  asked for and hides again when its panel closes or the app goes inactive.
 - **Remote computers** (`computer_list.dart`, `computer_list_compact.dart`).
   Each remembered computer with its state: Online while the relay lists its
   service (the list the app already polls), Not sharing, or Other relay when
@@ -309,21 +342,30 @@ the lock screen are left out.
   remembered only after its first picture, so a wrong invitation leaves
   nothing behind.
 - **Where they are kept.** Rust keeps remembered computers in an encrypted
-  vault (`desktop_computers.rs`): DPAPI on Windows, and on Android a key the
-  Android Keystore wraps. Their invitations never come back to Dart; a
-  computer is opened by its id. Other platforms cannot remember, and the add
-  form says why. A computer's last picture is a small image in the app's
+  vault (`desktop_computers.rs`), resting on the system's own sealer
+  wherever a computer has one: current-user DPAPI on Windows, a key in the
+  login Keychain on macOS, and on Linux, which has no keychain to count on,
+  a key in a file only its user reads, beside the vault (`trust::KeyFile`).
+  Whoever reads that user's files reads the key, so on Linux the vault is
+  kept from the machine's other users and no further, as the relay
+  credential in the app's settings is. On Android a key the Android
+  Keystore wraps seals it. Their invitations never come back to Dart; a
+  computer is opened by its id. iOS cannot remember yet, and the add form
+  says why. A computer's last picture is a small image in the app's
   private storage, deleted with it. Saved computers that cannot be decrypted
   or decoded are said so, with Clear saved computers, rather than as a
-  device that cannot remember.
+  device that cannot remember; a Keychain that refuses for now (locked, or
+  its owner said no to the prompt) leaves the vault unavailable instead,
+  and is not asked again for 30 s.
 - **Desktop services are not tunnels.** A `desktop:` service is left out of
   Tunnels, the galaxy and the editor's suggestions; the Relay page lists it
   without Connect.
 
 ### AI agents
 
-The Remote desktop page ends with a section of its own, **AI agents** (AI
-代理, `pages/remote/agents/`): what [computer use](computer-use.zh-CN.md)
+The orbit's **AI agents** planet opens a sheet of that name (AI 代理), whose
+cards are the agents section (`pages/remote/agents/`, `AgentsSection`
+without its own title): what [computer use](computer-use.zh-CN.md)
 lets an agent such as Claude Code or Cursor do, from the app. It reads
 `ComputerUseStore` (`state/computer_use_store.dart`), which asks Rust
 through the desktop call's `computer_use_*` ops. Rust says when what they
@@ -331,11 +373,12 @@ show may have changed (the `computerUse` change event), the host view beside
 it says when sharing changed, and while the page is on screen the store reads
 every 10 s, for whether agents are connected, which nothing announces. At
 start-up the app calls `computer_use_restore` once, so an endpoint left on
-listens before anyone opens the page. On Android the section is one card,
+listens before anyone opens the page. On Android the sheet holds one card,
 **This phone**: the switch that lets agents use the phone through the app's
 accessibility service, its invitation, and the same notice while that
 service is off; there is no endpoint and no added computers, since agents
-run elsewhere. On iOS the section is not drawn and Rust is not asked.
+run elsewhere. On iOS the orbit has no AI agents planet and Rust is not
+asked.
 
 - **This computer** (`agent_host_card.dart`, macOS and Windows): the switch
   letting agents use it. Agents ride on this app's own desktop host and its
@@ -382,11 +425,13 @@ run elsewhere. On iOS the section is not drawn and Rust is not asked.
   an agent invitation (`pbc1`) or a remote desktop's (`pbd1`, read first
   for its service and fingerprint), masked once recognised; a name refuses
   an invitation pasted into it. While a remote desktop is open, the card
-  offers its computer to agents too. Where added computers cannot be sealed
-  (Linux), it says they last until the app quits, and while agent access is
-  off, that agents on this computer reach them only once it is on.
-- **Side by side.** On a wide page the first two cards keep the columns of
-  the cards above them; narrower, everything stacks.
+  offers its computer to agents too. Added computers are kept sealed in
+  `computer-use-computers.sealed`: under the login Keychain on macOS, DPAPI
+  on Windows, and on Linux a key in a file beside it that only its user
+  reads (`trust::KeyFile`). While agent access is off, the card says that
+  agents on this computer reach them only once it is on.
+- **Side by side.** In a sheet wide enough, the first two cards stand side
+  by side, as two equal halves; narrower, everything stacks.
 
 ### The viewer
 
@@ -534,11 +579,13 @@ sharing are always within reach (`shell/sharing_indicator.dart`):
   viewed or Being controlled, then the two actions. It fits its bar's width:
   label and buttons from a 960 px bar (the default window's sheet is 968 px
   on Windows and Linux, 960 on macOS), buttons alone from 640 px, below that
-  a dot with a menu. The Remote page's host card carries the same two
-  actions instead.
+  a dot with a menu. The Remote page's sharing panel, the host card, carries
+  the same two actions as well.
 - **A pill above every route**, where no capsule can be reached: first-run
   setup, the full-screen viewer, and any dialog whose barrier covers the
-  title bar; the capsule under it steps aside, so one set shows.
+  title bar; the capsule under it steps aside, so one set shows. The sharing
+  panel's route (`ShowsSharingControls`) does not count as covering it,
+  since its card shows the actions itself.
 - **The tray**: its active icon, a tooltip that leads with who is watching,
   and both actions in its menu. A sharing computer usually sits in the tray
   with its window closed, so when a viewer arrives the window comes back
@@ -688,9 +735,7 @@ SDK crates changed.
 
 Where the library is not loaded (`flutter test`), `computeFrameInDart`
 (`galaxy/galaxy_frame.dart`), a step-for-step port, fills the same buffer.
-`test/galaxy_test.dart` compares the two on the built library over normal and
-close-up camera, clock and selection combinations, within 1e-3 relative; keep
-the crate and the port in step and keep that test passing.
+Keep the crate and the port in step.
 
 `cargo run -p pb-mapper-galaxy --example galaxy_bench --release` times the
 geometry call for typical and busy scenes.
@@ -715,62 +760,40 @@ CPU and memory without starting tunnels or reading settings.
 
 ## Tests and previews
 
-- `test/app_test.dart`: the shell, first run, and that no page overflows on a
-  320 px phone in Chinese.
-- `test/tunnels_test.dart`, `test/editor_test.dart`, `test/settings_test.dart`,
-  `test/relay_test.dart`: each page's flows against `FakePbMapperApi`, which
-  plays the relay's administrator by default.
+- The app's own flows, against `FakePbMapperApi`, which plays the relay's
+  administrator by default: `setup_import_test.dart` (first run imports a
+  setup string and saves it on Continue), `editor_test.dart` (the tunnel
+  form allows direct by default), `galaxy_test.dart` (a share drawn on the
+  Overview and stopped from its planet), `settings_test.dart` (the relay's
+  address and credential saved), `relay_test.dart` (connecting to a
+  credential's service).
 - `relay.rs`'s own tests run every relay operation against a live relay from
   `pb-mapper-testkit`.
-- `test/store_test.dart`: the store's reads, edits and rollback.
-- `test/galaxy_test.dart`: the scene, the Dart frame, Rust parity, and keyboard
-  selection.
-- `test/planet_atlas_test.dart`, `test/galaxy_lines_test.dart` and
-  `test/galaxy_render_lifecycle_test.dart`: cached/vector image parity, line
-  clipping, resource bounds, backgrounding, interaction and reduced motion.
-- `test/title_bar_test.dart`: the caption buttons flush in the window's
-  corner and as tall as the bar on screen, the sheet's colour in the corner
-  pixel, restored at 125 % and maximised; the top edge that resizes a
-  restored window; the compact layout, a widened one taking the taller bar
-  at once, the viewer and the setup screen; a dialog's barrier leaving them
-  uncovered, the capsule's menu opening over them, and a page switch leaving
-  them still; macOS's inset sheet.
-- Remote desktop, against `FakeDesktopApi` and an in-memory vault:
-  `remote_page_test.dart` (the add flow never shows an invitation, enabling
-  and stopping a share, the QR hiding), `sharing_test.dart` (the capsule and
-  the pill), `remote_desktop_test.dart` and `remote_computers_test.dart`
-  (remembering at the first picture, pausing, forgetting),
-  `viewer_chrome_test.dart` (the toolbar, the overlays, input only while
-  live), `desktop_store_test.dart` (the H.265 offer and its fallbacks, a
-  probe that does not answer, the choices that connect again, the last move
-  kept for a fresh picture), and the input core's pure tests —
-  `touch_gesture_test.dart`, `remote_input_test.dart` (the cursor stays the
-  viewer's own, a reopened viewer's too),
-  `remote_text_input_test.dart`, `remote_surface_test.dart`.
+- Remote desktop, against `FakeDesktopApi` and an in-memory vault. What the
+  device offers is reached as its owner reaches it, through the orb's orbit
+  (`openPlanet` in `test/support.dart`).
+  `remote_page_test.dart` (an invitation never shown in full and the add
+  form's direct default, enabling and
+  stopping a share), `sharing_test.dart` (a viewer can always be
+  disconnected), `remote_desktop_test.dart` (a computer remembered at its
+  first picture and opened again), `remote_computers_test.dart` (a changed
+  identity is a conflict, not a duplicate), `desktop_store_test.dart`
+  (sharing this computer and stopping it), `viewer_chrome_test.dart` (the
+  picture, control asked for, the pointer), and over the viewer's input
+  core `remote_input_test.dart` (keys, a trackpad drag) and
+  `remote_text_input_test.dart` (the input method's text).
 - AI agents, against the desktop fake's computer use
   (`test/fake_computer_use.dart`), which rides on its desktop host as Rust's
-  does, and refuses what Rust refuses: `computer_use_store_test.dart` (one
-  restore at start, nothing asked on an iPhone, what the ops send and read
-  in Rust's own shapes, writes that keep each other's changes, a read that
-  began before a change dropped, a check dropped with its computer, a
-  session offered until its computer is listed and again once it is
-  removed, Rust's events, reading on a clock only while watched) and
-  `agents_page_test.dart` (agent access, its token reset and its snippets
-  with the token, a port in use, a blocked host and the action that clears
-  each block, a share that fails, a computer that cannot share, adding by
-  invitation, testing, previewing and removing a computer, added computers
-  the secure storage will not unlock, the open session offered to agents,
-  what a platform without a host shows, nothing overflowing in the
-  narrowest window in Chinese). Their previews are the `ai agents` group
-  of `preview_test.dart`.
+  does: `computer_use_store_test.dart` (what the ops send and read in Rust's
+  own shapes) and `agents_page_test.dart` (agent access with its token
+  masked, adding a computer by its invitation, a phone let to agents).
+  Their previews are the `ai agents` group of `preview_test.dart`.
 - An Android phone as a host, against a fake phone (`test/fake_phone.dart`:
-  Rust refusing a host without Android's consent, the share ending by
-  itself, and the `pb_mapper/phone` channel): `phone_host_test.dart` (the
-  share flow and what `host_start` is sent, a declined consent, a host that
-  fails after the consent giving it back, the accessibility notice and its
-  two ways out, the share ending under the card, the battery hint, an
-  Android too old to share, the vault unlocked before the consent, and
-  revoking).
+  Rust refusing a host without Android's consent, and the `pb_mapper/phone`
+  channel): `phone_host_test.dart` (the share flow, and revoking).
+- `update_test.dart` (a release found, downloaded, verified and handed to the
+  Windows installer; a bad signature or digest refused) and
+  `tray_service_test.dart` (the tray's menu opening the app).
 
 To look at the design without a device, render the pages with their real
 typefaces to PNGs:
@@ -811,8 +834,8 @@ proxy-everything's (`ui/lib/src/updates/`):
 ### Releasing with updates
 
 - `ui/pubspec.yaml`'s build-name is the workspace version. Bump it with
-  `Cargo.toml`: `test/version_test.dart` fails on a mismatch, and the release
-  workflow refuses a tag that does not match it. An app built with a stale
+  `Cargo.toml`: the release workflow refuses a tag that does not match it.
+  An app built with a stale
   version would offer the same update forever. The build number is a separate
   counter that only grows; `docs/ui-updates.md` records the next one.
 - `release-ui.yml`'s last job, `publish-manifest`, downloads the release's

@@ -58,7 +58,10 @@ is the Remote tab. How the page and the viewer are laid out is in
 1. Configure both apps for the deployed relay and a namespace they can both
    access. Use a dedicated scoped relay credential for the controller; never
    transfer the relay administrator credential to a phone.
-2. On Windows, open **Remote desktop** and choose **Turn on remote control**.
+2. Open **Remote desktop**, tap the orb at the end of its title bar, which
+   stands for this device, and then **Share this computer** (**Share this
+   phone** on a phone): the host card opens over the page. On Windows,
+   choose **Turn on remote control**.
    This single action prepares the authorized helper, persistent service,
    input permission and automatic restoration. Complete any Windows consent
    yourself; a successful installation restarts the unprivileged UI on this
@@ -76,7 +79,8 @@ is the Remote tab. How the page and the viewer are laid out is in
 3. Copy the invitation privately, or show its QR code to a phone: anyone
    holding it can view this desktop, and control it while **View and
    control** is chosen. It contains no relay credential. The card shows it
-   masked; the QR code hides again when you leave the page or the app.
+   masked; the QR code hides again when you close the card or leave the
+   app.
 4. On the controller, open Remote desktop and choose **Add computer** (on a
    phone, **Scan to add** or **Paste invitation**). The app recognises the
    host's service and fingerprint before connecting, and refuses a pb-mapper
@@ -185,15 +189,15 @@ runs, and resumes with the app when **Share this computer** was left on.
 
 The M3 Pro hardware run covered screen capture and view-only streaming. CI also tests it
 on a macOS runner: the VideoToolbox encoder (keyframes only when asked, each
-with its parameter sets), the display list, and reading the system pointer
-off the main thread in a window-server session. The app with the FFI library
+with its parameter sets). The app with the FFI library
 that carries this host also builds there. Permission prompts, input injection, mode changes and Keychain persistence
 still need separate hardware acceptance.
 
 ### Sharing a phone
 
-An Android phone shares from the app on Android 11 or later; on a phone the
-Remote page leads with **This phone**. There is no helper or background
+An Android phone shares from the app on Android 11 or later: on the Remote
+page, tap the orb at the end of the title bar, then **Share this phone**,
+which opens the card for **This phone**. There is no helper or background
 service, and nothing starts by itself: Android asks for the owner's consent
 each time sharing starts, and the host runs only while that consent lasts.
 
@@ -626,8 +630,8 @@ screen says nothing about the size a desktop should run at.
   on Windows: the display stays changed and journalled and is tried again
   after the session, a viewer that asked hears `display_mode_failed`, and
   while the session lasts the host card still offers **Restore**; no other
-  display is touched, and the app's end puts the mode back in any case. The mode list is unit-tested
-  in CI; changing a mode has not run on a Mac.
+  display is touched, and the app's end puts the mode back in any case. No
+  test covers the mode list, and changing a mode has not run on a Mac.
 
 The SDK side is `Viewer::set_display_mode(ModeTarget)`, which answers the mode
 it asked for or a `DisplayModeError` (`Closed`, `NotOffered`,
@@ -699,12 +703,20 @@ pasting an invitation again:
 - A computer is remembered only after its first picture, from the live session,
   which has already passed the certificate pin. A wrong or unreachable
   invitation leaves nothing behind.
-- The vault is one encrypted file per app profile beside the configuration:
-  `desktop-computers.dpapi` under current-user DPAPI on Windows; on Android
+- The vault is one encrypted file per app profile beside the configuration,
+  resting on the system's own sealer wherever a computer has one:
+  `desktop-computers.dpapi` under current-user DPAPI on Windows;
+  `desktop-computers.sealed` on macOS, AES-256-GCM under a key kept in the
+  login Keychain (`trust::Keychain`, service "pb-mapper remembered
+  computers"); and on Linux, which has no keychain to count on, the same
+  file under a key in `desktop-computers.secret` beside it, mode 0600
+  (`trust::KeyFile`). Whoever reads that user's files reads the key, so on
+  Linux the vault is kept from the machine's other users and no further, as
+  the relay credential in the app's settings is. On Android it is
   `desktop-computers.bin`, sealed with AES-256-GCM under a data key that an
   Android Keystore key wraps (`desktop-computers.key`, unwrapped through the
-  `pb_mapper/keystore` channel once per process). Other platforms cannot
-  remember computers, and the add form says so. At most 50 are kept. The
+  `pb_mapper/keystore` channel once per process). iOS cannot remember
+  computers yet, and the add form says so. At most 50 are kept. The
   file is `{"version":2,…}`: a computer keeps a resolution only when one was
   chosen, so a later change of the default needs no migration, and may keep
   **Fit local** as its remote resolution. A version 1 file, which wrote 1080p
@@ -726,7 +738,12 @@ pasting an invitation again:
   profile or a password reset, a damaged file) are offered as **Clear saved
   computers** on the Remote page, which deletes them and their last pictures.
   A read that fails only for now (the file is locked, say) offers nothing and
-  is tried again when the app next starts. On Android the vault starts over
+  is tried again when the app next starts. A sealer that refuses for now (a
+  locked Keychain, an owner who said no to its prompt) leaves the vault
+  unavailable (`VAULT_UNAVAILABLE`), not unreadable, and the vault does not
+  ask it again for 30 s, since each ask may put a prompt before the owner;
+  only a file it will never open is unreadable (`PROTOCOL`) and offered for
+  clearing. On Android the vault starts over
   by itself only when the Keystore key is gone or no longer opens its wrapped
   copy, and only once a new key has been sealed; any other Keystore failure
   leaves it for the next start.
@@ -1539,8 +1556,9 @@ Windows operations, the macOS Keychain sealer in `trust`, and lint
 allowances for neutral code (`codec`, `oop`, the cursor scaler) that not
 every platform uses. The pure parts of `platform/macos/` (points and pixels,
 key codes, click counts, mode lists, un-premultiplying, when a sleeping
-display is lit) build and are tested on every platform, and so does all of
-`platform/android/`, which names no Android API but a system property.
+display is lit) build on every platform, where the geometry's test runs;
+all of `platform/android/`, which names no Android API but a system
+property, builds and is tested on every platform.
 
 ```
 crates/pb-mapper-desktop-proto/src/
@@ -1980,8 +1998,7 @@ hand. Three things stand in for one, each short of it:
   unit tests.
 - CI's `android-check` runs clippy on the FFI's Android build, which
   compiles the host's Android platform, and the Kotlin side's JVM unit
-  tests (`CallsWorkerTest`, `InputWorkerTest`, `CaptureLoopTest`,
-  `EncoderPlanTest`, `PhoneTextTest`), which fake every Android call.
+  test (`ComputerKeystoreTest`), which calls no Android.
 - CI's `android-emulator` runs the app's instrumented tests on an API 34
   emulator. `ScreenPipelineTest` draws through the app's GL into a
   MediaCodec encoder and reads a still back. `PhoneEndToEndTest` shares the
@@ -2806,8 +2823,7 @@ unpaused, thread C asks for a capture at least once a second, and reads the
 pointer at least every 16 ms (through the helper, the worker reads it as
 often while the host streams) even while the network or the encoder holds capture
 back, so a stall does not let the request lapse. When to take and clear it is
-`awake::Watchdog`, which the unit tests drive through whole sessions with an
-injected clock. `powercfg /requests` lists the request under DISPLAY and
+`awake::Watchdog`, which no test drives now. `powercfg /requests` lists the request under DISPLAY and
 SYSTEM while it is held. A sleep the owner chooses, the power button or a lid
 set to sleep still end it. The helper protocol is unchanged: its worker runs
 the same capture.
@@ -2855,7 +2871,7 @@ found asleep for 1 s, each look after a session check, which gives a lock
 that follows the display turning off a second to be reported first; how
 soon macOS reports it is still to be tried on a device. Until then the
 stream repeats its last picture, and a still fails. The rules are pure
-(`platform/macos/wake.rs`) and tested on every platform: a declaration goes
+(`platform/macos/wake.rs`) and build on every platform: a declaration goes
 out at most once every 2 s, however often capture retries, and none is made
 for the built-in panel while the lid is closed (`AppleClamshellState` of
 `IOPMrootDomain`), which macOS would light for a few seconds and turn off
@@ -3109,11 +3125,13 @@ read whole, or whose rewrite does not read back as written, goes as the
 encoder wrote it. Baseline's SPS is rewritten alike. VideoToolbox's
 low-latency SPS already says `max_num_reorder_frames` 0, and a Mac host
 sends its own. Which Windows encoders write an SPS that needs the rewrite
-has not been checked on a device. Its tests read and write back, byte for
-byte, SPS that VideoToolbox wrote on this project's Mac and SPS built with
-timing, an HRD, scaling matrices, picture order type 1 and field coding;
-and compare each rewrite with one built by an independent reader and writer
-([record](benchmarks/2026-11-24-windows-encoder-settings/README.md)).
+has not been checked on a device. When it was written, tests read and
+wrote back, byte for byte, SPS that VideoToolbox wrote on this project's
+Mac and SPS built with timing, an HRD, scaling matrices, picture order
+type 1 and field coding, and compared each rewrite with one built by an
+independent reader and writer
+([record](benchmarks/2026-11-24-windows-encoder-settings/README.md)); no
+test keeps that check now.
 
 A Mac host that codes a padded frame (see the Mac host in
 [Host: capture and encoding](#host-capture-and-encoding)) sends each
@@ -5374,15 +5392,17 @@ What each platform's new code has been through:
   - Pinch zoom could not be injected, so the bitmap's growth with zoom was
     not seen; its 32-logical-pixel minimum was.
   - Not run: composition by a Pinyin soft keyboard, which adb cannot drive.
-- **Android host.** Not run on a phone or an emulator: no Android SDK was
-  available where it was written.
+- **Android host.** Not run on a phone; run on an Android 14 emulator in CI.
   - Run: the platform against a phone played by threads on every OS, with
     one whole session over a real relay; the bridge's, the computer-use
     backend's and the FFI's phone modules' unit tests; clippy of the FFI's
-    Android build in CI (`android-check`), and there the Kotlin side's JVM
-    unit tests (the services' workers, the capture loop, the encoder plan,
-    text edits).
-  - Not run: everything that calls Android, which
+    Android build in CI (`android-check`), and there the Kotlin side's one
+    JVM unit test (`ComputerKeystoreTest`); and CI's `android-emulator`,
+    whose instrumented tests share an API 34 emulator's screen and play a
+    viewer and an agent against it through the app's own services, on
+    Android's software encoder (see
+    [An Android phone as a host](#an-android-phone-as-a-host)).
+  - Not run: everything that calls Android on a phone, which
     [the Android host acceptance](../scripts/test/android-host-acceptance.md)
     covers on Android 11, 13, 14, 15 and 16: consent and its ending, the
     picture through a hardware H.264 and H.265 encoder, rotation, pause,
@@ -5390,8 +5410,8 @@ What each platform's new code has been through:
     accessibility input method, secure windows, the screen kept lit, battery
     optimisation, agents alone and beside the share, and the identity across
     restarts. No figure of it exists.
-- **Helper.** The helper at protocol 8 is tested over an in-memory pipe
-  with a synthetic worker, not installed.
+- **Helper.** The helper is tested over an in-memory pipe with a synthetic
+  worker, not installed.
 - **Linux viewer.** It ran in WSL2 (WSLg) on this machine, through the RTX
   5070 Ti by `/dev/dxg` with NVDEC, and with gst-libav. A clip harness
   outside Flutter passed every check: receipts, discontinuities,
@@ -5406,8 +5426,8 @@ What each platform's new code has been through:
   more than one GPU: CI checks it as a pure function of made-up GPUs and
   sysfs trees, and its llvmpipe names no GPU. The video plane, opt-in with
   `--dart-define=presenter=plane`, has not run on Linux at all: CI builds
-  it, its clip harness draws through the plane's code in GL ES and desktop
-  GL on llvmpipe, and its Dart hole ran in widget tests. Its frame rate and
+  it, and its clip harness draws through the plane's code in GL ES and
+  desktop GL on llvmpipe. Its frame rate and
   time to the screen against the texture's on 60 and 144 Hz monitors, under
   GNOME and KDE on Wayland and GNOME and Xfce on X11, the picture through a
   transparent Flutter view, clicks over it, a covered window's receipts and
@@ -5417,13 +5437,14 @@ What each platform's new code has been through:
   ([measurements](benchmarks/2026-11-24-linux-plane-scaling/README.md));
   its look on a Linux screen, its GPU time on Linux drivers and an
   unchanged picture rate with it are outstanding.
-- **macOS host.** Compiled, linked, linted and unit-tested on a macOS
-  runner in CI. The unit tests cover the VideoToolbox encoder, the display
-  list, the system pointer read off the main thread in a window-server
-  session, and thread C's waiter, whose 2 ms waits end less than 2 ms late
-  at the median. On the same runner the session tests pace a 60 fps session
-  at 60 frames a second ([Timers on a Mac host](#timers-on-a-mac-host)). Its
-  pure parts are also tested on Windows and Linux. On an M3 Pro the native
+- **macOS host.** Compiled, linked and linted on a macOS runner in CI,
+  where its one test of its own drives the VideoToolbox encoder (keyframes
+  only when asked, each with its parameter sets); the Retina geometry's
+  test runs on every platform. The display list, the system pointer and
+  thread C's waiter have no test now; on a CI runner the waiter's 2 ms
+  waits ended less than 2 ms late at the median, and a 60 fps session was
+  paced at 60 frames a second
+  ([Timers on a Mac host](#timers-on-a-mac-host)). On an M3 Pro the native
   host captured both a Retina panel and an external display, and streamed
   the external display to the Mac viewer over a loopback relay. Its
   VideoToolbox rate control (the QP bound, the resubmit of a dropped
@@ -5455,8 +5476,7 @@ What each platform's new code has been through:
 - **Native pointer shapes.** The desktop viewers' host bitmaps as their own
   cursors (`pb_mapper/desktop_pointer`, see
   [The viewer's pointer](#input-and-cursor)) have run only on a Mac.
-  - The Dart side ran in widget tests, with the engine's and the runner's
-    channels mocked and the target platform set to Windows, macOS and Linux.
+  - No test covers the Dart side.
   - The macOS runner ran in a release build of `ui/tool/pointer_latency.dart`
     ([the 2026-11-24 record](benchmarks/2026-11-24-native-cursor/README.md)).
     It makes the calls the cursor session makes and times them against the
@@ -5474,21 +5494,14 @@ What each platform's new code has been through:
     X11 and Wayland, at scale 1 and 2; and a high-speed camera over a
     painted and a native pointer following the mouse.
 - **Scrolling.** A wheel's notch as a host notch, `Input::Scroll` and the
-  touchpad fling (see [Touch](#touch)) have run only in tests on a Mac.
-  - The Dart side ran in widget tests with the target platform set to
-    Windows (at 100, 125, 150 and 200 %, 1, 3 and 7 lines a notch), macOS and
-    Linux: one notch event made exactly one host notch, or 120 units toward
-    a host that lists `wheel_hires`, and a quarter notch 30; a touchpad's
-    travel went as one continuous scroll per event, 360 units for 300 px,
-    and what it left short of a step took nothing from a wheel's notch; a
-    fling decayed, and every way of stopping it stopped it.
-  - The host side ran in Rust tests: a scroll crosses the wire, the helper
-    pipe (protocol 12) and the synthetic platform's injector as it was sent,
-    a viewer refuses one toward a host without `wheel_hires`, queued
-    scrolls add up, thread C re-aims the pointer before a scroll, and a
-    release drops what a scroll kept short of a step. The Windows
-    `SendInput` data's signs are a unit test that runs only on Windows; the
-    Windows runner's `wheel_lines` builds only in CI.
+  touchpad fling (see [Touch](#touch)) have not run on a device.
+  - No test covers the Dart side: the notch, the touchpad's travel and the
+    fling.
+  - The host side's tests: a scroll crosses the wire and reaches the
+    synthetic platform's injector as it was sent
+    (`platform/synthetic/tests.rs`), and a viewer refuses one toward a host
+    without `wheel_hires` (`pb-mapper-desktop-viewer`'s tests). The Windows
+    runner's `wheel_lines` builds only in CI.
   - Not run anywhere: a real wheel and touchpad on any viewer against
     `desktop_ui_host`, whose `host_input` lines show each `Scroll`; on a
     Windows host, a window logging `WM_MOUSEWHEEL` deltas while a Mac
@@ -5501,10 +5514,10 @@ What each platform's new code has been through:
   the other side built from the tree before it (`151ed8d7`, 0.11.0's desktop
   protocol), with the SDK's synthetic host (`desktop_loopback --serve`) and
   `desktop_control`. Both directions connected, took control and applied
-  moves, a click, text and Enter, with no protocol error. Shapes and
-  physical keys toward an older peer are covered by tests: the 0.11 bytes for
-  a viewer without `cursor_shape`, and the viewer's refusal toward a host
-  without `physical_keys`.
+  moves, a click, text and Enter, with no protocol error. The viewer's
+  refusal of physical keys toward a host without `physical_keys` is
+  covered by a test (`pb-mapper-desktop-viewer`'s); what a host sends a
+  viewer without `cursor_shape` is not.
 - **iOS FFI library.** It is built without netdev.
   - Why: netdev 0.46.3 uses `libc::in6_ifreq` for every Apple target, but
     libc defines that type for macOS only. So no iOS FFI had compiled since
@@ -5713,20 +5726,20 @@ routing; QUIC carrier and independent cross-network UI acceptance remain separat
 | iOS viewer | Native VideoToolbox path; the app, linking the FFI static library (built without netdev, so no port mapping on iOS), is built unsigned in CI with its exports checked; device validation outstanding |
 | macOS viewer | VideoToolbox hardware decoding of H.264 and H.265 on an M3 Pro; thumbnail written on disconnect; the opt-in layer presenter's commits and receipts in replays on an M6 with its display asleep, and its picture enhancement's GPU passes and presents in a harness there; the layer on screen outstanding |
 | Linux viewer | Native GStreamer path ran in WSL2 (WSLg) with NVDEC and gst-libav, against a host replaying recorded clips; CI builds the app and decodes clips with software decoders; VA-API, V4L2 and a real Linux desktop outstanding |
-| macOS host | Compiled, linked and unit-tested in CI on a macOS runner (the encoder, the display list, the pointer read in a window-server session, thread C's waiter, a 60 fps session paced at 60 frames a second); view-only 1080p H.265 streaming on an M3 Pro |
-| Android host | Unit-tested on every platform against a phone played by threads, one session over a real relay included; the FFI's Android build linted and the Kotlin JVM tests run in CI; nothing run on a phone or an emulator ([acceptance](../scripts/test/android-host-acceptance.md)) |
+| macOS host | Compiled, linked and linted in CI on a macOS runner, where the VideoToolbox encoder's test runs; view-only 1080p H.265 streaming on an M3 Pro |
+| Android host | Unit-tested on every platform against a phone played by threads, one session over a real relay included; the FFI's Android build linted and the Kotlin side's keystore test run in CI; CI's `android-emulator` shares an API 34 emulator's screen and plays a viewer and an agent against it through the app's services, on software encoding; nothing run on a phone ([acceptance](../scripts/test/android-host-acceptance.md)) |
 | Pointer shapes | Windows host's shapes read over an owned window through a viewer, the custom one pixel for pixel; the Windows app and the Android emulator paint the host's shapes; in the Windows app, against a host replaying a clip, the real local pointer took the host's shapes in control, one pointer showing; the bitmap's growth with Android pinch zoom not seen; macOS cursor shape fidelity awaits hardware comparison |
 | Keyboard modes and physical keys | Windows host injection, line breaks and the active input method's (WeType) composition through physical keys checked in an owned window; in the Windows app, against a host replaying a clip, real keystrokes through WeType checked: composition at the remote pointer to exactly the committed text, Enter and Backspace while composing, punctuation, the modifier rules, the remote mode's physical keys with the local input method detached, and the input method coming back; the Shortcuts menu checked with input posted to the app's view; a real second computer, Microsoft Pinyin and other input methods, and a Pinyin soft keyboard on Android outstanding |
 | Elevated windows / secure-desktop UAC | Helper implemented; default-policy administrator and standard-user prompt acceptance outstanding |
 | Remembered app-owned host policy | Current-user DPAPI; requires signed-in user and running app |
 | Windows service-owned background host | Final build 922 passed upgrade restart, live direct/relay delivery with its UI exited, and persistent Stop/Enable with the same invitation; OS boot, standalone SCM restart and sleep/resume acceptance pending |
-| Mac display lit when it sleeps | The wake limiter, the closed-lid rule and the 1 s left to a display that turns off under capture are unit-tested on every platform, and the online display list, the lid read and finding the shared display run in the macOS CI job; a session that starts on a sleeping display, a resume after the display slept, a display put to sleep during a session (H.264 and JPEG), `pmset -g assertions`, a locked Mac staying dark (whether the lock is reported within 1 s of the display turning off) and a MacBook with its lid closed, outstanding on a device |
-| Mac capture interval, pause, start, kept capture and filled frame | The interval rule, a strict gate over every common refresh, that no interval outlasts the one before, when it changes and the one change in flight are unit-tested on every platform; the filled-frame flag and the live expected frame rate in the macOS CI job; the kept source for a frame-rate change in the worker tests; on an M6 with its screen locked, the display lookup took a p50 of 13.6 to 13.7 ms with the on-screen windows only against 33.1 ms with every window ([measurements](benchmarks/2026-11-24-mac-capture-cadence/README.md)). ScreenCaptureKit's gate, whether it delivers a change it held back (which decides whether a slower pace and a pause may slow the stream further), the frame rate, GPU and WindowServer cost before and after, a last picture arriving within one interval, the start with many windows on screen, two viewers with one pausing, and the filled edge outstanding on a device |
-| Viewer following its window's display | The cap's display rule (lowered and raised at the next tick, backlog beneath it, a recovery sending the display's rate, a backlog cap held beneath a slower display and raised from on a faster one, a chosen frame rate ignoring it), the rounding of 59.94 and 119.88, the FFI op, and the app following its window with a fake runner and through a connect are tested on every platform; in a loopback session on an M6 a Smooth host followed `Viewer::set_display_refresh(60.0)` and back, standing in for a window move ([measurements](benchmarks/2026-11-24-viewer-refresh/README.md)). The Windows and Linux runners compile in CI only; a window moved between displays and a display's mode switched on a Mac, a Windows viewer on a 59.94 or 119.88 Hz mode against a 60 or 120 Hz host, and the Windows and Linux runners' `display_changed` on a move (X11 and Wayland) and a mode change are outstanding on a device |
-| Windows display and system kept awake while capturing | The keeper's timing and the watchdog's loop are unit-tested on every platform and its power request is created in the Windows CI job; a viewer past the display-off timeout, `powercfg /requests` during capture, a network stall and a pause, and waking a dark display, in the app and through the service, outstanding on a device |
+| Mac display lit when it sleeps | No test covers the wake limiter, the closed-lid rule, the 1 s left to a display that turns off under capture, the online display list, the lid read or finding the shared display; a session that starts on a sleeping display, a resume after the display slept, a display put to sleep during a session (H.264 and JPEG), `pmset -g assertions`, a locked Mac staying dark (whether the lock is reported within 1 s of the display turning off) and a MacBook with its lid closed, outstanding on a device |
+| Mac capture interval, pause, start, kept capture and filled frame | No test covers the interval rule, the filled-frame flag, the live expected frame rate or the kept source for a frame-rate change; on an M6 with its screen locked, the display lookup took a p50 of 13.6 to 13.7 ms with the on-screen windows only against 33.1 ms with every window ([measurements](benchmarks/2026-11-24-mac-capture-cadence/README.md)). ScreenCaptureKit's gate, whether it delivers a change it held back (which decides whether a slower pace and a pause may slow the stream further), the frame rate, GPU and WindowServer cost before and after, a last picture arriving within one interval, the start with many windows on screen, two viewers with one pausing, and the filled edge outstanding on a device |
+| Viewer following its window's display | No test covers the cap's display rule, the rounding of 59.94 and 119.88, the FFI op or the app following its window; in a loopback session on an M6 a Smooth host followed `Viewer::set_display_refresh(60.0)` and back, standing in for a window move ([measurements](benchmarks/2026-11-24-viewer-refresh/README.md)). The Windows and Linux runners compile in CI only; a window moved between displays and a display's mode switched on a Mac, a Windows viewer on a 59.94 or 119.88 Hz mode against a 60 or 120 Hz host, and the Windows and Linux runners' `display_changed` on a move (X11 and Wayland) and a mode change are outstanding on a device |
+| Windows display and system kept awake while capturing | No test covers the keeper's timing, the watchdog's loop or its power request; a viewer past the display-off timeout, `powercfg /requests` during capture, a network stall and a pause, and waking a dark display, in the app and through the service, outstanding on a device |
 | Same owner's locked login / password entry | Session identity and desktop transition handling implemented; actual password-entry acceptance pending |
 | Pre-login boot, SAS, control across user switching | Unsupported; service waits for its approved owner's login |
-| Rotated displays on a Windows host | Turned upright by the video processor where it has the rotation cap; how the mode's size is read and the region each turn keeps are unit-tested on every platform; each angle upright, clicks landing where aimed, the converter's ignored GPU test and a GPU without the cap outstanding on a device |
+| Rotated displays on a Windows host | Turned upright by the video processor where it has the rotation cap; each angle upright, clicks landing where aimed, the converter's ignored GPU test and a GPU without the cap outstanding on a device |
 | Linux hosts, macOS before 12.3, Android before 11, Windows hosts without Media Foundation | Unsupported |
 | Audio, clipboard, file transfer, recording, multiple viewers | Not implemented |
 
@@ -5747,10 +5760,10 @@ and [Apple background execution](https://developer.apple.com/documentation/Backg
 No all-platform background-host acceptance is claimed.
 
 Focused verification includes desktop/FFI tests for identity pinning, durable
-identity/revocation, DPAPI corruption, helper ACLs, input generations, receipt
-credit, delay-based QoS, the viewer's sink, fps cap and recovery, the rule that
-receipts never grant input, ownership and teardown, plus Flutter desktop
-interaction tests.
+identity/revocation, DPAPI tampering, helper ACLs, input generations, a
+session on receipt credit end to end, delay-based QoS, the viewer's sink,
+the rule that receipts never grant input, ownership and teardown, plus
+Flutter desktop interaction tests.
 Run the required workspace fmt/Clippy and relevant networking/SDK suites before
 delivery. Passing mocks or an isolated codec benchmark cannot complete UAC,
 physical-device, independent-network, sustained slow-link or 60+ FPS UI acceptance.

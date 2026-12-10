@@ -3,11 +3,10 @@
 后续串联双层 NAT、目的地址相关映射、IPv6 和可选 PCP 映射的可重现验收见
 [多层 NAT 验收](nat-traversal-validation.zh-CN.md)。本文保留最初的测试拓扑与结果。
 
-文中的测试名是当时的名称：`direct_e2e`、`sdk_e2e`、`temporary_credential_e2e`、
+文中的测试名是当时的名称：`direct_e2e`、`sdk_e2e`、
 `data_compatibility` 与 `test_delay` 现在是 CLI 集成测试 `e2e` 的模块
-（`direct`、`sdk`、`temporary_credential`、`data_compatibility`、`tunnel_matrix`），
-`regression` 现在分成三个测试二进制：中继用例在 `tests/regression/`，`register`
-与 `connect` 用例在 `tests/regression_client/`，运行 `pb-mapper` 二进制的用例在
+（`direct`、`sdk`、`data_compatibility`、`tunnel_matrix`），
+`regression` 现在分成两个测试二进制：中继用例在 `tests/regression/`，运行 `pb-mapper` 二进制的用例在
 `tests/regression_cli/`。
 
 测试日期：2026-10-23。实现与边界见 [设计说明](issue-13-direct-connect-design.zh-CN.md)。没有对生产 7666 服务做替换或重启。双 NAT 和公网回退测试完成后，已停止对应临时进程、删除独立凭据和认证目录、清理 network namespace/bridge 及专用防火墙规则。随后按用户要求重新使用 12111/10811 启动独立 HTTP 演示，保留运行供用户查看；生产 7666 始终保留。
@@ -63,7 +62,7 @@
 - 服务端选择提供端：较新的仅中继注册不再遮住较旧的可直连注册（服务端状态测试覆盖）；已获准的回退中继在 namespace 满额时仍保留原有槽位。
 - 进程凭据更新只修改进程内状态，不再写环境变量；运行中的根密钥轮换与 UI 改配置不会与 DNS 等线程的环境读取竞争。相关测试不再需要修改环境。
 - 直连收包改为 Quinn 驱动原地分流，GRO 拼包中夹杂的控制包有单元测试覆盖；新增 relay 邮箱变体装箱，ConnTask 回到 master 的 240 字节。
-- 本机 `cargo test` 覆盖 core/auth/server/client 全部单元测试，以及 CLI 的 direct_e2e、regression、sdk_e2e、temporary_credential_e2e、network_recovery、data_compatibility、test_delay。
+- 本机 `cargo test` 覆盖 core/auth/server/client 全部单元测试，以及 CLI 的 direct_e2e、regression、sdk_e2e、data_compatibility、test_delay。
 
 本机回环吞吐（macOS ARM64、release、三个角色同一进程、单连接写 512 MiB 共 3 次，多轮重复）：直连约 130–180 MiB/s，新旧两种收包实现差异在噪声范围内；同环境 TCP 中继约 1.0–1.6 GiB/s。采样显示直连瓶颈是 macOS 上每个 QUIC 包一次 `sendmsg`/`recvmsg`（无 GSO/GRO），Quinn 的 `fast-apple-datapath` 也没有改善。新收包路径的收益在支持批量接收与 GRO 的 Linux 上，本次未测量。这是回环数据，不代表公网链路；直连在公网上的价值是绕开 relay 这一跳及其带宽，而不是回环吞吐更高。
 

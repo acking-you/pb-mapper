@@ -184,11 +184,12 @@ runs where today:
 | Viewer in the app | Every platform decodes H.265/H.264 natively: Windows and Android (run on hardware and in an Android VM), Linux through GStreamer (run in WSL2 only), macOS and iOS through VideoToolbox (hardware decoding tested on an M3 Pro; iOS device testing pending); without a decoder the picture is JPEG, up to 8 FPS |
 | Viewer in the SDK | Any OS, with the decoder you bring |
 
-**In the app:** on the computer to share, open **Remote desktop** and choose
-**Turn on remote control** (or **Share the ordinary desktop only**, without
-the helper) on Windows, **Share this computer** on a Mac, after allowing
-what the card asks for, or share **This phone** on Android and agree when
-Android asks. Copy the `pbd1.` invitation privately, or
+**In the app:** on the computer to share, open **Remote desktop**, tap the
+round button at the end of its title bar and then **Share this computer**
+(**Share this phone** on Android). Choose **Turn on remote control** (or
+**Share the ordinary desktop only**, without the helper) on Windows,
+**Share this computer** on a Mac, after allowing what the card asks for, or
+share on Android and agree when Android asks. Copy the `pbd1.` invitation privately, or
 show its QR code to a phone: whoever holds it can view, and control is a
 separate permission the host grants. On the other device, choose **Add
 computer** (**Scan to add** or **Paste invitation** on a phone) and

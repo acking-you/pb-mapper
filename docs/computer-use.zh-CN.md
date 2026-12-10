@@ -187,7 +187,9 @@ claude mcp add --transport http --scope user computers http://127.0.0.1:47391/mc
 ## App 集成
 
 App 经 `pb_mapper_desktop_call_json` 的 `computer_use_*` op 提供同样的能力（macOS、Windows、Linux；
-Android 上只有“让 agent 使用这部手机”，见下一节；iOS 上 status 说不支持，其余 op 回 `UNSUPPORTED`）：
+Android 上只有“让 agent 使用这部手机”，见下一节；iOS 上 status 说不支持，其余 op 回 `UNSUPPORTED`）。
+界面上，这些开关不在远程桌面页上：点页面标题栏末端代表本机的圆形按钮，再点绕它展开的 **AI 代理**，
+打开的面板里是下面这几张卡片（iOS 上没有这一项）：
 
 - **让 agent 使用本机**（macOS、Windows）：computer 服务与 App 自己的桌面共享同一身份、证书与令牌，
   名为 `computer:<name>`，只在 App 以“允许控制”共享桌面时运行，随它启停；改为只看、停止共享或
@@ -198,9 +200,12 @@ Android 上只有“让 agent 使用这部手机”，见下一节；iOS 上 sta
 - **网关**：默认端口 47391，打开时先监听成功再保存；令牌持久化在只有本用户可读的文件里，可重置。
   端口被其他程序占用时回 `ADDRESS_IN_USE`；若不认识占用端口的程序，应同时重置令牌（agent 可能
   已把令牌发给了它）。
-- **电脑列表**：本机（computer 服务运行时）、远程桌面记住的电脑（Windows 的保险库，id 与
-  `computers_list` 相同）、为 agent 添加的电脑（`pbc1.` 或 `pbd1.`，也可直接添加当前远程桌面会话的
-  电脑）。添加的电脑封存在单独的文件里（macOS 钥匙串、Windows DPAPI；其他平台只保留到本次运行）。
+- **电脑列表**：本机（computer 服务运行时）、远程桌面记住的电脑（远程桌面的保险库，Windows、macOS、
+  Linux 上都有，id 与 `computers_list` 相同）、为 agent 添加的电脑（`pbc1.` 或 `pbd1.`，也可直接添加
+  当前远程桌面会话的电脑）。添加的电脑封存在单独的文件 `computer-use-computers.sealed` 里：macOS 用
+  钥匙串，Windows 用 DPAPI；Linux 没有可以依靠的钥匙串，密钥放在旁边一个只有本用户可读的文件里
+  （`computer-use-computers.key`，`trust::KeyFile`），能读这个用户文件的人也就能读到密钥，所以它只挡住
+  本机的其他用户，和 App 设置里的 relay 凭据一样。
 - 状态变化（本机服务启停、网关启停、列表变化）发 `computerUse` 变更事件。
 
 ## Android：无障碍服务
@@ -249,7 +254,9 @@ GUI 线程：AndroidComputer ──DeviceCall──▶ calls   ◀──next / r
 - **截图回退到屏幕共享**：无障碍服务拍不到（服务没开、Android 拒绝、超时、忙）而主人正在共享屏幕时，
   截图改从屏幕共享读回一张 JPEG；安全窗口（`FLAG_SECURE`）两条路都回 `secure_desktop`，不回退，屏幕
   共享对它没有更多权利。
-- **App**：`computer_use_set_host` 打开后，主机跟随自己的开关，与是否共享屏幕无关。手机保存两份身份，
+- **App**：开关在远程桌面页标题栏末端代表这台手机的圆形按钮里：点开后选 **AI 代理**，面板里只有
+  **这台手机** 一张卡片；共享屏幕则在同一处的 **共享这台手机**。`computer_use_set_host` 打开后，主机跟随
+  自己的开关，与是否共享屏幕无关。手机保存两份身份，
   一份给共享的屏幕，一份给 agent，computer 主机只用后者，两份一起封存在已记住电脑的保险库旁
   （`phone-identity.bin`，用同一把由 Android Keystore 包裹的数据密钥），所以 App 重启后邀请不变。
   与电脑不同，这里不能共用一份：手机上 agent 的主机不要求屏幕以“允许控制”共享，甚至不要求共享屏幕，
@@ -276,13 +283,13 @@ GUI 线程：AndroidComputer ──DeviceCall──▶ calls   ◀──next / r
 
 限制：只服务默认显示屏，屏幕坐标即其物理像素（随旋转变化）；窗口没有 pid，用窗口 id 或应用名指定；
 只有一根手指，没有双指缩放；安全窗口截不到；命令以 `/system/bin/sh` 在 App 的沙箱里运行，相对路径与
-默认工作目录取决于 App 进程的 `HOME`；更换手机的身份只有一条路：远程桌面卡片“更多”里的“撤销邀请并
-停止共享”，它让远程桌面与 agent 的两份邀请一起失效（两份身份一起更换）；上架 Play 商店需要提交无障碍
+默认工作目录取决于 App 进程的 `HOME`；更换手机的身份只有一条路：**共享这台手机** 卡片“更多”里的“撤销
+邀请并停止共享”，它让远程桌面与 agent 的两份邀请一起失效（两份身份一起更换）；上架 Play 商店需要提交无障碍
 服务的声明。
 
 验证情况：以上都没有在真机上运行过（手边没有设备）。Rust 部分在各系统的单元测试里跑过，手机的服务由
 线程扮演；CI 的 `android-check` 对 FFI 的 Android 构建跑 clippy，并跑 Kotlin 部分的 JVM 单元测试
-（`CallsWorkerTest`、`InputWorkerTest`、`PhoneTextTest` 等，Android 调用全部是假的）；CI 的
+（`ComputerKeystoreTest`，不调用 Android）；CI 的
 `android-emulator` 在 API 34 模拟器上跑 instrumented 测试，其中 `PhoneEndToEndTest` 用 shell 打开无障碍
 服务，在 App 进程里扮演一个 agent（`pb-mapper-phone-probe`）直接调用手机的 computer 后端：`takeScreenshot`
 截图方向正确、点按落在指定位置并以抬起结束、点进输入框后打出的文字到达。模拟器说明不了的：各厂商的
@@ -304,8 +311,8 @@ Android、Android 11/13/15/16、受限设置、`takeScreenshot` 节流的边界�
   这样做），否则识别 30 秒后超时。按文字点击只认整词（ASCII 字母数字不与相邻字母数字相连；中文
   无此限制）或整行；只有词内部分匹配、或多处同样好的匹配时拒绝点击，并给出候选坐标。
 - `list_windows` 同时给出本地化的应用名与可执行文件名（`计算器 [Calculator]`），`app` 参数两者都认。
-- Windows 后端在 macOS 上做过 `x86_64-pc-windows-gnu` 的编译与 clippy，CI 的 Windows 作业也编译、
-  lint 并跑它的测试，但尚未在 Windows 设备上实测。macOS 后端已在实机上验收（见下文）。
+- Windows 后端在 macOS 上做过 `x86_64-pc-windows-gnu` 的编译与 clippy，CI 的 Windows 作业也编译并
+  lint 它（它没有自己的测试），但尚未在 Windows 设备上实测。macOS 后端已在实机上验收（见下文）。
 
 ## 实测
 

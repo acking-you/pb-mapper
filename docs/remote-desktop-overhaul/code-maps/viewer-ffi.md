@@ -703,13 +703,7 @@ Rust, viewer/protocol (`cargo test -p pb-mapper-desktop`):
 Rust, FFI (`cargo test -p pb-mapper-ffi`):
 
 - `F/desktop.rs:1318-1345` `status_and_video_with_the_same_id_both_cross_the_binary_boundary`.
-- `:1347-1403` `background_consent_and_ui_ownership_boundaries`.
-- `:1405-1425` `late_background_discovery_cannot_hide_a_new_grant`.
-- `:1427-1481` (Windows) `revocation_waits_for_handoff_and_uses_the_actual_owner`.
-- `:1483-1573` (Windows) `disabled_service_allows_local_host_but_unknown_background_stays_blocked`.
-- `:1575-1652` `disconnect_cancels_configuration_wait_without_cancelling_reconnect`.
 - `:1654-1675` `disconnect_cancels_setup_waiting_for_viewer_lock`.
-- `:1677-1704` `disconnect_cancels_pending_setup_without_waiting_for_network`.
 - `:1725-1812` `binary_frame_is_owned_until_explicit_release_after_disconnect`
   (live relay; buffer outlives disconnect; host stop not blocked by a held viewer
   lock).

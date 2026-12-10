@@ -711,7 +711,10 @@ Nothing in the SDK crates knows it exists.
       the FFI used to
     - `trust.rs`: `Sealer`, `CurrentUser` (current-user DPAPI under the app's
       constants), `Keychain` (macOS: AES-256-GCM under a key the login Keychain
-      keeps), `RelayScope`, `Remembered<T>`, `TrustFile<S, T>` — the app's
+      keeps), `KeyFile` (AES-256-GCM under a key in a file only its user
+      reads, mode 0600, made at the first seal: what Linux, with no keychain
+      to count on, has; it keeps what it seals from the machine's other users
+      and no further), `RelayScope`, `Remembered<T>`, `TrustFile<S, T>` — the app's
       `desktop-trust.dpapi` format plus `display_device` — and `write_durably`,
       which the display-mode journal also writes through; `F/desktop/trust.rs`
       is a thin wrapper over `TrustFile<CurrentUser, Settings>`
@@ -1000,16 +1003,21 @@ The design and its rules are in `docs/ui-design.md`.
   - `setup_flow.dart`: First run — relay, then what to do, then that tunnel
   - `tunnel_editor.dart`: The one share/connect form, and `followTunnel`
   - `tunnel_actions.dart`: Start/stop, delete, copy — shared by list and panel
-  - `remote/`: The Remote desktop page — `remote_page.dart` lays out
-    `host_card.dart` (this computer as a host, its masked invitation and
-    `invite_qr.dart`; on Android this phone, shared through Android's
-    consent each time over the `pb_mapper/phone` channel, view only or
-    control, with the way to the accessibility service that control needs)
-    and the remembered computers (`computer_list.dart`,
-    or `computer_list_compact.dart` on a phone); `add_computer.dart` and
+  - `remote/`: The Remote desktop page — `remote_page.dart` lays out the
+    remembered computers (`computer_list.dart`, or
+    `computer_list_compact.dart` on a phone) and, where this device cannot
+    be shared, the note that says why; `device_orbit.dart` is the orb in
+    its title bar (`DeviceOrb`, ringed while shared, with a dot while
+    agents may use the device), its orbit of planets (share, AI agents,
+    add) and each planet's panel, routes that carry the page's scope
+    (`AppScope.around`). The sharing panel is `host_card.dart` (this
+    computer as a host, its masked invitation and `invite_qr.dart`; on
+    Android this phone, shared through Android's consent each time over
+    the `pb_mapper/phone` channel, view only or control, with the way to
+    the accessibility service that control needs); `add_computer.dart` and
     `invite_scanner.dart` recognise a pasted or scanned invitation before
     connecting; `remote_actions.dart` holds the confirmations
-  - `remote/agents/`: The page's AI agents section (`agents_section.dart`;
+  - `remote/agents/`: The AI agents panel's cards (`agents_section.dart`;
     on Android only this phone, which needs no shared screen)
     — `agent_host_card.dart` (whether agents may use this computer, why
     not and what clears it, its masked invitation, commands and files),
@@ -1060,7 +1068,9 @@ The design and its rules are in `docs/ui-design.md`.
 
 - **`lib/src/shell/`**: Navigation and window chrome
   - `app_scope.dart`: `AppPage` (six places; the phone bar has five, Logs
-    opening from Settings) and the `AppScope` every page reads
+    opening from Settings) and the `AppScope` every page reads;
+    `AppScope.around` gives it again to what a route shows, which lies
+    beside the page that opened it and not under it
   - `app_shell.dart`: Rail on the backdrop and a sheet, or a bottom bar
   - `navigation.dart`: The rail (with the relay's state at its foot and a
     dot on Remote desktop while sharing), the bar
@@ -1068,7 +1078,9 @@ The design and its rules are in `docs/ui-design.md`.
   - `window_chrome.dart`: Drag areas and the Windows/Linux caption buttons
   - `sharing_indicator.dart`: While this computer is viewed, Disconnect
     viewer and Stop sharing — a capsule in the title bar, or a pill above
-    every route where no capsule can be reached
+    every route where no capsule can be reached; a popup route that shows
+    them itself (`ShowsSharingControls`, the Remote page's sharing panel)
+    does not count as covering the capsule
   - `app_prefs.dart`: Theme, language, last page
 
 - **`lib/src/state/`**: `AppStore` (every read and write, kept fresh by the
@@ -1303,7 +1315,13 @@ The design and its rules are in `docs/ui-design.md`.
     `ProbeActivity.kt` (the screen that test shares and works) are in the
     app's debug source set alone (`ui/android/app/src/debug/`)
   - `desktop_computers.rs`: Remembered computers, the `computers_*` ops of
-    `pb_mapper_desktop_call_json`. One vault per profile: DPAPI on Windows;
+    `pb_mapper_desktop_call_json`. One vault per profile, resting on the
+    system's own sealer where a computer has one: current-user DPAPI on
+    Windows (`desktop-computers.dpapi`), a key in the login Keychain on
+    macOS and a `trust::KeyFile` beside the vault on Linux
+    (`desktop-computers.sealed`, the key in `desktop-computers.secret`); a
+    sealer that refuses for now leaves the vault `VAULT_UNAVAILABLE` and is
+    not asked again for 30 s, and a file it will never open is `PROTOCOL`;
     on Android AES-256-GCM under a data key that an Android Keystore key
     wraps, which Dart unwraps through the `pb_mapper/keystore` channel
     (`ComputerKeystore.kt`) to unlock the vault once per process;
@@ -1333,6 +1351,7 @@ The design and its rules are in `docs/ui-design.md`.
     once it listens, its token in a file only this user reads.
     `added.rs`: the computers added for agents, sealed in
     `computer-use-computers.sealed` (Keychain on macOS, DPAPI on Windows,
+    a `trust::KeyFile` in `computer-use-computers.key` beside it on Linux,
     the session alone elsewhere), left as they are while what seals them
     refuses. `computers.rs`: the fleet as the app keeps it (this
     computer, the vault's remembered ones, the added ones), its relay,
@@ -1404,8 +1423,7 @@ The design and its rules are in `docs/ui-design.md`.
 
 - **`native/pb_mapper_galaxy/`**: The galaxy's per-frame geometry. Its
   arithmetic is mirrored step for step by `computeFrameInDart`
-  (`lib/src/galaxy/galaxy_frame.dart`); change both together and keep the
-  parity test in `test/galaxy_test.dart` passing
+  (`lib/src/galaxy/galaxy_frame.dart`); change both together
 
 ### Key Components
 
@@ -1688,15 +1706,11 @@ docker-compose -f docker/docker-compose.yml up
   `ui/linux/test/`); `macos-app` and `ios-app` build the macOS app and the
   unsigned iOS app, and check that the iOS app exports the FFI
 - **Android unit tests**: `./gradlew :app:testDebugUnitTest` from `ui/android`,
-  JVM tests of `VideoFeeder`, the decoder rules, the presentation queue,
-  `ComputerKeystore`, and the phone's services: `CallsWorkerTest` (computer
-  use's worker), `InputWorkerTest` (a controller's input worker),
-  `CaptureLoopTest` (the screen share's command loop), `EncoderPlanTest`
-  (which encoders are tried, and how) and `PhoneTextTest` (text edits and
-  the keys that work without a keyboard connection). They fake every
-  Android call; nothing that calls Android runs in them. `gradlew` is
+  the JVM test of `ComputerKeystore` (only a key that can never open the
+  wrapped copy starts the vault over); nothing that calls Android runs in
+  it. `gradlew` is
   git-ignored; `flutter build apk --config-only` in `ui/` writes it. CI's
-  `android-check` job runs them
+  `android-check` job runs it
 - **Android instrumented tests**: `./gradlew :app:connectedDebugAndroidTest`
   from `ui/android`, on a device or an emulator
   (`ui/android/app/src/androidTest/`); CI's `android-emulator` job runs them

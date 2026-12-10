@@ -45,8 +45,13 @@ browser download or a file manager) and note how it was installed.
 
 The viewer is the app of the same build on a second device (a computer, or
 another phone) on the same relay and namespace. Agents need a computer with
-`pb-mapper-computer` of the same build, or the app there with **AI agents**
-(see [computer use](../../docs/computer-use.zh-CN.md)).
+`pb-mapper-computer` of the same build, or the app there with **AI agents**,
+which opens from the round button at the end of the Remote desktop page's
+title bar (see [computer use](../../docs/computer-use.zh-CN.md)).
+
+On the phone, sharing and agents open the same way: on the Remote page, the
+round button at the end of the title bar, then **Share this phone** (the
+card for **This phone**) or **AI agents**.
 
 Record for each run: the phone's model, Android version and security patch,
 the build (commit), the ABI, how the APK was installed, the viewer's device
@@ -66,7 +71,7 @@ types a PIN; automation never does.
 
 | Case | Action | Required observation |
 | --- | --- | --- |
-| Consent | On the phone, Remote → **This phone**, with control chosen: share. Decline Android's dialog once, then share again and agree. | Declined: the card says the screen was not shared, no notification shows, the relay lists nothing. Agreed: the share's notification (with **Stop sharing**) shows, the card shows the invitation and its QR code, and the relay lists `desktop:android-<8 hex>`. On Android 14 and later the dialog offers the whole screen only. |
+| Consent | On the phone, Remote → the round button → **Share this phone**, with control chosen: share. Decline Android's dialog once, then share again and agree. | Declined: the card says the screen was not shared, no notification shows, the relay lists nothing. Agreed: the share's notification (with **Stop sharing**) shows, the card shows the invitation and its QR code, and the relay lists `desktop:android-<8 hex>`. On Android 14 and later the dialog offers the whole screen only. |
 | Consent each time | Stop sharing in the app; share again; then force-stop the app, open it and share again. | Android asks every time; nothing starts by itself after the restart. The invitation is the same each time. |
 | Stop from the notification | While a viewer watches, tap **Stop sharing** in the notification. | The notification and Android's indicator go, the host stops, the viewer says sharing stopped and does not reconnect, and the card can share again. |
 | Stop from Android's indicator | Where the Android version shows a status-bar indicator for a screen share, stop it there while a viewer watches. | As the row above. |
@@ -101,7 +106,7 @@ types a PIN; automation never does.
 | Restricted settings | Android 13 and later, the APK installed from the phone: from the card, **Open Accessibility**; then **App info**, its menu, **Allow restricted settings**; then turn the service on. | Before: Android refuses to turn the service on. After: it turns on, and the card's notice goes when the app comes back. Record how the APK was installed. |
 | Held input at the end | Hold the left button mid-drag, then in turn: disconnect, **Make view-only** on the phone, **Stop sharing**. | Each time the finger lifts at once; nothing is replayed later. |
 | Battery optimisation | With the app restricted in the background (Android's default), share and let the phone sleep ten minutes with its screen off, then connect. Allow background use from the card's hint and repeat. | Record whether the viewer reached the phone in each case. |
-| Agents alone | **AI agents → Let agents use this phone**, the screen not shared. On a computer add the phone's `pbc1.` invitation; take a screenshot, read the UI tree, click an element by id, type into a field, press `back` and `home`, scroll, launch an app. | Each works natively; the screenshot comes from the accessibility service. With the phone locked, touches, keys and typing are refused as `secure_desktop` and nothing is typed for it. |
+| Agents alone | Remote → the round button → **AI agents** → **Let agents use this phone**, the screen not shared. On a computer add the phone's `pbc1.` invitation; take a screenshot, read the UI tree, click an element by id, type into a field, press `back` and `home`, scroll, launch an app. | Each works natively; the screenshot comes from the accessibility service. With the phone locked, touches, keys and typing are refused as `secure_desktop` and nothing is typed for it. |
 | Agents beside the screen share | Now share the screen with control. Check the agents' invitation; from the computer, `pb-mapper-computer status` and a screenshot `--via desktop`; turn the accessibility service off and take a native screenshot; open a secure window and take one. | While the screen is shared with control the invitation carries the `pbd1.`; status shows both paths; the desktop screenshot is a JPEG from the share; with the service off the native screenshot falls back to the screen share as a JPEG; a secure window is refused as `secure_desktop` either way. Stopping the share leaves the agents' host running alone. |
 | One finger in one request | From an agent, a drag (a button pressed, moved and released in one request); then a request that presses and never releases. | The drag is one finger from start to end; the press alone is refused and changes nothing. |
 | The same identity | Note both invitations; force-stop the app and open it; share again and allow agents again; then update the app over itself with a newer build. | Both invitations are unchanged; a remembered viewer connects without **Host identity changed**; the agent's saved invitation still works. |

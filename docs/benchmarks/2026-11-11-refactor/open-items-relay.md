@@ -96,19 +96,6 @@ it may use.
 
 ### The properties, and their tests
 
-Written first, against the old code, which passes them; the new code passes
-them too, and each fails on a version of the change that gets it wrong
-(a mutation, run once each):
-
-| property | test (`secure/tests.rs`) | the mutation it catches |
-|---|---|---|
-| Fresh only once durable | `racing_first_flights_admit_each_fingerprint_once_and_durably`: each `Fresh` answer finds its record in the log | answering before the append |
-| check-and-reserve atomic for equal fingerprints | the same: 32 first flights from 32 threads at once, 8 of them copies of one, every other one claimed rather than admitted, 8 rounds: each fingerprint `Fresh` once | no `pending` check |
-| a failed batch refuses all in it and gives back what they took | `a_failed_append_frees_what_its_admissions_reserved`: 16 refused while the log's directory is blocked, then the same 16 `Fresh` with a budget of 16, the 17th `Limited`, the log holding just the 16 | not giving back |
-| limits count reservations | `racing_first_flights_never_pass_the_admission_limits`: of 40 at once, exactly 5 per credential, 7 in total | not counting reservations |
-| restart, torn tail included | the race test restarts on its log with a record cut off at the end: every admitted fingerprint `Replayed`, the cut-off one `Fresh` | |
-| compaction between batches | `a_compaction_leaves_the_live_admissions_and_admits_after_it`: the admission that comes due finds the log holding exactly the live records, and admissions go on after it | |
-
 The existing tests (identical first flights admitted once, revoked and
 stale-root claims, rollback, the failure log once per run, record layout,
 restart) pass unchanged in substance: they now wait for the answer, and the
@@ -298,9 +285,7 @@ What a waiting subscribe observes:
   at once rather than at the next 50 ms tick. The existing regression tests
   that wait for a replacement pass, and fail with no wake on registration.
 - Served by a registration it did not pass over that is put back in
-  rotation inside its window: as before. A new regression test
-  (`a_waiting_subscribe_is_served_by_a_registration_that_recovers`), which
-  passes on the poll, fails with no wake on that.
+  rotation inside its window: as before.
 - Refused otherwise, with the same refusal (`service_not_available`,
   retryable, and the reason it was last told: the wake when the service
   loses its last registration keeps that "not registered", as the poll's
