@@ -29,9 +29,12 @@ internal data class EncoderAttempt(
 
 /**
  * Which encoder to build, and how, in the order to try: a hardware encoder
- * that takes the size, first with its hints and then without, since an
- * encoder may refuse a format that carries a key or a profile it lists and
- * still encode a plain one.
+ * that takes the size, first with every hint, then with the hints but
+ * without the profile and the rate mode it lists, then plain. An encoder
+ * may refuse a format that carries a profile or a mode it lists and still
+ * take the rest, which is what keeps it from holding pictures back; and one
+ * that refuses those too may still encode a plain format. (Android's own
+ * software H.264 encoder refuses the first, on an emulator.)
  *
  * Android's software encoder is the fallback, and only for H.264 (in
  * software H.265 is slower than the screen changes) and for a picture no
@@ -57,8 +60,11 @@ internal object EncoderPlan {
         val fitting = usable.filter { it.sizeSupported && (it.hardware || software) }
         if (fitting.isEmpty()) throw SizeUnsupported("no encoder of this phone takes that size")
         return fitting.sortedByDescending { it.hardware }.flatMap { encoder ->
-            listOf(
-                EncoderAttempt(encoder.name, encoder.hardware, true, encoder.highProfile && !hevc, encoder.constantBitrate),
+            val high = encoder.highProfile && !hevc
+            listOfNotNull(
+                EncoderAttempt(encoder.name, encoder.hardware, true, high, encoder.constantBitrate)
+                    .takeIf { high || encoder.constantBitrate },
+                EncoderAttempt(encoder.name, encoder.hardware, true, false, false),
                 EncoderAttempt(encoder.name, encoder.hardware, false, false, false),
             )
         }

@@ -17,9 +17,11 @@ class EncoderPlanTest {
     private fun large(encoders: List<EncoderChoice>, hevc: Boolean = false) = EncoderPlan.attempts(encoders, hevc, 1080, 2400)
 
     /**
-     * Hardware before software, and each encoder first with its hints (the
+     * Hardware before software, and each encoder first with every hint (the
      * High profile and a constant bitrate only where it lists them), then
-     * plain: one that refuses a hinted format may still encode.
+     * with the hints alone, then plain: one that refuses a profile or a
+     * mode it lists may still take the hints, and one that refuses those
+     * may still encode.
      */
     @Test
     fun hardwareComesFirstAndEachEncoderIsTriedPlainAfterItsHints() {
@@ -31,10 +33,12 @@ class EncoderPlanTest {
         assertEquals(
             listOf(
                 "c2.qti.avc.encoder+hints+high+cbr",
+                "c2.qti.avc.encoder+hints",
                 "c2.qti.avc.encoder",
                 "c2.exynos.h264.encoder+hints",
                 "c2.exynos.h264.encoder",
                 "c2.android.avc.encoder+hints+cbr",
+                "c2.android.avc.encoder+hints",
                 "c2.android.avc.encoder",
             ),
             small(encoders).summary(),
@@ -49,7 +53,7 @@ class EncoderPlanTest {
             encoder("c2.qti.hevc.encoder", hardware = true, high = true, constant = true),
         )
         assertEquals(
-            listOf("c2.qti.hevc.encoder+hints+cbr", "c2.qti.hevc.encoder"),
+            listOf("c2.qti.hevc.encoder+hints+cbr", "c2.qti.hevc.encoder+hints", "c2.qti.hevc.encoder"),
             small(encoders, hevc = true).summary(),
         )
         assertThrows(IllegalStateException::class.java) {

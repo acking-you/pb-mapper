@@ -2,12 +2,15 @@ package com.pb_mapper.ui
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.accessibilityservice.InputMethod
 import android.annotation.TargetApi
 import android.content.Intent
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import android.view.ViewConfiguration
 import android.view.accessibility.AccessibilityEvent
+import android.view.inputmethod.EditorInfo
 import org.json.JSONObject
 
 /**
@@ -30,6 +33,22 @@ import org.json.JSONObject
 class PhoneAccessibilityService : AccessibilityService() {
     private var calls: CallsWorker? = null
     private var input: InputWorker? = null
+
+    /** When Android last started input on a field, for typing right after a tap. */
+    private val starts = InputStarts()
+
+    /**
+     * The service's keyboard side (Android 13 and later), which tells when
+     * a field's input starts: what is typed right after a tap waits for it
+     * ([PhoneTyping]).
+     */
+    @TargetApi(Build.VERSION_CODES.TIRAMISU)
+    override fun onCreateInputMethod(): InputMethod = object : InputMethod(this) {
+        override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
+            super.onStartInput(attribute, restarting)
+            starts.at = SystemClock.uptimeMillis()
+        }
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -62,13 +81,16 @@ class PhoneAccessibilityService : AccessibilityService() {
      */
     private fun start() {
         val screen = PhoneScreen(this)
-        val typing = PhoneTyping(this)
+        val typing = PhoneTyping(this, starts)
         val callsApi = PhoneNative.calls
         calls = CallsWorker(callsApi, callsApi.attach(), PhoneCalls(this, typing, screen)).also { it.start() }
         val inputApi = PhoneNative.input
         val session = inputApi.attach(describe())
         val player = PhoneInput(this, typing, screen) { inputApi.interrupted(session) }
-        input = InputWorker(inputApi, session, player).also { it.start() }
+        val worker = InputWorker(inputApi, session, player) { failure ->
+            Log.w(TAG, "an input op was not played", failure)
+        }
+        input = worker.also { it.start() }
     }
 
     /** What the injector's planning needs of this phone: `InputInfo`. */

@@ -12,6 +12,7 @@ import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.view.ViewConfiguration
 import android.view.accessibility.AccessibilityWindowInfo
@@ -267,6 +268,7 @@ internal class PhoneCalls(
     private fun dispatch(gesture: GestureDescription, durationMs: Long) {
         val latch = CountDownLatch(1)
         var completed = false
+        val began = SystemClock.uptimeMillis()
         val accepted = service.dispatchGesture(
             gesture,
             object : AccessibilityService.GestureResultCallback() {
@@ -286,6 +288,8 @@ internal class PhoneCalls(
             throw CallFailure("timeout", "the gesture did not finish")
         }
         if (!completed) throw CallFailure("failed", "the gesture was cancelled: something else touched the screen")
+        // What is typed next waits for the field under this touch.
+        typing.touched(began, SystemClock.uptimeMillis())
     }
 
     private fun global(action: Int): JSONObject {

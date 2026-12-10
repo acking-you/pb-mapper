@@ -241,6 +241,9 @@ GUI 线程：AndroidComputer ──DeviceCall──▶ calls   ◀──next / r
   按键、文字与节点动作都回 `secure_desktop`，不替主人输入密码；黑屏但未锁时先点亮屏幕并等它亮起
   （最多 1.5 秒），因为 Android 会丢弃打在黑屏上的输入。点亮屏幕的两条路见
   [An Android phone as a host](remote-desktop.md#an-android-phone-as-a-host) 的 “The screen”。
+  点按之后紧跟着的文字会等输入框就绪再输入：点按抬起后片刻焦点才移动、输入才重新开始，早到的文字会
+  进到原来的输入框，或进到即将被替换的输入法连接而丢失；所以等到 Android 在这次触摸之后开始了输入
+  （Android 13+ 由无障碍服务的输入法一侧告知），否则等触摸结束后 400 毫秒。
 - **截图回退到屏幕共享**：无障碍服务拍不到（服务没开、Android 拒绝、超时、忙）而主人正在共享屏幕时，
   截图改从屏幕共享读回一张 JPEG；安全窗口（`FLAG_SECURE`）两条路都回 `secure_desktop`，不回退，屏幕
   共享对它没有更多权利。

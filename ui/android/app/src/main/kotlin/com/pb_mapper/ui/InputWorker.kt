@@ -25,6 +25,8 @@ internal class InputWorker(
     private val api: InputApi,
     private val session: Long,
     private val player: InputPlayer,
+    /** Hears of an op that was not played; the service logs it. */
+    private val onFailure: (Exception) -> Unit = {},
 ) {
     @Volatile private var running = true
     private val thread = Thread(::run, "pb-mapper-input")
@@ -50,9 +52,10 @@ internal class InputWorker(
                 if (code == PhoneNative.DETACHED_CODE || code == PhoneNative.INVALID) break
                 try {
                     play(code, points, meta)
-                } catch (_: Exception) {
+                } catch (failure: Exception) {
                     // One op Android refused must not end the controller's
                     // input, nor the process.
+                    onFailure(failure)
                 }
             }
         } finally {

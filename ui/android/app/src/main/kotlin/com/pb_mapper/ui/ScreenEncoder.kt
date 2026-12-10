@@ -113,10 +113,13 @@ internal class ScreenEncoder private constructor(
             val attempts = EncoderPlan.attempts(encoders(mime, width, height).map { it.first }, hevc, width, height)
             var last: Exception? = null
             for (attempt in attempts) {
+                val how = "hints ${attempt.hinted}, high ${attempt.highProfile}, constant ${attempt.constantBitrate}"
                 try {
-                    return start(attempt, format(mime, width, height, bitrate, fps, attempt), callbacks, sink)
+                    val started = start(attempt, format(mime, width, height, bitrate, fps, attempt), callbacks, sink)
+                    Log.i(TAG, "encoder ${attempt.name} started at $width x $height ($how)")
+                    return started
                 } catch (failure: Exception) {
-                    Log.w(TAG, "encoder ${attempt.name} (hinted ${attempt.hinted}) did not start", failure)
+                    Log.w(TAG, "encoder ${attempt.name} did not start ($how): $failure")
                     last = failure
                 }
             }

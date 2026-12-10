@@ -275,11 +275,11 @@ class PhoneEndToEndTest {
         input(JSONObject().put("kind", "click").put("at", point(tapX, tapY)))
         tapped(before, tapX, tapY)
 
-        // The field is tapped for its focus, then typed into.
+        // The field is tapped for its focus and typed into at once: the
+        // text waits for the field, not the agent.
         val middle = fieldMiddle()
         input(
             JSONObject().put("kind", "click").put("at", point(middle.first, middle.second)),
-            JSONObject().put("kind", "wait").put("ms", 800),
             JSONObject().put("kind", "type").put("text", TYPED),
         )
         await("typed text", 10_000) {

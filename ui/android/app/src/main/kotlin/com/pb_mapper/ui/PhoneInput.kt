@@ -5,6 +5,8 @@ import android.accessibilityservice.GestureDescription
 import android.annotation.TargetApi
 import android.graphics.Path
 import android.os.Build
+import android.os.SystemClock
+import android.util.Log
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
@@ -25,8 +27,9 @@ import kotlin.concurrent.withLock
  * lifted. So a landing waits until every piece dispatched before it was
  * played ([settle]): a double tap is two taps, and a scroll's finger lifts
  * before it lands again. Keys, text and global actions wait the same way,
- * so what is typed right after a tap goes to the field the tap focused, and
- * Back does not overtake the tap before it.
+ * and [PhoneTyping] is told of each touch, so what is typed right after a
+ * tap goes to the field the tap focused, and Back does not overtake the tap
+ * before it.
  *
  * When Android cancels the stroke (someone touched the screen), the next
  * piece is refused: the finger then counts as lifted, and [onInterrupted]
@@ -53,6 +56,9 @@ internal class PhoneInput(
 
     /** Pieces dispatched that Android has neither played nor cancelled yet. */
     private var unplayed = 0
+
+    /** When the finger last landed (`uptimeMillis`). */
+    private var landedAt = 0L
     private var lastX = 0f
     private var lastY = 0f
 
@@ -113,6 +119,7 @@ internal class PhoneInput(
         val piece = GestureDescription.StrokeDescription(path, 0, durationMs, true)
         val mine = lock.withLock {
             landing += 1
+            landedAt = SystemClock.uptimeMillis()
             stroke = piece
             lastX = endX
             lastY = endY
@@ -152,10 +159,13 @@ internal class PhoneInput(
 
     /** Android played or cancelled one piece. */
     private fun done() {
-        lock.withLock {
+        val landed = lock.withLock {
             if (unplayed > 0) unplayed -= 1
             played.signalAll()
+            landedAt
         }
+        // What is typed next waits for the field under this touch.
+        typing.touched(landed, SystemClock.uptimeMillis())
     }
 
     /** Android cancelled a piece of landing [mine]; the finger is up if it is still that one. */
@@ -179,19 +189,8 @@ internal class PhoneInput(
 
     override fun text(text: String) {
         settle()
-        // The field a tap just landed on takes its focus a moment after
-        // the tap was played: text that finds none waits for it, briefly.
-        var tries = FOCUS_TRIES
-        while (true) {
-            try {
-                typing.text(text)
-                return
-            } catch (failure: CallFailure) {
-                tries -= 1
-                if (failure.kind != "not_found" || tries <= 0) throw failure
-                Thread.sleep(FOCUS_POLL_MS)
-            }
-        }
+        val route = typing.text(text)
+        Log.d(TAG, "text typed through $route")
     }
 
     companion object {
@@ -207,9 +206,6 @@ internal class PhoneInput(
          * so this is rarely more than a frame or two.
          */
         const val SETTLE_MS = 1000L
-
-        /** How often, and how many times, text waits for a field to take focus: 400 ms in all. */
-        const val FOCUS_POLL_MS = 50L
-        const val FOCUS_TRIES = 8
+        private const val TAG = "PbMapperPhone"
     }
 }

@@ -1763,8 +1763,10 @@ keyframe.
   picture wants (no B-frames, realtime priority, the frame rate as the
   operating rate, a latency of one frame, parameter sets with every
   keyframe, and a constant bitrate and H.264's High profile where the
-  encoder lists them) and then without them, since an encoder may refuse a
-  format that carries a key it lists and still encode a plain one. The
+  encoder lists them), then with the hints but without that profile and
+  rate mode, then plain, since an encoder may refuse a format that carries
+  a key it lists and still encode a plainer one (Android's software H.264
+  encoder refuses the first, on an emulator). The
   software encoder is asked only for H.264 and only for a picture no longer
   than 1280 on its longer side (`SOFTWARE_LONG_SIDE`, the smallest size the
   host falls back to): above that the size is refused, so the host asks for
@@ -1835,8 +1837,15 @@ global actions and input method.
   nothing cancels whatever Android has not played yet, this service's own
   pieces included, so a tap's lift would reach the app as a cancel when the
   next tap followed at once, and a scroll's finger would not lift before it
-  landed again. Keys, text and global actions wait the same way, so what is
-  typed right after a tap goes to the field the tap focused.
+  landed again. Keys, text and global actions wait the same way.
+- What is typed right after a tap waits for the field under it
+  (`PhoneTyping`). A tap moves the focus, and the field's input starts
+  again, a moment after the finger lifted; text sent before that goes to
+  the field focused before, or into a keyboard connection Android is about
+  to replace, and is lost. So typing waits until Android has started input
+  since the touch began (the service's keyboard side says so, on Android 13
+  and later), or 400 ms after the touch where it never does. An agent's
+  typing waits the same way after its own taps.
 - The host's drag-start guard keeps the press of a drag that follows a tap
   outside Android's own double-tap time and slop, which the service
   reports.
