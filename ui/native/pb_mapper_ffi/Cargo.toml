@@ -16,6 +16,10 @@ workspace = true
 # into a video source, so native consumers run on a device without a session.
 # A debugging aid; no release script enables it.
 desktop-test-source = ["dep:bytes"]
+# `PhoneProbe`'s natives (src/phone_probe.rs): a viewer and an agent against
+# this phone, played inside the app, for the emulator job's end-to-end test.
+# Only that job builds with it; no release script does.
+phone-probe = []
 
 [dependencies]
 serde.workspace = true

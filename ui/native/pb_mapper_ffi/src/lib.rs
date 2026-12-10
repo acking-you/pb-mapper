@@ -21,6 +21,11 @@ mod logging;
 // it is Android's, so every platform type-checks and lints it.
 #[cfg(any(target_os = "android", test))]
 mod phone_jni;
+// A viewer and an agent against this phone, for the emulator job: behind a
+// feature no release enables, and built for tests everywhere like the
+// natives above.
+#[cfg(all(feature = "phone-probe", any(target_os = "android", test)))]
+mod phone_probe;
 mod relay;
 mod response;
 mod server;
@@ -96,6 +101,11 @@ pub use phone_jni::{
     Java_com_pb_1mapper_ui_PhoneNative_inputDetach,
     Java_com_pb_1mapper_ui_PhoneNative_inputInterrupted,
     Java_com_pb_1mapper_ui_PhoneNative_inputNext, Java_com_pb_1mapper_ui_PhoneNative_inputText,
+};
+#[cfg(all(feature = "phone-probe", target_os = "android"))]
+pub use phone_probe::{
+    Java_com_pb_1mapper_ui_PhoneProbe_computer, Java_com_pb_1mapper_ui_PhoneProbe_picture,
+    Java_com_pb_1mapper_ui_PhoneProbe_session,
 };
 pub use relay::pb_mapper_relay_call_json;
 pub use server::{

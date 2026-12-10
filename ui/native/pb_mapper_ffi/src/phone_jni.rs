@@ -73,7 +73,7 @@ const FAILED_CAPTURE: jint = 2;
 /// it on the same worker thread.
 static TYPED: parking_lot::Mutex<Option<(u64, String)>> = parking_lot::Mutex::new(None);
 
-fn clear(env: &mut JNIEnv) {
+pub(crate) fn clear(env: &mut JNIEnv) {
     if env.exception_check().unwrap_or(true) {
         let _ = env.exception_clear();
     }
@@ -84,14 +84,14 @@ fn wait(timeout_ms: jint) -> Duration {
     Duration::from_millis(u64::from(millis))
 }
 
-fn text(env: &mut JNIEnv, value: &JString) -> Option<String> {
+pub(crate) fn text(env: &mut JNIEnv, value: &JString) -> Option<String> {
     if value.is_null() {
         return None;
     }
     env.get_string(value).ok().map(String::from)
 }
 
-fn java_string(env: &mut JNIEnv, value: &str) -> jstring {
+pub(crate) fn java_string(env: &mut JNIEnv, value: &str) -> jstring {
     match env.new_string(value) {
         Ok(value) => value.into_raw(),
         Err(_) => {
