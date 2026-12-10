@@ -300,7 +300,13 @@ internal class PhoneCalls(
         typing.touched(began, SystemClock.uptimeMillis())
     }
 
+    /**
+     * Back, Home and the other global actions are keys to an agent: refused
+     * on a locked phone as its other keys are, and played onto a lit
+     * screen. Locking the phone is never refused, and lights nothing.
+     */
     private fun global(action: Int): JSONObject {
+        if (action != AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN) requireUnlocked()
         if (!service.performGlobalAction(action)) {
             throw CallFailure("failed", "Android did not do global action $action")
         }

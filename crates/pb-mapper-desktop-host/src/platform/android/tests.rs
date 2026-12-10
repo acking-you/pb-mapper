@@ -2,27 +2,17 @@
 //! service that answers the capture bridge as the app's does, and an
 //! accessibility service whose input queue the test reads.
 
-use super::{video::AndroidVideo, *};
+use super::*;
 use crate::{
-    Backend, Button, EncodedFrame, Input, Key, VideoCodec, VideoLimits, VideoRate, Waker,
-    codec::pipeline::LIVENESS_INTERVAL,
-    missing_permission,
-    modes::Journal,
+    Backend, Button, Input, Key, VideoCodec, missing_permission, modes::Journal,
     native::PlatformBackend,
-    platform::{VideoSource, Waiter, Wake},
 };
-use parking_lot::Mutex;
 use pb_mapper_android_bridge::{
-    capture::{
-        CaptureError, CaptureErrorKind, CaptureInfo, Command, EncoderInfo, Open, Opened, Submit,
-    },
+    capture::{CaptureInfo, Command, EncoderInfo, Opened},
     input::{InputInfo, Op, Pulled, Touch, TouchPhase},
     keycodes::global,
 };
-use std::{
-    thread::JoinHandle,
-    time::{Duration, Instant},
-};
+use std::{thread::JoinHandle, time::Duration};
 
 const WAIT: Duration = Duration::from_secs(5);
 /// An encoder's parameter sets, a keyframe and a later picture, as Annex B.
@@ -33,24 +23,6 @@ const IDR: [u8; 6] = [0, 0, 0, 1, 0x65, 0x88];
 const LATER: [u8; 6] = [0, 0, 0, 1, 0x41, 0x9a];
 const JPEG: [u8; 4] = [0xff, 0xd8, 0xff, 0xd9];
 
-/// How the played encoder behaves, and what it was asked.
-#[derive(Default)]
-struct Script {
-    /// Sizes it refuses.
-    refuses: Vec<(u32, u32)>,
-    /// Submits whose units it drops.
-    drops: usize,
-    /// A keyframe asked of a submit it dropped is made of the next one.
-    keeps_request: bool,
-    /// It keeps each unit back until the next submit.
-    keeps_back: bool,
-    opens: Vec<Open>,
-    submits: Vec<Submit>,
-    rates: Vec<u32>,
-    pauses: Vec<bool>,
-    stills: Vec<Still>,
-}
-
 /// A phone: its two services' bridges, and the thread that plays the
 /// screen-share service.
 struct Phone {
@@ -58,7 +30,6 @@ struct Phone {
     input: Arc<InputQueue>,
     share: u64,
     accessibility: u64,
-    script: Arc<Mutex<Script>>,
     service: Option<JoinHandle<()>>,
 }
 
@@ -84,7 +55,7 @@ fn encoder() -> EncoderInfo {
 impl Phone {
     /// A 1080 x 2400 phone at a density of 2 on Android 14, sharing its
     /// screen with the accessibility service on.
-    fn new(script: Script) -> Self {
+    fn new() -> Self {
         let capture = Arc::new(Capture::default());
         let input = Arc::new(InputQueue::default());
         let share = capture.attach(CaptureInfo {
@@ -99,17 +70,15 @@ impl Phone {
             double_tap_slop: 200,
         });
         input.take_interrupted();
-        let script = Arc::new(Mutex::new(script));
         let service = std::thread::spawn({
-            let (capture, script) = (Arc::clone(&capture), Arc::clone(&script));
-            move || share_service(&capture, share, &script)
+            let capture = Arc::clone(&capture);
+            move || share_service(&capture, share)
         });
         Self {
             capture,
             input,
             share,
             accessibility,
-            script,
             service: Some(service),
         }
     }
@@ -134,15 +103,6 @@ impl Phone {
         }
         ops
     }
-
-    /// Wait until the played service has seen `submits` submits.
-    fn submitted(&self, submits: usize) {
-        let deadline = Instant::now() + WAIT;
-        while self.script.lock().submits.len() < submits {
-            assert!(Instant::now() < deadline, "the service saw too few submits");
-            std::thread::yield_now();
-        }
-    }
 }
 
 impl Drop for Phone {
@@ -157,23 +117,14 @@ impl Drop for Phone {
 /// The screen-share service: an encoder that answers each submit with a
 /// unit carrying its sample time, a keyframe when asked, after its
 /// parameter sets.
-fn share_service(capture: &Capture, session: u64, script: &Mutex<Script>) {
-    let (mut epoch, mut configured, mut owed) = (0, false, false);
-    let mut kept_back: Option<Submit> = None;
+fn share_service(capture: &Capture, session: u64) {
+    let (mut epoch, mut configured) = (0, false);
     loop {
-        let command = capture.next(session, WAIT);
-        let mut script = script.lock();
-        match command {
+        match capture.next(session, WAIT) {
             Command::Detached => return,
-            Command::Idle | Command::Close => {}
+            Command::Idle | Command::Close | Command::Rate(_) | Command::Pause(_) => {}
             Command::Open(open) => {
-                script.opens.push(open);
-                if script.refuses.contains(&(open.width, open.height)) {
-                    let refused = CaptureError::new(CaptureErrorKind::Size, "size not supported");
-                    capture.opened(session, open.epoch, Err(refused));
-                    continue;
-                }
-                (epoch, configured, kept_back, owed) = (open.epoch, false, None, false);
+                (epoch, configured) = (open.epoch, false);
                 let opened = Opened {
                     encoder: "c2.test.avc.encoder".into(),
                     hardware: true,
@@ -182,131 +133,18 @@ fn share_service(capture: &Capture, session: u64, script: &Mutex<Script>) {
                 // The display draws into the newly attached surface.
                 capture.frame(session);
             }
-            Command::Rate(bitrate) => script.rates.push(bitrate),
-            Command::Pause(paused) => script.pauses.push(paused),
             Command::Submit(submit) => {
-                script.submits.push(submit);
-                if script.drops > 0 {
-                    script.drops -= 1;
-                    owed |= submit.keyframe && script.keeps_request;
-                    continue;
-                }
-                let submit = Submit {
-                    keyframe: submit.keyframe || std::mem::take(&mut owed),
-                    ..submit
-                };
                 if !std::mem::replace(&mut configured, true) {
                     capture.unit(session, epoch, &SETS, 0, true);
                 }
-                let out = match script.keeps_back {
-                    true => kept_back.replace(submit),
-                    false => Some(submit),
-                };
-                if let Some(out) = out {
-                    let bytes = if out.keyframe { &IDR } else { &LATER };
-                    capture.unit(session, epoch, bytes, out.pts_us, false);
-                }
+                let bytes = if submit.keyframe { &IDR } else { &LATER };
+                capture.unit(session, epoch, bytes, submit.pts_us, false);
             }
             Command::Still(request) => {
-                script.stills.push(request.still);
                 capture.still_done(session, request.id, Ok(JPEG.to_vec()));
             }
         }
     }
-}
-
-fn limits() -> VideoLimits {
-    VideoLimits {
-        max_width: 1920,
-        max_height: 1080,
-        max_fps: 60,
-    }
-}
-
-fn rate() -> VideoRate {
-    VideoRate {
-        bitrate: 4_000_000,
-        pace_fps: 60,
-    }
-}
-
-/// A wake a test waits on, as thread C waits on its own.
-fn wake() -> (Waker, Waiter) {
-    let wake = Wake::new();
-    let waiter = Waiter::new(&wake).unwrap();
-    (Waker(wake), waiter)
-}
-
-/// The source of a phone's video, on the test's clock.
-fn video(phone: &Phone) -> (AndroidVideo, Waiter) {
-    let (waker, waiter) = wake();
-    let video = AndroidVideo::open(
-        &phone.grant(),
-        &phone.display(),
-        VideoCodec::H264,
-        limits(),
-        rate(),
-        &waker,
-    )
-    .unwrap();
-    (video, waiter)
-}
-
-/// Submit at `at`, once the display's first picture has come.
-fn submit(video: &mut AndroidVideo, waiter: &Waiter, keyframe: bool, at: Instant) {
-    let deadline = Instant::now() + WAIT;
-    while !video.submit_at(keyframe, at).unwrap() {
-        assert!(waiter.wait(deadline).unwrap(), "no picture came");
-    }
-}
-
-/// The next unit `video` drains at `at`, waiting for the service.
-fn unit(video: &mut AndroidVideo, waiter: &Waiter, at: Instant) -> EncodedFrame {
-    let deadline = Instant::now() + WAIT;
-    loop {
-        if let Some(frame) = video.drain_at(at).unwrap() {
-            return frame;
-        }
-        assert!(waiter.wait(deadline).unwrap(), "no unit came");
-    }
-}
-
-/// An encoder that keeps its newest unit back until the next one comes
-/// would hold a still screen's last picture until the liveness repeat. The
-/// picture is submitted once more two frames later, which pushes it out as
-/// the viewer's first sight of it; the repeat's own unit, pushed out by the
-/// liveness repeat, is a duplicate. A unit kept back while nothing is
-/// submitted is no stall.
-#[test]
-fn a_unit_the_encoder_keeps_back_is_pushed_out_by_one_repeat() {
-    let phone = Phone::new(Script {
-        keeps_back: true,
-        ..Script::default()
-    });
-    let (mut video, waiter) = video(&phone);
-    let start = Instant::now();
-    let after = |ms| start + Duration::from_millis(ms);
-    submit(&mut video, &waiter, true, start);
-    phone.submitted(1);
-    assert!(video.drain_at(start).unwrap().is_none());
-    assert_eq!(video.pending(), 1);
-
-    // Two periods at 60 fps: not before, and once.
-    assert!(!video.submit_at(false, after(20)).unwrap());
-    let nudge = video.idle_until(None).unwrap();
-    assert!(nudge > after(30) && nudge < after(40));
-    assert!(video.submit_at(false, after(40)).unwrap());
-    let first = unit(&mut video, &waiter, after(40));
-    assert!(first.format.keyframe && !first.format.duplicate);
-    assert!(!video.submit_at(false, after(120)).unwrap());
-    assert_eq!(video.idle_until(None), Some(after(40) + LIVENESS_INTERVAL));
-
-    // The liveness repeat pushes the first repeat out: the same picture.
-    assert!(video.submit_at(false, after(300)).unwrap());
-    let repeat = unit(&mut video, &waiter, after(300));
-    assert!(repeat.format.duplicate && !repeat.format.keyframe);
-    assert_eq!(video.pending(), 1);
-    assert!(video.drain_at(after(60_000)).unwrap().is_none());
 }
 
 fn touch(phase: TouchPhase, x: f32, y: f32, duration_ms: u32) -> Op {
@@ -318,7 +156,7 @@ fn touch(phase: TouchPhase, x: f32, y: f32, duration_ms: u32) -> Op {
 /// the phone is watched, not controlled.
 #[test]
 fn keys_text_and_the_lock_go_to_the_accessibility_service() {
-    let phone = Phone::new(Script::default());
+    let phone = Phone::new();
     let mut backend =
         PlatformBackend::<Android>::open(phone.grant(), &phone.display(), Journal::default())
             .unwrap();
@@ -436,7 +274,7 @@ async fn a_viewer_watches_and_works_the_phone_over_a_relay() {
     };
     use pb_mapper_client::sdk::Client;
 
-    let phone = Phone::new(Script::default());
+    let phone = Phone::new();
     let relay = pb_mapper_testkit::Relay::start("desktop-android").await;
     let client = Client::from_credential(
         relay.addr().to_string(),

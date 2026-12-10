@@ -244,7 +244,7 @@ GUI 线程：AndroidComputer ──DeviceCall──▶ calls   ◀──next / r
 - **Kotlin 只做调用**：文字与按键在 Android 13+ 走无障碍服务自带的输入法连接（`commitText`、
   `sendKeyEvent`），不管是哪个 App；更早的系统，以及没有绑定输入框时，用 `ACTION_SET_TEXT` 在选区处
   改写整段文字，按键只有回车（输入框的动作）、退格与删除可用，方向键需要 Android 13。手机锁屏时触摸、
-  按键、文字与节点动作都回 `secure_desktop`，不替主人输入密码；黑屏但未锁时先点亮屏幕并等它亮起
+  按键（含 `back`、`home` 这些全局动作，`lock` 除外）、文字与节点动作都回 `secure_desktop`，不替主人输入密码；黑屏但未锁时先点亮屏幕并等它亮起
   （最多 1.5 秒），因为 Android 会丢弃打在黑屏上的输入，却仍报告手势完成：到时屏幕还没亮就回 `failed`，
   不把没发生的动作报成成功。点亮屏幕的那个透明 Activity 不接收触摸，输入也等它退出后再播放。点亮屏幕的两条路见
   [An Android phone as a host](remote-desktop.md#an-android-phone-as-a-host) 的 “The screen”。
