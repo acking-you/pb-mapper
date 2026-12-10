@@ -5,6 +5,9 @@ import android.accessibilityservice.GestureDescription
 import android.annotation.TargetApi
 import android.graphics.Path
 import android.os.Build
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
  * A controlling viewer's input, played with Android's accessibility APIs.
@@ -13,10 +16,19 @@ import android.os.Build
  * The finger is one stroke continued piece by piece
  * (`StrokeDescription.continueStroke`): a landing starts it, each move
  * continues it from where the last piece ended, and a lift ends it. Android
- * plays the pieces one after another, so a piece is dispatched without
- * waiting for the one before. When Android cancels the stroke (someone
- * touched the screen), the next piece is refused: the finger then counts as
- * lifted, and [onInterrupted] tells Rust.
+ * plays a stroke's pieces one after another, so a piece is dispatched
+ * without waiting for the one before.
+ *
+ * A landing is different: a gesture that continues nothing cancels whatever
+ * Android has not played yet, this service's own pieces included, and the
+ * app under the finger would see the stroke before it cancelled instead of
+ * lifted. So a landing waits until every piece dispatched before it was
+ * played ([settle]): a double tap is two taps, and a scroll's finger lifts
+ * before it lands again.
+ *
+ * When Android cancels the stroke (someone touched the screen), the next
+ * piece is refused: the finger then counts as lifted, and [onInterrupted]
+ * tells Rust.
  *
  * Every call is on the input worker's thread; Android's gesture callbacks
  * arrive on the main thread.
@@ -28,13 +40,17 @@ internal class PhoneInput(
     private val screen: PhoneScreen,
     private val onInterrupted: () -> Unit,
 ) : InputPlayer {
-    private val lock = Any()
+    private val lock = ReentrantLock()
+    private val played = lock.newCondition()
 
     /** The piece the next one continues; null while no finger is down. */
     private var stroke: GestureDescription.StrokeDescription? = null
 
     /** Which landing [stroke] belongs to: a cancel of an older one's piece says nothing of it. */
     private var landing = 0L
+
+    /** Pieces dispatched that Android has neither played nor cancelled yet. */
+    private var unplayed = 0
     private var lastX = 0f
     private var lastY = 0f
 
@@ -42,15 +58,18 @@ internal class PhoneInput(
         val duration = durationMs.coerceIn(1, MAX_PIECE_MS)
         when (phase) {
             PhoneNative.TOUCH_DOWN -> {
-                // A touch on a dark screen lights it, as a finger's would.
-                screen.wake()
+                // A touch on a dark screen lights it, as a finger's would,
+                // and lands once it is lit: Android drops one that does not
+                // wait.
+                screen.awake(WAKE_WAIT_MS)
+                settle()
                 val path = Path().apply { moveTo(points[0], points[1]) }
                 follow(path, points, 1, count)
                 begin(path, duration, points[2 * count - 2], points[2 * count - 1])
             }
             PhoneNative.TOUCH_MOVE, PhoneNative.TOUCH_UP -> {
                 val more = phase == PhoneNative.TOUCH_MOVE
-                val path = synchronized(lock) {
+                val path = lock.withLock {
                     if (stroke == null) return
                     Path().apply { moveTo(lastX, lastY) }
                 }
@@ -58,11 +77,11 @@ internal class PhoneInput(
                 proceed(path, duration, more, points[2 * count - 2], points[2 * count - 1])
             }
             PhoneNative.TOUCH_CANCEL -> {
-                val path = synchronized(lock) {
+                val (path, x, y) = lock.withLock {
                     if (stroke == null) return
-                    Path().apply { moveTo(lastX, lastY); lineTo(lastX, lastY) }
+                    Triple(Path().apply { moveTo(lastX, lastY); lineTo(lastX, lastY) }, lastX, lastY)
                 }
-                proceed(path, 1, false, lastX, lastY)
+                proceed(path, 1, false, x, y)
             }
         }
     }
@@ -74,9 +93,19 @@ internal class PhoneInput(
         if (count <= from) path.rLineTo(0f, 0f)
     }
 
+    /** Wait until Android has played every piece dispatched so far, [SETTLE_MS] at most. */
+    private fun settle() {
+        var left = TimeUnit.MILLISECONDS.toNanos(SETTLE_MS)
+        lock.withLock {
+            while (unplayed > 0 && left > 0) left = played.awaitNanos(left)
+            // Whatever was not reported in time is not waited for again.
+            unplayed = 0
+        }
+    }
+
     private fun begin(path: Path, durationMs: Long, endX: Float, endY: Float) {
         val piece = GestureDescription.StrokeDescription(path, 0, durationMs, true)
-        val mine = synchronized(lock) {
+        val mine = lock.withLock {
             landing += 1
             stroke = piece
             lastX = endX
@@ -87,7 +116,7 @@ internal class PhoneInput(
     }
 
     private fun proceed(path: Path, durationMs: Long, more: Boolean, endX: Float, endY: Float) {
-        val (piece, mine) = synchronized(lock) {
+        val (piece, mine) = lock.withLock {
             val before = stroke ?: return
             val piece = before.continueStroke(path, 0, durationMs, more)
             stroke = if (more) piece else null
@@ -101,14 +130,31 @@ internal class PhoneInput(
     private fun dispatch(piece: GestureDescription.StrokeDescription, mine: Long) {
         val gesture = GestureDescription.Builder().addStroke(piece).build()
         val callback = object : AccessibilityService.GestureResultCallback() {
-            override fun onCancelled(gestureDescription: GestureDescription) = cancelled(mine)
+            override fun onCompleted(gestureDescription: GestureDescription) = done()
+
+            override fun onCancelled(gestureDescription: GestureDescription) {
+                done()
+                cancelled(mine)
+            }
         }
-        if (!service.dispatchGesture(gesture, callback, null)) cancelled(mine)
+        lock.withLock { unplayed += 1 }
+        if (!service.dispatchGesture(gesture, callback, null)) {
+            done()
+            cancelled(mine)
+        }
+    }
+
+    /** Android played or cancelled one piece. */
+    private fun done() {
+        lock.withLock {
+            if (unplayed > 0) unplayed -= 1
+            played.signalAll()
+        }
     }
 
     /** Android cancelled a piece of landing [mine]; the finger is up if it is still that one. */
     private fun cancelled(mine: Long) {
-        synchronized(lock) {
+        lock.withLock {
             if (mine != landing || stroke == null) return
             stroke = null
         }
@@ -128,5 +174,15 @@ internal class PhoneInput(
     companion object {
         /** Android plays one gesture for a minute at most; no piece comes near it. */
         const val MAX_PIECE_MS = 10_000L
+
+        /** How long a dark screen is given to light before a finger lands on it. */
+        const val WAKE_WAIT_MS = 1000L
+
+        /**
+         * The longest a landing waits for the stroke before it to be played.
+         * Its pieces play for as long as the controller took to draw them,
+         * so this is rarely more than a frame or two.
+         */
+        const val SETTLE_MS = 1000L
     }
 }

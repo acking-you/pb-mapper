@@ -18,9 +18,9 @@ internal interface EncodedSink {
 }
 
 /**
- * A hardware video encoder fed from its input surface, which the capture
- * draws each picture into on the GPU. Its output arrives on [callbacks] and
- * is handed to the sink there, each unit copied once out of the codec's own
+ * A video encoder fed from its input surface, which the capture draws each
+ * picture into on the GPU. Its output arrives on the callback thread and is
+ * handed to the sink there, each unit copied once out of the codec's own
  * buffer.
  *
  * One keyframe starts the stream and none follows on a timer: the host asks
@@ -31,6 +31,7 @@ internal class ScreenEncoder private constructor(
     private val codec: MediaCodec,
     val inputSurface: Surface,
     val hardware: Boolean,
+    private val output: Output,
 ) {
     val name: String = codec.name
 
@@ -42,7 +43,13 @@ internal class ScreenEncoder private constructor(
         codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, bitsPerSecond) })
     }
 
+    /**
+     * Stops and frees the encoder. A unit being handed over is waited for
+     * first, and none is handed over after: the sink reads the codec's own
+     * memory, which is gone once the codec is released.
+     */
     fun release() {
+        output.close()
         try {
             codec.stop()
         } catch (_: IllegalStateException) {
@@ -89,8 +96,9 @@ internal class ScreenEncoder private constructor(
         /**
          * An encoder for [width] x [height], started, the first of
          * [EncoderPlan]'s attempts that configures and starts. Throws
-         * [EncoderPlan.SizeUnsupported] when none takes the size, and the last
-         * attempt's failure when none starts.
+         * [EncoderPlan.SizeUnsupported] when none takes the size or none
+         * starts at it, and `IllegalStateException` when the phone has no
+         * encoder for the codec at all.
          */
         fun open(
             hevc: Boolean,
@@ -102,7 +110,7 @@ internal class ScreenEncoder private constructor(
             sink: EncodedSink,
         ): ScreenEncoder {
             val mime = mime(hevc)
-            val attempts = EncoderPlan.attempts(encoders(mime, width, height).map { it.first }, hevc)
+            val attempts = EncoderPlan.attempts(encoders(mime, width, height).map { it.first }, hevc, width, height)
             var last: Exception? = null
             for (attempt in attempts) {
                 try {
@@ -112,7 +120,10 @@ internal class ScreenEncoder private constructor(
                     last = failure
                 }
             }
-            throw last ?: IllegalStateException("no encoder started")
+            // Every encoder that lists the size refused it plain as well: its
+            // limits are per side, and some also bound the picture's area or
+            // its rate. The host asks for a smaller one.
+            throw EncoderPlan.SizeUnsupported(last?.message ?: "no encoder started at that size")
         }
 
         private fun format(
@@ -149,33 +160,49 @@ internal class ScreenEncoder private constructor(
             sink: EncodedSink,
         ): ScreenEncoder {
             val codec = MediaCodec.createByCodecName(attempt.name)
+            var surface: Surface? = null
             try {
-                codec.setCallback(Output(sink), callbacks)
+                val output = Output(sink)
+                codec.setCallback(output, callbacks)
                 codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                val surface = codec.createInputSurface()
+                surface = codec.createInputSurface()
                 codec.start()
-                return ScreenEncoder(codec, surface, attempt.hardware)
+                return ScreenEncoder(codec, surface, attempt.hardware, output)
             } catch (failure: Exception) {
                 codec.release()
+                surface?.release()
                 throw failure
             }
         }
     }
 
-    /** The codec's callbacks, on the callback thread. */
+    /**
+     * The codec's callbacks, on the callback thread. Each unit is handed
+     * over under [lock], which [close] takes: the encoder is not released
+     * while the sink reads the codec's buffer.
+     */
     private class Output(private val sink: EncodedSink) : MediaCodec.Callback() {
+        private val lock = Any()
+        private var closed = false
+
+        /** No unit is handed over after this returns. */
+        fun close() = synchronized(lock) { closed = true }
+
         override fun onInputBufferAvailable(codec: MediaCodec, index: Int) = Unit
 
         override fun onOutputBufferAvailable(codec: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
-            try {
-                val buffer = codec.getOutputBuffer(index)
-                if (buffer != null && info.size > 0) {
-                    val config = info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
-                    sink.unit(buffer, info.offset, info.size, info.presentationTimeUs, config)
+            synchronized(lock) {
+                if (closed) return
+                try {
+                    val buffer = codec.getOutputBuffer(index)
+                    if (buffer != null && info.size > 0) {
+                        val config = info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
+                        sink.unit(buffer, info.offset, info.size, info.presentationTimeUs, config)
+                    }
+                    codec.releaseOutputBuffer(index, false)
+                } catch (_: IllegalStateException) {
+                    // The codec failed under this callback: nothing to hand over.
                 }
-                codec.releaseOutputBuffer(index, false)
-            } catch (_: IllegalStateException) {
-                // The codec was stopped under this callback: nothing to hand over.
             }
         }
 
@@ -191,11 +218,15 @@ internal class ScreenEncoder private constructor(
             // Direct, as the bridge reads a unit; a format's buffers need not be.
             val direct = ByteBuffer.allocateDirect(size)
             sets.forEach { direct.put(it.duplicate()) }
-            sink.unit(direct, 0, size, 0, true)
+            synchronized(lock) {
+                if (!closed) sink.unit(direct, 0, size, 0, true)
+            }
         }
 
         override fun onError(codec: MediaCodec, e: MediaCodec.CodecException) {
-            sink.failed(e.diagnosticInfo ?: e.message ?: "the encoder failed")
+            synchronized(lock) {
+                if (!closed) sink.failed(e.diagnosticInfo ?: e.message ?: "the encoder failed")
+            }
         }
     }
 }

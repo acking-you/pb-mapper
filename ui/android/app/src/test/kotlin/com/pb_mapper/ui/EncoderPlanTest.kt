@@ -12,6 +12,10 @@ class EncoderPlanTest {
         "${it.name}${if (it.hinted) "+hints" else ""}${if (it.highProfile) "+high" else ""}${if (it.constantBitrate) "+cbr" else ""}"
     }
 
+    /** A size small enough for the software encoder, and one too large for it. */
+    private fun small(encoders: List<EncoderChoice>, hevc: Boolean = false) = EncoderPlan.attempts(encoders, hevc, 576, 1280)
+    private fun large(encoders: List<EncoderChoice>, hevc: Boolean = false) = EncoderPlan.attempts(encoders, hevc, 1080, 2400)
+
     /**
      * Hardware before software, and each encoder first with its hints (the
      * High profile and a constant bitrate only where it lists them), then
@@ -33,7 +37,7 @@ class EncoderPlanTest {
                 "c2.android.avc.encoder+hints+cbr",
                 "c2.android.avc.encoder",
             ),
-            EncoderPlan.attempts(encoders, hevc = false).summary(),
+            small(encoders).summary(),
         )
     }
 
@@ -46,28 +50,35 @@ class EncoderPlanTest {
         )
         assertEquals(
             listOf("c2.qti.hevc.encoder+hints+cbr", "c2.qti.hevc.encoder"),
-            EncoderPlan.attempts(encoders, hevc = true).summary(),
+            small(encoders, hevc = true).summary(),
         )
         assertThrows(IllegalStateException::class.java) {
-            EncoderPlan.attempts(encoders.take(1), hevc = true)
+            small(encoders.take(1), hevc = true)
         }
     }
 
-    /** A size no encoder takes is said as such, so the host asks for a smaller one. */
+    /**
+     * A size no encoder takes is said as such, so the host asks for a
+     * smaller one. So is a large one only the software encoder takes: it is
+     * too slow there, and a smaller size may be one hardware takes. Small
+     * enough, the software encoder does it.
+     */
     @Test
-    fun aSizeNoEncoderTakesIsRefusedAsASize() {
-        val encoders = listOf(
+    fun aSizeNoEncoderShouldTakeIsRefusedAsASize() {
+        val neither = listOf(
             encoder("c2.qti.avc.encoder", hardware = true, fits = false),
             encoder("c2.android.avc.encoder", hardware = false, fits = false),
         )
-        assertThrows(EncoderPlan.SizeUnsupported::class.java) {
-            EncoderPlan.attempts(encoders, hevc = false)
-        }
-        // One that takes it is enough, whichever it is.
-        val software = encoders.map { if (it.hardware) it else it.copy(sizeSupported = true) }
+        assertThrows(EncoderPlan.SizeUnsupported::class.java) { small(neither) }
+
+        val software = neither.map { if (it.hardware) it else it.copy(sizeSupported = true) }
+        assertThrows(EncoderPlan.SizeUnsupported::class.java) { large(software) }
         assertEquals(
             listOf("c2.android.avc.encoder+hints", "c2.android.avc.encoder"),
-            EncoderPlan.attempts(software, hevc = false).summary(),
+            small(software).summary(),
         )
+        // Large, with hardware that takes it: hardware alone.
+        val both = software.map { it.copy(sizeSupported = true) }
+        assertEquals(listOf("c2.qti.avc.encoder+hints", "c2.qti.avc.encoder"), large(both).summary())
     }
 }

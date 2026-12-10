@@ -28,20 +28,33 @@ internal data class EncoderAttempt(
 )
 
 /**
- * Which encoder to build, and how, in the order to try: hardware before
- * Android's software encoder, and each first with its hints and then without,
- * since an encoder may refuse a format that carries a key or a profile it
- * lists and still encode a plain one. H.265 only on hardware: in software it
- * is slower than the screen changes.
+ * Which encoder to build, and how, in the order to try: a hardware encoder
+ * that takes the size, first with its hints and then without, since an
+ * encoder may refuse a format that carries a key or a profile it lists and
+ * still encode a plain one.
+ *
+ * Android's software encoder is the fallback, and only for H.264 (in
+ * software H.265 is slower than the screen changes) and for a picture no
+ * longer than [SOFTWARE_LONG_SIDE], above which it is too slow as well. A
+ * larger picture that no hardware encoder takes is refused as a size, so
+ * the host asks for a smaller one, which a hardware encoder may take; the
+ * software one is reached at the smallest size the host asks for.
  */
 internal object EncoderPlan {
     /** No encoder of this phone takes a picture of the wanted size. */
     class SizeUnsupported(message: String) : Exception(message)
 
-    fun attempts(encoders: List<EncoderChoice>, hevc: Boolean): List<EncoderAttempt> {
+    /**
+     * The longest side the software encoder is asked for: the smallest the
+     * host falls back to (`SMALLER_LONG_SIDES` in `platform/android/video.rs`).
+     */
+    const val SOFTWARE_LONG_SIDE = 1280
+
+    fun attempts(encoders: List<EncoderChoice>, hevc: Boolean, width: Int, height: Int): List<EncoderAttempt> {
         val usable = encoders.filter { it.hardware || !hevc }
         if (usable.isEmpty()) throw IllegalStateException("this phone has no encoder for the codec")
-        val fitting = usable.filter { it.sizeSupported }
+        val software = maxOf(width, height) <= SOFTWARE_LONG_SIDE
+        val fitting = usable.filter { it.sizeSupported && (it.hardware || software) }
         if (fitting.isEmpty()) throw SizeUnsupported("no encoder of this phone takes that size")
         return fitting.sortedByDescending { it.hardware }.flatMap { encoder ->
             listOf(

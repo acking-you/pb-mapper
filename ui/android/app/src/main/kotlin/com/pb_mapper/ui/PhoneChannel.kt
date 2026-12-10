@@ -112,8 +112,10 @@ class PhoneChannel(private val activity: Activity, messenger: BinaryMessenger) {
         } else {
             manager.createScreenCaptureIntent()
         }
-        sharing = result
+        // Held only once Android took the request: one it refuses is
+        // answered by the handler's catch, and by nothing else later.
         activity.startActivityForResult(intent, REQUEST_SHARE)
+        sharing = result
     }
 
     /** Whether [requestCode] was this channel's; the owner's answer to the consent dialog. */

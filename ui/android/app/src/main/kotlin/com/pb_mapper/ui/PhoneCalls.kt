@@ -111,13 +111,14 @@ internal class PhoneCalls(
     }
 
     /**
-     * An agent's touches, keys and actions wait for the owner to unlock: no
-     * PIN is typed for it. A dark screen that is not locked is lit, as a
-     * touch would light it.
+     * An agent's touches, keys and actions are refused while the phone is
+     * locked: no PIN is typed for it. A dark screen that is not locked is
+     * lit first, as a touch would light it, and waited for: Android drops
+     * what is played onto a dark one.
      */
     private fun requireUnlocked() {
         if (screen.locked) throw CallFailure("secure_desktop", "the phone is locked: unlock it on the phone")
-        screen.wake()
+        screen.awake(WAKE_WAIT_MS)
     }
 
     // ---- the screen ----
@@ -379,5 +380,8 @@ internal class PhoneCalls(
 
         /** A little over Android's 333 ms between an accessibility service's screenshots. */
         const val SCREENSHOT_INTERVAL_MS = 350L
+
+        /** How long a dark screen is given to light before an agent's action is played. */
+        const val WAKE_WAIT_MS = 1500L
     }
 }

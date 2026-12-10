@@ -3,6 +3,7 @@ package com.pb_mapper.ui
 import android.annotation.TargetApi
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.SurfaceTexture
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -35,6 +36,11 @@ import org.json.JSONObject
  * one and go straight to Rust. While no encoder is open, and while every
  * viewer is paused, the display is not mirrored at all, so a phone that is
  * shared but not watched pays nothing for it.
+ *
+ * A screen that is off composes nothing. A viewer who opens on one is lit
+ * the screen where Android allows ([PhoneScreen.wake]); where it stays dark
+ * the host is still given a picture, a black one, rather than left to take
+ * the missing picture for a failure.
  *
  * [onAttached] is called once, on the capture thread: true when the session
  * is attached and the host may start, false when the screen share could not
@@ -75,7 +81,13 @@ internal class ScreenCapture(
     private var width = 0
     private var height = 0
     private var mirrored = false
+
+    /** [frames] when the display was last given the texture to mirror into. */
+    private var framesAtMirror = 0L
     private val matrix = FloatArray(16)
+
+    /** The epoch of the encoder that is open, 0 for none: read on the callback thread. */
+    private val openEpoch = AtomicLong()
 
     private val displayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) = Unit
@@ -169,16 +181,35 @@ internal class ScreenCapture(
         this.epoch = epoch
         this.width = width
         this.height = height
+        openEpoch.set(epoch)
         // A viewer arrived: a dark screen is lit, and stays lit while watched.
         screen.wake()
         screen.keepLit(true)
         api.opened(session, epoch, built.name, built.hardware)
+        announceDark(epoch)
     }
+
+    /**
+     * A screen that stays dark composes nothing for the newly mirrored
+     * display: once that has shown, the host is told of a picture all the
+     * same, and is drawn a black one ([dark]).
+     */
+    private fun announceDark(epoch: Long) {
+        val before = framesAtMirror
+        callbacks.postDelayed({
+            val attached = session
+            if (attached != 0L && openEpoch.get() == epoch && frames.get() == before) api.frame(attached)
+        }, FIRST_PICTURE_MS)
+    }
+
+    /** The display composed nothing since it was mirrored, and its screen is off. */
+    private fun dark() = frames.get() == framesAtMirror && !screen.interactive
 
     override fun close() = closeEncoder()
 
     /** The encoder goes, the display is mirrored no more, and the screen may sleep. */
     private fun closeEncoder() {
+        openEpoch.set(0)
         unmirror()
         window?.let(gl::release)
         window = null
@@ -205,6 +236,7 @@ internal class ScreenCapture(
                 mirror(width, height)
                 screen.wake()
                 screen.keepLit(true)
+                announceDark(epoch)
             }
         } catch (failure: Exception) {
             api.failed(session, epoch, PhoneNative.FAILED_CAPTURE, failure.message ?: "the display is not mirrored")
@@ -219,7 +251,11 @@ internal class ScreenCapture(
             texture.updateTexImage()
             texture.getTransformMatrix(matrix)
             if (keyframe) encoder.requestKeyframe()
-            gl.present(window, matrix, width, height, ptsUs * 1000)
+            if (dark()) {
+                gl.blank(window, ptsUs * 1000)
+            } else {
+                gl.present(window, matrix, width, height, ptsUs * 1000)
+            }
             screen.keepLit(true)
         } catch (failure: Exception) {
             api.failed(session, epoch, PhoneNative.FAILED_CAPTURE, failure.message ?: "the picture was not drawn")
@@ -233,27 +269,33 @@ internal class ScreenCapture(
             // this one picture, at its own size.
             val borrowed = !mirrored
             if (borrowed) {
-                val before = frames.get()
                 mirror(display.width, display.height)
-                awaitFrame(before)
+                // A screen that is off gives none: its picture is black.
+                val composed = awaitFrame(framesAtMirror)
+                check(composed || !screen.interactive) { "the display gave no picture" }
             }
             try {
-                texture.updateTexImage()
-                texture.getTransformMatrix(matrix)
                 val outWidth = width.coerceIn(1, MAX_STILL_SIDE)
                 val outHeight = height.coerceIn(1, MAX_STILL_SIDE)
-                val pixels = gl.read(
-                    matrix,
-                    x.toFloat() / display.width,
-                    y.toFloat() / display.height,
-                    (x + cropWidth).toFloat() / display.width,
-                    (y + cropHeight).toFloat() / display.height,
-                    outWidth,
-                    outHeight,
-                )
+                // A new bitmap is black, which is what a dark screen shows.
                 val bitmap = Bitmap.createBitmap(outWidth, outHeight, Bitmap.Config.ARGB_8888)
                 try {
-                    bitmap.copyPixelsFromBuffer(pixels)
+                    if (dark()) {
+                        bitmap.eraseColor(Color.BLACK)
+                    } else {
+                        texture.updateTexImage()
+                        texture.getTransformMatrix(matrix)
+                        val pixels = gl.read(
+                            matrix,
+                            x.toFloat() / display.width,
+                            y.toFloat() / display.height,
+                            (x + cropWidth).toFloat() / display.width,
+                            (y + cropHeight).toFloat() / display.height,
+                            outWidth,
+                            outHeight,
+                        )
+                        bitmap.copyPixelsFromBuffer(pixels)
+                    }
                     val out = ByteArrayOutputStream()
                     check(bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(1, 100), out)) {
                         "the picture did not encode"
@@ -278,6 +320,7 @@ internal class ScreenCapture(
         virtualDisplay.resize(width, height, geometry().densityDpi)
         // Set again even when it was set: Android then composes the display
         // anew, which is the first picture of whoever asked.
+        framesAtMirror = frames.get()
         virtualDisplay.surface = null
         virtualDisplay.surface = surface
         mirrored = true
@@ -288,15 +331,16 @@ internal class ScreenCapture(
         mirrored = false
     }
 
-    /** Wait for a picture composed after [before], for [STILL_WAIT_MS] at most. */
-    private fun awaitFrame(before: Long) {
+    /** Wait for a picture composed after [before], for [STILL_WAIT_MS] at most; whether one came. */
+    private fun awaitFrame(before: Long): Boolean {
         var left = TimeUnit.MILLISECONDS.toNanos(STILL_WAIT_MS)
         frameLock.withLock {
             while (frames.get() == before) {
-                check(left > 0) { "the display gave no picture" }
+                if (left <= 0) return false
                 left = frameArrived.awaitNanos(left)
             }
         }
+        return true
     }
 
     private class Geometry(val width: Int, val height: Int, val rotation: Int, val densityDpi: Int, val refreshMilliHz: Int)
@@ -366,6 +410,13 @@ internal class ScreenCapture(
 
         /** How long a still waits for the display's first picture. */
         const val STILL_WAIT_MS = 1500L
+
+        /**
+         * How long a newly mirrored display is given to compose its first
+         * picture before the host is shown a dark screen's: well inside the
+         * host's own wait for a first picture (`FIRST_SUBMIT_WAIT`).
+         */
+        const val FIRST_PICTURE_MS = 500L
 
         /** The largest side a still is read back at. */
         const val MAX_STILL_SIDE = 4096

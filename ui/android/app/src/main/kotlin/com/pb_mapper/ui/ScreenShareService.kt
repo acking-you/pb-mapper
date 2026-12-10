@@ -95,7 +95,7 @@ class ScreenShareService : Service() {
                 null,
                 null,
                 null,
-            )
+            ) ?: error("Android gave no virtual display")
             capture = ScreenCapture(
                 this,
                 mirror,
@@ -200,13 +200,21 @@ class ScreenShareService : Service() {
          */
         fun start(context: Context, code: Int, data: Intent, onStarted: (Boolean) -> Unit) {
             answer(false)
-            waiting = onStarted
-            Handler(Looper.getMainLooper()).postDelayed({ if (waiting === onStarted) answer(false) }, START_WAIT_MS)
             val intent = Intent(context, ScreenShareService::class.java)
                 .setAction(ACTION_START)
                 .putExtra(EXTRA_CODE, code)
                 .putExtra(EXTRA_DATA, data)
-            context.startForegroundService(intent)
+            waiting = onStarted
+            try {
+                context.startForegroundService(intent)
+            } catch (refused: Exception) {
+                // Android did not start the service (the app left the
+                // foreground): nobody waits, and the caller hears it once,
+                // from this throw.
+                if (waiting === onStarted) waiting = null
+                throw refused
+            }
+            Handler(Looper.getMainLooper()).postDelayed({ if (waiting === onStarted) answer(false) }, START_WAIT_MS)
         }
 
         /** Stop sharing, if the screen is shared. */

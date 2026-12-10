@@ -34,6 +34,12 @@ internal class ScreenGl {
     private val display: EGLDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
     private val config: EGLConfig
     private val context: EGLContext
+
+    /**
+     * What is current while no encoder is drawn into: a pixel buffer of one
+     * pixel, or no surface at all where the GPU has no such buffer for a
+     * config an encoder takes.
+     */
     private val offscreen: EGLSurface
     private val program: Int
     private val positionAt: Int
@@ -50,23 +56,10 @@ internal class ScreenGl {
         check(display != EGL14.EGL_NO_DISPLAY) { "no EGL display" }
         val version = IntArray(2)
         check(EGL14.eglInitialize(display, version, 0, version, 1)) { "EGL did not initialise" }
-        val wanted = intArrayOf(
-            EGL14.EGL_RED_SIZE, 8,
-            EGL14.EGL_GREEN_SIZE, 8,
-            EGL14.EGL_BLUE_SIZE, 8,
-            EGL14.EGL_ALPHA_SIZE, 8,
-            EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
-            EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT or EGL14.EGL_WINDOW_BIT,
-            // A surface a video encoder can take.
-            EGLExt.EGL_RECORDABLE_ANDROID, 1,
-            EGL14.EGL_NONE,
-        )
-        val configs = arrayOfNulls<EGLConfig>(1)
-        val count = IntArray(1)
-        check(EGL14.eglChooseConfig(display, wanted, 0, configs, 0, 1, count, 0) && count[0] > 0) {
-            "no EGL config an encoder takes"
-        }
-        config = checkNotNull(configs[0])
+        // A window an encoder takes, with a pixel buffer for when none is
+        // drawn into; a GPU with no such config does without the buffer.
+        val both = choose(EGL14.EGL_PBUFFER_BIT or EGL14.EGL_WINDOW_BIT)
+        config = both ?: checkNotNull(choose(EGL14.EGL_WINDOW_BIT)) { "no EGL config an encoder takes" }
         context = EGL14.eglCreateContext(
             display,
             config,
@@ -75,13 +68,19 @@ internal class ScreenGl {
             0,
         )
         check(context != EGL14.EGL_NO_CONTEXT) { "no EGL context" }
-        offscreen = EGL14.eglCreatePbufferSurface(
-            display,
-            config,
-            intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE),
-            0,
-        )
-        check(offscreen != EGL14.EGL_NO_SURFACE) { "no EGL pbuffer" }
+        offscreen = if (both == null) {
+            EGL14.EGL_NO_SURFACE
+        } else {
+            EGL14.eglCreatePbufferSurface(
+                display,
+                config,
+                intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE),
+                0,
+            )
+        }
+        // With no surface the context is current surfaceless, which every
+        // Android that has `EGL_KHR_surfaceless_context` allows; one that
+        // does not fails here, and the screen is not shared.
         makeCurrent(offscreen)
         program = link(VERTEX, FRAGMENT)
         positionAt = GLES20.glGetAttribLocation(program, "aPosition")
@@ -96,6 +95,24 @@ internal class ScreenGl {
         GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+    }
+
+    /** A config of 8-bit RGBA for OpenGL ES 2 that a video encoder takes, for [surfaces]. */
+    private fun choose(surfaces: Int): EGLConfig? {
+        val wanted = intArrayOf(
+            EGL14.EGL_RED_SIZE, 8,
+            EGL14.EGL_GREEN_SIZE, 8,
+            EGL14.EGL_BLUE_SIZE, 8,
+            EGL14.EGL_ALPHA_SIZE, 8,
+            EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+            EGL14.EGL_SURFACE_TYPE, surfaces,
+            EGLExt.EGL_RECORDABLE_ANDROID, 1,
+            EGL14.EGL_NONE,
+        )
+        val configs = arrayOfNulls<EGLConfig>(1)
+        val count = IntArray(1)
+        val chosen = EGL14.eglChooseConfig(display, wanted, 0, configs, 0, 1, count, 0) && count[0] > 0
+        return if (chosen) configs[0] else null
     }
 
     /** A surface to draw an encoder's pictures into. */
@@ -113,6 +130,15 @@ internal class ScreenGl {
 
     fun makeCurrent(surface: EGLSurface) {
         check(EGL14.eglMakeCurrent(display, surface, surface, context)) { "EGL surface not current" }
+    }
+
+    /** All of [window] black, shown with [ptsNs]: the picture of a screen that is off. */
+    fun blank(window: EGLSurface, ptsNs: Long) {
+        makeCurrent(window)
+        GLES20.glClearColor(0f, 0f, 0f, 1f)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+        EGLExt.eglPresentationTimeANDROID(display, window, ptsNs)
+        check(EGL14.eglSwapBuffers(display, window)) { "the encoder took no picture" }
     }
 
     /** Draw the texture, placed by [matrix], over all of [window]; shown with [ptsNs]. */
@@ -183,7 +209,7 @@ internal class ScreenGl {
 
     fun close() {
         EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
-        EGL14.eglDestroySurface(display, offscreen)
+        if (offscreen != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, offscreen)
         EGL14.eglDestroyContext(display, context)
         EGL14.eglReleaseThread()
     }

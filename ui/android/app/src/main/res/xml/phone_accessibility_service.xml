@@ -1,11 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The app's accessibility service: no events, no feedback; gestures, keys,
-     windows and screenshots on a host's call. Runtime flags are added in
-     PhoneAccessibilityService.onServiceConnected. -->
+     windows and screenshots on a host's call. flagInputMethodEditor (Android
+     13 and later; ignored before) gives it a keyboard's connection to the
+     focused field, for text and keys. -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:accessibilityEventTypes="typeWindowStateChanged"
     android:accessibilityFeedbackType="feedbackGeneric"
-    android:accessibilityFlags="flagDefault|flagRetrieveInteractiveWindows|flagReportViewIds|flagIncludeNotImportantViews"
+    android:accessibilityFlags="flagDefault|flagRetrieveInteractiveWindows|flagReportViewIds|flagIncludeNotImportantViews|flagInputMethodEditor"
     android:canPerformGestures="true"
     android:canRetrieveWindowContent="true"
     android:canTakeScreenshot="true"

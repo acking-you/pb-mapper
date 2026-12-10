@@ -26,8 +26,12 @@ internal class PhoneTyping(private val service: AccessibilityService) {
         null
     }
 
-    /** Whether text and keys go as a keyboard's would on this Android. */
-    val inputMethod: Boolean get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+    /**
+     * Whether text and keys go as a keyboard's would: Android 13 or later,
+     * and Android gave the service its keyboard side.
+     */
+    val inputMethod: Boolean
+        get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && service.inputMethod != null
 
     private fun focusedField(): AccessibilityNodeInfo =
         service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable }
