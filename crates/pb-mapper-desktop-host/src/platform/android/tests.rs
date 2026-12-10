@@ -370,7 +370,9 @@ fn keys_text_and_the_lock_go_to_the_accessibility_service() {
     let guard = backend.double_click_guard().unwrap();
     assert_eq!((guard.time_ms, guard.half_box), (300, (200, 200)));
 
-    // A key held when control ends is released, as on every platform.
+    // A key held when control ends is released, as on every platform,
+    // after the lift every end of control queues: nothing, on a phone with
+    // no finger down.
     backend
         .input_in_context(&context, &key(Key::A, true))
         .unwrap();
@@ -378,23 +380,31 @@ fn keys_text_and_the_lock_go_to_the_accessibility_service() {
     backend.release();
     assert!(matches!(
         phone.played()[..],
-        [Op::Key {
-            code: 29,
-            down: false,
-            ..
-        }]
+        [
+            Op::Touch(_),
+            Op::Key {
+                code: 29,
+                down: false,
+                ..
+            }
+        ]
     ));
 
-    // What the service has not played when control ends is never played:
-    // a press and text still waiting are dropped, and the finger, which may
-    // have landed, is lifted where it is.
+    // What the service has not played when control ends is never played.
+    // The finger has landed; its lift and the text typed after it still
+    // wait, and are dropped: the finger is lifted where it is instead.
+    let press = |down| Input::Button {
+        button: Button::Left,
+        down,
+        drag_start: false,
+    };
+    backend
+        .input_in_context(&context, &Input::Move { x: 10, y: 10 })
+        .unwrap();
+    backend.input_in_context(&context, &press(true)).unwrap();
+    assert_eq!(phone.played(), [touch(TouchPhase::Down, 10.0, 10.0, 1)]);
     for event in [
-        Input::Move { x: 10, y: 10 },
-        Input::Button {
-            button: Button::Left,
-            down: true,
-            drag_start: false,
-        },
+        press(false),
         Input::Text {
             text: "late".into(),
         },
@@ -470,9 +480,12 @@ async fn a_viewer_watches_and_works_the_phone_over_a_relay() {
             &[Input::Move { x: 540, y: 1200 }, tap(true), tap(false)],
         )
         .unwrap();
+    // The lifts queued as the session began are nothing to a phone with
+    // no finger down.
     let mut played = Vec::new();
     until(|| {
-        played.extend(phone.played());
+        let lift = Op::Touch(Touch::cancel());
+        played.extend(phone.played().into_iter().filter(|op| *op != lift));
         played.len() >= 2
     })
     .await;

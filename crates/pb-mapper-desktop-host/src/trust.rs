@@ -158,19 +158,25 @@ pub struct KeyFile {
     pub purpose: &'static str,
 }
 impl KeyFile {
+    /// The key, made when `create` and there is none. A file that is not a
+    /// key opens nothing and never will, so a seal puts a new key in its
+    /// place: this sealer works again, and what the old file sealed, if it
+    /// sealed anything, is unreadable from then on rather than refused. A
+    /// file this user may not read is left as it is and refuses: it may be
+    /// their key again.
     fn key(&self, create: bool) -> Result<Option<[u8; 32]>> {
         match std::fs::read(&self.path) {
-            Ok(bytes) => {
-                let key = bytes
-                    .try_into()
-                    .map_err(|_| error("the key file is not a key"))?;
-                return Ok(Some(key));
+            Ok(bytes) => match <[u8; 32]>::try_from(bytes) {
+                Ok(key) => return Ok(Some(key)),
+                Err(_) if create => {}
+                Err(_) => return Err(error("the key file is not a key")),
+            },
+            Err(failure) if failure.kind() == io::ErrorKind::NotFound => {
+                if !create {
+                    return Ok(None);
+                }
             }
-            Err(failure) if failure.kind() == io::ErrorKind::NotFound => {}
             Err(failure) => return Err(failure),
-        }
-        if !create {
-            return Ok(None);
         }
         let mut key = [0; 32];
         ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut key)

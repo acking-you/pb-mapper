@@ -345,16 +345,16 @@ impl Injector for AndroidInput {
     /// What waits for the service is dropped, and what it already took is
     /// no longer wanted: a tap, a key or text queued while the service
     /// waited on the screen or on a touch must not play after the owner
-    /// took control back. A finger that may be down is lifted where it is,
-    /// as the first thing played after the cut; one that never landed
-    /// makes that lift nothing.
+    /// took control back. A finger may be down on the phone whatever was
+    /// queued last (its lift may be among what was just dropped), so one is
+    /// always lifted where it is, as the first thing played after the cut;
+    /// with none down the service makes nothing of that lift.
     fn cut(&mut self) {
-        let down = std::mem::take(&mut self.pressed) | self.scrolling.take().is_some();
+        self.pressed = false;
+        self.scrolling = None;
         self.piece = None;
         self.queue.cut();
-        if down {
-            let _ = self.queue.push(Op::Touch(Touch::cancel()));
-        }
+        let _ = self.queue.push(Op::Touch(Touch::cancel()));
     }
     fn key(&mut self, key: Key, down: bool) -> Result<()> {
         match self.keyboard.key(key, down) {
