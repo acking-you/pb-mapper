@@ -4,6 +4,23 @@ Rules for changing this repository. `CLAUDE.md` is a symlink to this file.
 [docs/architecture.md](docs/architecture.md) maps the code;
 [docs/README.md](docs/README.md) indexes the design docs.
 
+## Iron rules
+These two hold for every change, and a change that breaks either is not
+done.
+- **Core tests only.** A test exists only where it shows a core capability
+  working end to end, or is the one check of a decision that security or
+  compatibility rests on: a credential, token or certificate pin refused, a
+  wire format an older peer reads, a default every entry point shares.
+  Nothing else is written and nothing else is kept. Edge cases, wording,
+  helpers, layouts, timing, input matrices and a second test of what one
+  already shows are deleted, with the support code, fixtures and
+  dev-dependencies only they used. A bug fix adds a test only when the bug
+  was in one of those core paths.
+- **Crates first.** A subsystem, platform backend or reusable component is
+  a workspace crate of its own, never a `mod` grown inside an existing one
+  (the rule is under Rust). Code that is added is split that way before it
+  is merged, not after.
+
 ## Subagents
 - Run subagents, workflow agents and delegated sessions on a cheap, practical
   model (Claude Opus 5.5 rather than Claude Fable 5.2, for example) unless the
@@ -230,8 +247,10 @@ run.
   `python -m unittest discover -s scripts/release -p 'test_*.py'`.
 
 ## Testing
-- Cover core capabilities and real failure, state and security boundaries;
-  avoid wording, glue and repetitive input matrices.
+- Core tests only, the first iron rule: one test for each core capability,
+  end to end, and one for each security or compatibility decision. Before
+  writing a test, name the capability or the decision it is the check of;
+  if an existing test already is, write none.
 - Integration tests build their own relay and tunnels with `pb-mapper-testkit`
   and need no environment setup. Prefer keeping a bound socket over
   `reserve_addr`. Wait on readiness, not sleeps.
