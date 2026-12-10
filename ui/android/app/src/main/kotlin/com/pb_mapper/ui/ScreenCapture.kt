@@ -281,15 +281,16 @@ internal class ScreenCapture(
         try {
             val display = geometry()
             // With no encoder open the display is not mirrored: mirror it for
-            // this one picture, at its own size.
+            // this one picture, at its own size, and stop mirroring whatever
+            // becomes of the picture, a display that gave none included.
             val borrowed = !mirrored
-            if (borrowed) {
-                mirror(display.width, display.height)
-                // A screen that is off gives none: its picture is black.
-                val composed = awaitFrame(framesAtMirror)
-                check(composed || !screen.interactive) { "the display gave no picture" }
-            }
             try {
+                if (borrowed) {
+                    mirror(display.width, display.height)
+                    // A screen that is off gives none: its picture is black.
+                    val composed = awaitFrame(framesAtMirror)
+                    check(composed || !screen.interactive) { "the display gave no picture" }
+                }
                 val outWidth = width.coerceIn(1, MAX_STILL_SIDE)
                 val outHeight = height.coerceIn(1, MAX_STILL_SIDE)
                 // A new bitmap is black, which is what a dark screen shows.
