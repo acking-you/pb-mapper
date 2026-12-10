@@ -1,6 +1,7 @@
 //! The computers added for agents by invitation, kept sealed in a file of
-//! their own (Keychain on macOS, DPAPI on Windows); where nothing seals
-//! them they last for the session. While what seals them refuses (locked,
+//! their own (Keychain on macOS, DPAPI on Windows, a key in a file of the
+//! user's own on Linux); where nothing seals them they last for the
+//! session. While what seals them refuses (locked,
 //! denied), they are left as they are and no change is saved over them.
 
 use super::computers::refresh;
@@ -8,6 +9,7 @@ use super::live;
 use crate::ctl::Origin;
 use crate::error::{CtlError, ErrorCode};
 use crate::handle::PbMapperHandle;
+use pb_mapper::desktop::trust::Sealer as _;
 use pb_mapper_computer_gateway::{Computer, Reach, Source};
 use pb_mapper_core::timeout::RetryBackoff;
 use ring::rand::{SecureRandom, SystemRandom};
@@ -224,7 +226,14 @@ pub(super) async fn load(
     }
     let cu = Arc::clone(&handle.computer_use);
     let path = handle.state.lock().await.desktop_config_dir().join(FILE);
-    let read = crate::desktop::blocking(move || read_sealed(cu.sealer.as_deref(), &path)).await?;
+    let read = crate::desktop::blocking(move || {
+        let sealing = cu.seals.at(&path);
+        read_sealed(
+            sealing.as_ref().map(|sealing| sealing as SealerRef<'_>),
+            &path,
+        )
+    })
+    .await?;
     match read {
         Ok(computers) => added.computers = computers,
         Err(Unread::Unreadable) => {
@@ -258,7 +267,7 @@ pub(super) async fn refused(handle: &PbMapperHandle) -> bool {
 
 /// `computers` saved, where they are kept at all.
 async fn save(handle: &PbMapperHandle, computers: &[Entry]) -> Result<(), CtlError> {
-    if handle.computer_use.sealer.is_none() {
+    if !handle.computer_use.seals.any() {
         return Ok(());
     }
     let stored = Stored {
@@ -277,7 +286,7 @@ async fn save(handle: &PbMapperHandle, computers: &[Entry]) -> Result<(), CtlErr
     let cu = Arc::clone(&handle.computer_use);
     let path = handle.state.lock().await.desktop_config_dir().join(FILE);
     crate::desktop::blocking(move || {
-        let Some(sealer) = cu.sealer.as_deref() else {
+        let Some(sealer) = cu.seals.at(&path) else {
             return Ok(());
         };
         // Refused now as it may be on a read: the same answer, nothing saved.

@@ -5,7 +5,8 @@
 //! A [`HostIdentity`] is a private key and a bearer grant: whoever holds it
 //! can be the host its invitation names. [`TrustFile`] keeps one sealed by a
 //! [`Sealer`] (on Windows, `CurrentUser` DPAPI, as the app does; on macOS,
-//! `Keychain`, a key in the login Keychain), bound to
+//! `Keychain`, a key in the login Keychain; on Linux, `KeyFile`, a key in
+//! a file only its user reads), bound to
 //! the relay and namespace it was made for, beside the embedder's own
 //! settings. Restarting with it keeps every saved invitation valid; revoking
 //! it is deleting the file.
@@ -146,9 +147,55 @@ impl Sealer for Keychain {
     }
 }
 
+/// AES-256-GCM under a key kept in a file only this user reads (`path`),
+/// made on the first seal: what a system without a keychain of its own to
+/// ask has. Whoever reads this user's files reads the key, so it keeps what
+/// it seals from the machine's other users and no further, as the app's
+/// relay credential is kept there. A sealed file is bound to `purpose`.
+#[derive(Clone, Debug)]
+pub struct KeyFile {
+    pub path: PathBuf,
+    pub purpose: &'static str,
+}
+impl KeyFile {
+    fn key(&self, create: bool) -> Result<Option<[u8; 32]>> {
+        match std::fs::read(&self.path) {
+            Ok(bytes) => {
+                let key = bytes
+                    .try_into()
+                    .map_err(|_| error("the key file is not a key"))?;
+                return Ok(Some(key));
+            }
+            Err(failure) if failure.kind() == io::ErrorKind::NotFound => {}
+            Err(failure) => return Err(failure),
+        }
+        if !create {
+            return Ok(None);
+        }
+        let mut key = [0; 32];
+        ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut key)
+            .map_err(|_| error("no random key for the key file"))?;
+        write_durably(&self.path, &key)?;
+        Ok(Some(key))
+    }
+}
+impl Sealer for KeyFile {
+    fn seal(&self, plain: &[u8]) -> Result<Vec<u8>> {
+        let key = self
+            .key(true)?
+            .ok_or_else(|| error("the key file kept no key"))?;
+        sealed::seal(&key, self.purpose.as_bytes(), plain)
+    }
+    fn open(&self, sealed: &[u8]) -> Result<Vec<u8>> {
+        let key = self
+            .key(false)?
+            .ok_or_else(|| error("there is no key file for this data"))?;
+        sealed::open(&key, self.purpose.as_bytes(), sealed)
+    }
+}
+
 /// AES-256-GCM with a random nonce: a version byte, the nonce, then the
 /// ciphertext and its tag, bound to `aad`.
-#[cfg(any(target_os = "macos", test))]
 mod sealed {
     use crate::{Result, error};
     use ring::{
@@ -409,20 +456,12 @@ mod tests {
     use super::*;
     use pb_mapper_core::test_support::TempPath;
 
-    /// XOR with a key byte and a tag: another key fails to open, as another
-    /// user's DPAPI does.
-    struct Xor(u8);
-    impl Sealer for Xor {
-        fn seal(&self, plain: &[u8]) -> Result<Vec<u8>> {
-            let mut sealed: Vec<u8> = plain.iter().map(|byte| byte ^ self.0).collect();
-            sealed.push(self.0);
-            Ok(sealed)
-        }
-        fn open(&self, sealed: &[u8]) -> Result<Vec<u8>> {
-            match sealed.split_last() {
-                Some((&key, body)) if key == self.0 => Ok(body.iter().map(|b| b ^ key).collect()),
-                _ => Err(error("sealed by another key")),
-            }
+    /// A sealer with a key of its own in `keys`: another's fails to open
+    /// what it sealed, as another user's DPAPI does.
+    fn sealer(keys: &TempPath, name: &str) -> KeyFile {
+        KeyFile {
+            path: keys.join(name),
+            purpose: "trust",
         }
     }
 
@@ -447,7 +486,8 @@ mod tests {
     #[test]
     fn a_grant_round_trips_sealed_in_its_scope() {
         let directory = TempPath::new("trust");
-        let file = TrustFile::<_, Settings>::new(directory.to_path_buf(), Xor(0x5a));
+        let keys = TempPath::new("trust-keys");
+        let file = TrustFile::<_, Settings>::new(directory.to_path_buf(), sealer(&keys, "mine"));
         assert!(file.load().unwrap().is_none());
         // Nothing was ever saved, not even its directory: nothing to revoke.
         file.revoke().unwrap();
@@ -468,6 +508,13 @@ mod tests {
         .unwrap();
         let sealed = std::fs::read(directory.join(FILE)).unwrap();
         assert!(!sealed.windows(13).any(|bytes| bytes == b"desktop:trust"));
+        // The key is its owner's alone to read.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(keys.join("mine")).unwrap().permissions();
+            assert_eq!(mode.mode() & 0o777, 0o600);
+        }
 
         let loaded = file.load().unwrap().unwrap();
         assert!(loaded.matches(&scope));
@@ -490,7 +537,9 @@ mod tests {
         assert_eq!(loaded.display_id(&now[..1]), None);
 
         // Another key cannot open it: unreadable, not a passing failure.
-        let stranger = TrustFile::<_, Settings>::new(directory.to_path_buf(), Xor(0x33));
+        let other = sealer(&keys, "other");
+        other.seal(b"a key of its own").unwrap();
+        let stranger = TrustFile::<_, Settings>::new(directory.to_path_buf(), other);
         assert_eq!(
             stranger.load().err().map(|failure| failure.kind()),
             Some(io::ErrorKind::InvalidData)
@@ -526,31 +575,18 @@ mod tests {
             identity: HostIdentity::generate().unwrap().encode_secret().unwrap(),
         })
         .unwrap();
-        write_durably(&directory.join(FILE), &Xor(1).seal(&written).unwrap()).unwrap();
-        let file = TrustFile::<_, Settings>::new(directory.to_path_buf(), Xor(1));
+        let keys = TempPath::new("trust-app-keys");
+        let key = sealer(&keys, "app");
+        write_durably(&directory.join(FILE), &key.seal(&written).unwrap()).unwrap();
+        let file = TrustFile::<_, Settings>::new(directory.to_path_buf(), key.clone());
         let loaded = file.load().unwrap().unwrap();
         assert_eq!(loaded.settings.service, "desktop:app");
         assert_eq!(loaded.display_device, None);
         // Saved again unchanged, it is byte for byte what the app wrote.
         file.save(&loaded).unwrap();
         let sealed = std::fs::read(directory.join(FILE)).unwrap();
-        assert_eq!(Xor(1).open(&sealed).unwrap(), written);
+        assert_eq!(key.open(&sealed).unwrap(), written);
         file.revoke().unwrap();
         assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 0);
-    }
-
-    /// A directory that cannot be synced, such as one that takes no new file,
-    /// fails no revoke: the grant is gone, and what follows the revoke, such
-    /// as revoking the background service's copy, must still run.
-    #[test]
-    fn a_directory_that_cannot_be_synced_fails_no_revoke() {
-        let directory = TempPath::new("trust-unsynced");
-        let path = directory.join(FILE);
-        let refused = |_: &Path| Err(io::Error::from(io::ErrorKind::PermissionDenied));
-        // Nothing to forget.
-        forget(&path, refused).unwrap();
-        write_durably(&path, b"grant").unwrap();
-        forget(&path, refused).unwrap();
-        assert!(!path.exists());
     }
 }

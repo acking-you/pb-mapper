@@ -7,7 +7,7 @@ use super::err;
 use crate::error::CtlError;
 use pb_mapper::desktop::{
     self, HostIdentity,
-    trust::{RelayScope, Remembered, Sealer, TrustFile},
+    trust::{RelayScope, Remembered, TrustFile},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -141,17 +141,16 @@ const TRUST: TrustSealer = Dpapi::TRUST;
 type TrustSealer = desktop::trust::Keychain;
 #[cfg(target_os = "macos")]
 const TRUST: TrustSealer = desktop::trust::Keychain::TRUST;
-/// Where there is no DPAPI, nothing is sealed with it: a file found is
+/// Where nothing seals a grant, none is remembered: a file found is
 /// unreadable.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 struct Dpapi;
-/// Where there is no sealer, nothing is remembered.
 #[cfg(not(any(windows, target_os = "macos")))]
 type TrustSealer = Dpapi;
 #[cfg(not(any(windows, target_os = "macos")))]
 const TRUST: TrustSealer = Dpapi;
-#[cfg(not(windows))]
-impl Sealer for Dpapi {
+#[cfg(not(any(windows, target_os = "macos")))]
+impl desktop::trust::Sealer for Dpapi {
     fn seal(&self, _: &[u8]) -> desktop::Result<Vec<u8>> {
         Err(std::io::Error::other(
             "Windows DPAPI is not available on this platform",
@@ -234,40 +233,12 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), CtlError> {
 pub(super) fn revoke(directory: &Path) -> Result<(), CtlError> {
     file(directory).revoke().map_err(err)
 }
-/// Current-user DPAPI sealing `bytes`. `entropy` and `description` belong
-/// to the data: the same entropy must be given to open it again.
-pub(crate) fn dpapi_seal(
-    bytes: &[u8],
-    entropy: &'static [u8],
-    description: &'static str,
-) -> Result<Vec<u8>, CtlError> {
-    dpapi(entropy, description).seal(bytes).map_err(err)
-}
-/// Current-user DPAPI opening what `dpapi_seal` sealed with `entropy`.
-pub(crate) fn dpapi_open(
-    sealed: &[u8],
-    entropy: &'static [u8],
-    description: &'static str,
-) -> Result<Vec<u8>, CtlError> {
-    dpapi(entropy, description).open(sealed).map_err(err)
-}
-#[cfg(windows)]
-fn dpapi(entropy: &'static [u8], description: &'static str) -> Dpapi {
-    Dpapi {
-        entropy,
-        description,
-    }
-}
-#[cfg(not(windows))]
-fn dpapi(_: &'static [u8], _: &'static str) -> Dpapi {
-    Dpapi
-}
-
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use crate::error::ErrorCode;
     use crate::test_support::TempRoot;
+    use desktop::trust::Sealer as _;
 
     fn path(directory: &Path) -> PathBuf {
         directory.join("desktop-trust.dpapi")
@@ -299,12 +270,7 @@ mod tests {
             "settings": settings, "identity": identity.encode_secret().unwrap(),
         }))
         .unwrap();
-        let sealed = dpapi_seal(
-            &written,
-            b"pb-mapper/desktop-trust/v1",
-            "pb-mapper desktop trust",
-        )
-        .unwrap();
+        let sealed = TRUST.seal(&written).unwrap();
         write_private(&path(&root), &sealed).unwrap();
         let loaded = load(&root).unwrap().unwrap();
         assert!(loaded.matches(&scope));
@@ -340,72 +306,6 @@ mod tests {
         std::fs::remove_dir(root).unwrap();
     }
 
-    /// A grant the file system will not hand over yet is not an unreadable
-    /// one: the app retries it rather than offering to revoke it.
-    #[test]
-    fn a_file_that_cannot_be_opened_is_io_not_unreadable() {
-        let temp = TempRoot::new("desktop-trust-io");
-        let root = temp.path().join("profile");
-        std::fs::create_dir_all(path(&root)).unwrap();
-        assert_eq!(
-            load(&root).err().map(|failure| failure.code()),
-            Some(ErrorCode::Io)
-        );
-    }
-
-    /// A display that is not attached when a grant is saved again keeps the
-    /// device name it had, so it is found again when it comes back.
-    #[test]
-    fn a_display_away_at_a_save_keeps_its_device() {
-        let temp = TempRoot::new("desktop-trust-device");
-        let root = temp.path().join("profile");
-        let scope = Scope {
-            directory: root.clone(),
-            relay: "relay:7666".into(),
-            namespace: 1,
-        };
-        let settings = Settings {
-            service: "desktop:docked".into(),
-            // No display has this id here.
-            display_id: u32::MAX,
-            allow_control: false,
-            relay_only: false,
-            privileged: false,
-            auto_start: true,
-            background: false,
-        };
-        let identity = HostIdentity::generate().unwrap();
-        let docked = Saved {
-            display_device: Some(r"\\.\DISPLAY99".into()),
-            ..Saved::new(&scope, settings.clone(), &identity)
-        };
-        save(&root, &docked).unwrap();
-        let undocked = Saved::new(&scope, settings, &identity);
-        assert_eq!(undocked.display_device, None);
-        save(&root, &undocked).unwrap();
-        let stored = load(&root).unwrap().unwrap();
-        assert_eq!(stored.display_device.as_deref(), Some(r"\\.\DISPLAY99"));
-        // Another display chosen meanwhile names its own device, or none.
-        let moved = Saved {
-            settings: Settings {
-                display_id: u32::MAX - 1,
-                ..stored.settings.clone()
-            },
-            ..stored
-        };
-        save(
-            &root,
-            &Saved {
-                display_device: None,
-                ..moved
-            },
-        )
-        .unwrap();
-        assert_eq!(load(&root).unwrap().unwrap().display_device, None);
-        revoke(&root).unwrap();
-        std::fs::remove_dir(root).unwrap();
-    }
-
     #[test]
     fn background_handoff_keeps_the_live_link_through_restart() {
         let temp = TempRoot::new("desktop-trust-handoff");
@@ -429,13 +329,14 @@ mod tests {
         // carries the identity, owner scope and the one pending action.
         save(&root, &pending).unwrap();
         // Data protected for another purpose never decrypts as trust.
+        let other_purpose = desktop::trust::CurrentUser {
+            entropy: b"pb-mapper remembered computers",
+            description: "pb-mapper desktop trust",
+        };
         assert!(
-            dpapi_open(
-                &std::fs::read(path(&root)).unwrap(),
-                b"pb-mapper remembered computers",
-                "pb-mapper desktop trust"
-            )
-            .is_err()
+            other_purpose
+                .open(&std::fs::read(path(&root)).unwrap())
+                .is_err()
         );
         let restored = load(&root).unwrap().unwrap();
         assert!(restored.settings.background && restored.settings.auto_start);

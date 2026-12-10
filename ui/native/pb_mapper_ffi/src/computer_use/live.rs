@@ -23,6 +23,57 @@ pub(super) const HOST_SUPPORTED: bool = cfg!(any(target_os = "macos", windows));
 /// A sealer the added computers are kept under, where there is one.
 pub(super) type BoxedSealer = Box<dyn Sealer + Send + Sync>;
 
+/// What keeps the added computers sealed. With neither, nothing does, and
+/// they last for the session.
+pub(super) struct Seals {
+    /// The system's own sealer: the login Keychain, DPAPI.
+    system: Option<BoxedSealer>,
+    /// Without one, a key in a file of the user's own beside them: Linux
+    /// has no keychain to count on.
+    key_file: bool,
+}
+
+impl Seals {
+    /// Whether anything seals them.
+    pub(super) fn any(&self) -> bool {
+        self.system.is_some() || self.key_file
+    }
+
+    /// The sealer of the computers kept at `path`.
+    pub(super) fn at(&self, path: &std::path::Path) -> Option<Sealing<'_>> {
+        if let Some(system) = &self.system {
+            return Some(Sealing::System(system.as_ref()));
+        }
+        self.key_file.then(|| {
+            Sealing::KeyFile(pb_mapper::desktop::trust::KeyFile {
+                path: path.with_extension("key"),
+                purpose: "pb-mapper computer use",
+            })
+        })
+    }
+}
+
+/// One of [`Seals`], for one file.
+pub(super) enum Sealing<'a> {
+    System(&'a (dyn Sealer + Send + Sync)),
+    KeyFile(pb_mapper::desktop::trust::KeyFile),
+}
+
+impl Sealer for Sealing<'_> {
+    fn seal(&self, plain: &[u8]) -> pb_mapper::desktop::Result<Vec<u8>> {
+        match self {
+            Self::System(sealer) => sealer.seal(plain),
+            Self::KeyFile(key) => key.seal(plain),
+        }
+    }
+    fn open(&self, sealed: &[u8]) -> pb_mapper::desktop::Result<Vec<u8>> {
+        match self {
+            Self::System(sealer) => sealer.open(sealed),
+            Self::KeyFile(key) => key.open(sealed),
+        }
+    }
+}
+
 /// What status shows of the host and the gateway, kept current by every
 /// change so that a status read never waits for one under way.
 #[derive(Clone, Default, PartialEq)]
@@ -92,43 +143,60 @@ pub(crate) struct ComputerUse {
     pub(super) this: parking_lot::Mutex<Option<Computer>>,
     /// The gateway's token, once read or made.
     pub(super) token: parking_lot::Mutex<Option<String>>,
-    /// Seals the added computers: none where nothing seals (Linux), and
-    /// they last for the session.
-    pub(super) sealer: Option<BoxedSealer>,
+    /// Seals the added computers; where nothing does, they last for the
+    /// session.
+    pub(super) seals: Seals,
 }
 
 impl Default for ComputerUse {
     fn default() -> Self {
-        Self::with_sealer(platform_sealer())
+        Self::sealed_by(platform_seals())
     }
 }
 
 /// The login Keychain's key, only this app's.
 #[cfg(target_os = "macos")]
-fn platform_sealer() -> Option<BoxedSealer> {
-    Some(Box::new(pb_mapper::desktop::trust::Keychain {
-        service: "pb-mapper computer use",
-        account: "v1",
-    }))
+fn platform_seals() -> Seals {
+    Seals {
+        system: Some(Box::new(pb_mapper::desktop::trust::Keychain {
+            service: "pb-mapper computer use",
+            account: "v1",
+        })),
+        key_file: false,
+    }
 }
 
 /// Current-user DPAPI under computer use's own entropy.
 #[cfg(windows)]
-fn platform_sealer() -> Option<BoxedSealer> {
-    Some(Box::new(pb_mapper::desktop::trust::CurrentUser {
-        entropy: b"pb-mapper/computer-use/v1",
-        description: "pb-mapper computer use",
-    }))
+fn platform_seals() -> Seals {
+    Seals {
+        system: Some(Box::new(pb_mapper::desktop::trust::CurrentUser {
+            entropy: b"pb-mapper/computer-use/v1",
+            description: "pb-mapper computer use",
+        })),
+        key_file: false,
+    }
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
-fn platform_sealer() -> Option<BoxedSealer> {
-    None
+fn platform_seals() -> Seals {
+    Seals {
+        system: None,
+        key_file: cfg!(target_os = "linux"),
+    }
 }
 
 impl ComputerUse {
     /// With `sealer` keeping the added computers, or none.
+    #[cfg(test)]
     pub(crate) fn with_sealer(sealer: Option<BoxedSealer>) -> Self {
+        Self::sealed_by(Seals {
+            system: sealer,
+            key_file: false,
+        })
+    }
+
+    fn sealed_by(seals: Seals) -> Self {
         Self {
             fleet: Arc::new(Fleet::new()),
             host: Default::default(),
@@ -139,7 +207,7 @@ impl ComputerUse {
             view: Default::default(),
             this: Default::default(),
             token: Default::default(),
-            sealer,
+            seals,
         }
     }
 
@@ -237,7 +305,7 @@ pub(super) async fn status(handle: &PbMapperHandle) -> Value {
     let (host_error, host_error_code) = failure(view.host.error.as_ref());
     let (gateway_error, gateway_error_code) = failure(view.gateway.error.as_ref());
     json!({
-        "supported": {"host": HOST_SUPPORTED, "gateway": true, "remember": cu.sealer.is_some()},
+        "supported": {"host": HOST_SUPPORTED, "gateway": true, "remember": cu.seals.any()},
         "host": {
             "enabled": settings.host,
             "running": view.host.running,

@@ -1,25 +1,23 @@
 //! Remembered computers, the viewer's side: who this computer reconnects to
 //! without pasting an invitation again. One encrypted file per profile keeps
-//! each computer's invitation beside what the UI shows of it. Windows seals
-//! it with current-user DPAPI. Android seals it with AES-256-GCM under a data
-//! key that an Android Keystore key wraps (`ComputerKeystore.kt`); Dart
-//! unwraps it and unlocks the vault once per process. Other platforms cannot
-//! remember computers.
+//! each computer's invitation beside what the UI shows of it. A computer
+//! seals it with its system's own sealer: current-user DPAPI on Windows, a
+//! key in the login Keychain on macOS, and on Linux, which has no keychain
+//! to count on, a key in a file only its user reads. Android seals it with
+//! AES-256-GCM under a data key that an Android Keystore key wraps
+//! (`ComputerKeystore.kt`); Dart unwraps it and unlocks the vault once per
+//! process. iOS cannot remember computers yet.
 //!
 //! Invitations never return to Dart: a record crosses without one, a computer
 //! is remembered from the live session, which already passed its certificate
 //! pin, and `connect` resolves an id here. Nothing logs an invitation.
 use crate::{
-    desktop::{
-        Connected,
-        trust::{dpapi_open, dpapi_seal, write_private},
-        valid_max_fps,
-    },
+    desktop::{Connected, trust::write_private, valid_max_fps},
     error::CtlError,
     handle::PbMapperHandle,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use pb_mapper::desktop::{Invitation, QualityPreset, Resolution};
+use pb_mapper::desktop::{Invitation, QualityPreset, Resolution, trust::Sealer};
 use ring::{
     aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey},
     rand::{SecureRandom, SystemRandom},
@@ -29,6 +27,7 @@ use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
     sync::LazyLock,
+    time::{Duration, Instant},
 };
 
 const MAX_COMPUTERS: usize = 50;
@@ -38,30 +37,76 @@ const KEY_LIMIT: u64 = 1024;
 /// 2: a resolution is written only when chosen, and a remembered "fit
 /// local" display mode may be. Version 1 is read, never written.
 const VERSION: u32 = 2;
-const DPAPI_FILE: &str = "desktop-computers.dpapi";
+/// What a system's sealer keeps: named for DPAPI on Windows, where the app
+/// has always written it.
+const SEALER_FILE: &str = if cfg!(windows) {
+    "desktop-computers.dpapi"
+} else {
+    "desktop-computers.sealed"
+};
 const SEALED_FILE: &str = "desktop-computers.bin";
 const KEY_FILE: &str = "desktop-computers.key";
-const ENTROPY: &[u8] = b"pb-mapper remembered computers";
-const DESCRIPTION: &str = "pb-mapper remembered computers";
+/// What the system's sealer seals them as: DPAPI's entropy and description,
+/// the Keychain item's service, the key file's purpose.
+#[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
+const PURPOSE: &str = "pb-mapper remembered computers";
 const AAD: &[u8] = b"pb-mapper/computers/1";
 const UNSUPPORTED: &str = "remembering computers is not supported here";
+/// What a sealer seals to show that it works now.
+const PROBE: &[u8] = b"pb-mapper remembered computers";
+/// After a sealer refused (a Keychain that is locked, or its owner said
+/// no), it is not asked again for this long: each ask may put a prompt
+/// before the owner.
+const REFUSED_WAIT: Duration = Duration::from_secs(30);
+
+type BoxedSealer = Box<dyn Sealer + Send + Sync>;
 
 /// One process, one vault, decrypted for the process's lifetime once opened.
 static VAULT: LazyLock<parking_lot::Mutex<Option<Vault>>> = LazyLock::new(Default::default);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum Platform {
-    Dpapi,
+    /// A sealer of the system's, made for the vault's directory.
+    Sealer(fn(&Path) -> Option<BoxedSealer>),
     Keystore,
     Unsupported,
 }
-const PLATFORM: Platform = if cfg!(windows) {
-    Platform::Dpapi
+const PLATFORM: Platform = if cfg!(any(windows, target_os = "macos", target_os = "linux")) {
+    Platform::Sealer(system_sealer)
 } else if cfg!(target_os = "android") {
     Platform::Keystore
 } else {
     Platform::Unsupported
 };
+
+/// Current-user DPAPI under the vault's own entropy.
+#[cfg(windows)]
+fn system_sealer(_: &Path) -> Option<BoxedSealer> {
+    Some(Box::new(pb_mapper::desktop::trust::CurrentUser {
+        entropy: PURPOSE.as_bytes(),
+        description: PURPOSE,
+    }))
+}
+/// The login Keychain's key, only this app's.
+#[cfg(target_os = "macos")]
+fn system_sealer(_: &Path) -> Option<BoxedSealer> {
+    Some(Box::new(pb_mapper::desktop::trust::Keychain {
+        service: PURPOSE,
+        account: "v1",
+    }))
+}
+/// A key in a file of the user's own, beside the vault.
+#[cfg(target_os = "linux")]
+fn system_sealer(directory: &Path) -> Option<BoxedSealer> {
+    Some(Box::new(pb_mapper::desktop::trust::KeyFile {
+        path: directory.join("desktop-computers.secret"),
+        purpose: PURPOSE,
+    }))
+}
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+fn system_sealer(_: &Path) -> Option<BoxedSealer> {
+    None
+}
 
 #[derive(Deserialize)]
 #[serde(tag = "op", deny_unknown_fields)]
@@ -211,8 +256,8 @@ struct Computer {
 }
 
 enum Protection {
-    /// Windows: current-user DPAPI.
-    Dpapi,
+    /// The system's sealer: DPAPI, the login Keychain or a key file.
+    Sealer(BoxedSealer),
     /// AES-256-GCM under the data key the Keystore wraps.
     Sealed(Box<LessSafeKey>),
 }
@@ -222,6 +267,8 @@ struct Vault {
     protection: Protection,
     /// Read and decrypted on first use.
     computers: Option<Vec<Computer>>,
+    /// When the sealer last refused, while it is not asked again.
+    refused: Option<Instant>,
 }
 impl Vault {
     fn new(directory: &Path, protection: Protection) -> Self {
@@ -229,12 +276,13 @@ impl Vault {
             directory: directory.to_owned(),
             protection,
             computers: None,
+            refused: None,
         }
     }
 
     fn path(&self) -> PathBuf {
         self.directory.join(match self.protection {
-            Protection::Dpapi => DPAPI_FILE,
+            Protection::Sealer(_) => SEALER_FILE,
             Protection::Sealed(_) => SEALED_FILE,
         })
     }
@@ -247,11 +295,20 @@ impl Vault {
         Ok(self.computers.insert(computers))
     }
 
-    fn read(&self) -> Result<Vec<Computer>, CtlError> {
+    fn read(&mut self) -> Result<Vec<Computer>, CtlError> {
+        if self.refused.is_some_and(|at| at.elapsed() < REFUSED_WAIT) {
+            return Err(refused());
+        }
+        self.refused = None;
         let Some(sealed) = read_limited(&self.path(), LIMIT)? else {
             return Ok(Vec::new());
         };
-        decode(&self.open(sealed)?)
+        let plain = self.open(sealed).inspect_err(|failure| {
+            if failure.code() == crate::error::ErrorCode::VaultUnavailable {
+                self.refused = Some(Instant::now());
+            }
+        })?;
+        decode(&plain)
     }
 
     /// Writes `computers`, and only then keeps them: a failed write changes
@@ -265,16 +322,29 @@ impl Vault {
 
     fn seal(&self, plain: Vec<u8>) -> Result<Vec<u8>, CtlError> {
         match &self.protection {
-            Protection::Dpapi => dpapi_seal(&plain, ENTROPY, DESCRIPTION),
+            Protection::Sealer(sealer) => sealer.seal(&plain).map_err(|failure| {
+                tracing::warn!(event = "remembered_computers_not_sealed", %failure);
+                refused()
+            }),
             Protection::Sealed(key) => seal_under(key, AAD, plain),
         }
     }
 
+    /// What the sealer opens of `sealed`. A sealer that fails is asked to
+    /// seal something of its own: one that can was given a file it will
+    /// never open (another user's, another key's, a damaged one), which is
+    /// unreadable and can only be reset; one that cannot is refusing for now
+    /// (a locked Keychain, an owner who said no), and nothing is reset
+    /// over what it may open later.
     fn open(&self, sealed: Vec<u8>) -> Result<Vec<u8>, CtlError> {
         match &self.protection {
-            Protection::Dpapi => {
-                dpapi_open(&sealed, ENTROPY, DESCRIPTION).map_err(|_| unreadable())
-            }
+            Protection::Sealer(sealer) => sealer.open(&sealed).map_err(|_| {
+                if sealer.seal(PROBE).is_ok() {
+                    unreadable()
+                } else {
+                    refused()
+                }
+            }),
             Protection::Sealed(key) => open_under(key, AAD, sealed),
         }
     }
@@ -403,7 +473,7 @@ impl BesideVault<'_> {
             .filter(|vault| vault.directory == self.directory)?;
         match &vault.protection {
             Protection::Sealed(key) => Some(body(key)),
-            Protection::Dpapi => None,
+            Protection::Sealer(_) => None,
         }
     }
 
@@ -418,6 +488,12 @@ impl BesideVault<'_> {
 
 fn unreadable() -> CtlError {
     CtlError::protocol("the remembered computers cannot be read")
+}
+
+fn refused() -> CtlError {
+    CtlError::vault_unavailable(
+        "the remembered computers cannot be opened now: this computer's keychain refused (locked, or access denied)",
+    )
 }
 
 /// `{"version":2,"computers":[{…record, "invitation":"pbd1.…"}]}`.
@@ -488,7 +564,7 @@ fn read_limited(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, CtlError> {
 
 fn support(platform: Platform) -> Value {
     match platform {
-        Platform::Dpapi => json!({"available": true, "keystore": false}),
+        Platform::Sealer(_) => json!({"available": true, "keystore": false}),
         Platform::Keystore => json!({"available": true, "keystore": true}),
         Platform::Unsupported => {
             json!({"available": false, "reason": UNSUPPORTED, "keystore": false})
@@ -501,12 +577,13 @@ fn support(platform: Platform) -> Value {
 /// or not it is gone; on Android the data key stays installed.
 fn reset(slot: &mut Option<Vault>, directory: &Path, platform: Platform) -> Result<(), CtlError> {
     let file = match platform {
-        Platform::Dpapi => DPAPI_FILE,
+        Platform::Sealer(_) => SEALER_FILE,
         Platform::Keystore => SEALED_FILE,
         Platform::Unsupported => return Err(CtlError::invalid_argument(UNSUPPORTED)),
     };
     if let Some(vault) = slot.as_mut() {
         vault.computers = None;
+        vault.refused = None;
     }
     match std::fs::remove_file(directory.join(file)) {
         Ok(()) => tracing::warn!("remembered computers were reset"),
@@ -524,14 +601,16 @@ fn open<'a>(
 ) -> Result<&'a mut Vault, CtlError> {
     match platform {
         Platform::Unsupported => return Err(CtlError::invalid_argument(UNSUPPORTED)),
-        Platform::Dpapi
+        Platform::Sealer(sealer)
             if slot
                 .as_ref()
                 .is_none_or(|vault| vault.directory != directory) =>
         {
-            *slot = Some(Vault::new(directory, Protection::Dpapi));
+            let sealer =
+                sealer(directory).ok_or_else(|| CtlError::invalid_argument(UNSUPPORTED))?;
+            *slot = Some(Vault::new(directory, Protection::Sealer(sealer)));
         }
-        Platform::Dpapi | Platform::Keystore => {}
+        Platform::Sealer(_) | Platform::Keystore => {}
     }
     slot.as_mut()
         .filter(|vault| vault.directory == directory)
@@ -573,7 +652,7 @@ fn apply(
     request: Request,
 ) -> Result<Value, CtlError> {
     let keystore = || {
-        (platform == Platform::Keystore)
+        matches!(platform, Platform::Keystore)
             .then_some(())
             .ok_or_else(|| CtlError::invalid_argument("this platform keeps no vault key"))
     };
@@ -942,31 +1021,68 @@ mod tests {
         assert_eq!(listed, json!([]));
     }
 
-    /// DPAPI that can no longer open the file, as after a restored profile
-    /// or a password reset, is a vault no op can read; only a reset leaves.
+    /// A key of the user's own beside the vault, as Linux keeps one.
+    fn key_file(directory: &Path) -> Option<BoxedSealer> {
+        Some(Box::new(pb_mapper::desktop::trust::KeyFile {
+            path: directory.join("vault.key"),
+            purpose: PURPOSE,
+        }))
+    }
+
+    /// A computer remembers under its system's sealer with nothing to
+    /// unlock: what is remembered is there for the next process, sealed, and
+    /// a vault whose key is gone, as after a restored profile, is one no op
+    /// reads; only a reset leaves.
     #[test]
-    fn an_unreadable_dpapi_vault_can_be_reset() {
-        let temp = TempRoot::new("desktop-computers-reset");
+    fn a_computers_own_sealer_remembers_across_processes() {
+        let temp = TempRoot::new("desktop-computers-sealer");
         let directory = temp.path().join("profile");
-        std::fs::create_dir_all(&directory).unwrap();
-        std::fs::write(directory.join(DPAPI_FILE), b"sealed for someone else").unwrap();
-        let mut slot = None;
-        let mut run = |op: &str| {
-            apply(
-                &mut slot,
-                &directory,
-                Platform::Dpapi,
-                None,
-                request(json!({"op": op})),
-            )
+        let platform = Platform::Sealer(key_file);
+        let current = Connected {
+            invitation: HostIdentity::generate()
+                .unwrap()
+                .invitation("desktop:office".into())
+                .unwrap(),
+            relay: "relay-a:7666".into(),
+            namespace: 9,
+        };
+        let fingerprint = current.invitation.short_fingerprint();
+        let id = "0123456789abcdef0123456789abcdef";
+        let list = |slot: &mut Option<Vault>| {
+            let listing = request(json!({"op": "computers_list"}));
+            apply(slot, &directory, platform, None, listing)
         };
 
-        assert_eq!(
-            run("computers_list").unwrap_err().code(),
-            ErrorCode::Protocol
+        let mut slot = None;
+        assert_eq!(support(platform)["available"], true);
+        let remembering = remember(id, "desktop:office", &fingerprint);
+        apply(
+            &mut slot,
+            &directory,
+            platform,
+            Some(current.clone()),
+            remembering,
+        )
+        .unwrap();
+        let sealed = std::fs::read(directory.join(SEALER_FILE)).unwrap();
+        let secret = current.invitation.encode();
+        assert!(
+            !sealed
+                .windows(secret.len())
+                .any(|bytes| bytes == secret.as_bytes())
         );
-        run("computers_reset").unwrap();
-        assert_eq!(run("computers_list").unwrap(), json!([]));
-        assert!(!directory.join(DPAPI_FILE).exists());
+
+        // The next process finds it, with nothing to unlock.
+        let mut next = None;
+        assert_eq!(list(&mut next).unwrap()[0]["name"], "Office");
+        let found = lookup(&mut next, &directory, platform, id).unwrap();
+        assert_eq!(found.unwrap().encode(), secret);
+
+        std::fs::remove_file(directory.join("vault.key")).unwrap();
+        let mut lost = None;
+        assert_eq!(list(&mut lost).unwrap_err().code(), ErrorCode::Protocol);
+        let reset = request(json!({"op": "computers_reset"}));
+        apply(&mut lost, &directory, platform, None, reset).unwrap();
+        assert_eq!(list(&mut lost).unwrap(), json!([]));
     }
 }
