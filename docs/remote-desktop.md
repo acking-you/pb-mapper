@@ -1795,10 +1795,17 @@ keyframe.
 - With no encoder open, and while every viewer is paused, the service does
   not mirror the display at all, which costs the phone nothing meanwhile; a
   resume mirrors it again, and thread C's keyframe follows.
+- A picture the display composed and nobody drew waits in the texture's
+  queue, and Android replaces a waiting picture with each newer one without
+  announcing it. So before the display is mirrored again, the service takes
+  a waiting picture out (`ScreenCapture.mirror`): the first picture of the
+  new mirroring is then announced, which a still waits for and thread C
+  starts on.
 - A still, for a viewer without a decoder and for an agent's fallback, is
   the same texture drawn into a framebuffer and read back as a JPEG
   (`AndroidStill`, quality 80, at most 4096 a side); with no encoder open
-  the service mirrors the display for that one picture.
+  the service mirrors the display for that one picture, and stops mirroring
+  whether or not a picture came.
 
 **Input.** The injector waits for nothing: every op is queued, and the
 accessibility service's input worker plays it with Android's gestures,

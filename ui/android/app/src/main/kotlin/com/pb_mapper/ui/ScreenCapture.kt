@@ -336,8 +336,13 @@ internal class ScreenCapture(
         virtualDisplay.resize(width, height, geometry().densityDpi)
         // Set again even when it was set: Android then composes the display
         // anew, which is the first picture of whoever asked.
-        framesAtMirror = frames.get()
         virtualDisplay.surface = null
+        // A picture still waiting in the texture's queue is taken out first.
+        // Android replaces a waiting picture with each newer one and says
+        // nothing of it, so with one left over from before, no picture of
+        // this mirroring would ever be heard of ([arrived]).
+        texture.updateTexImage()
+        framesAtMirror = frames.get()
         virtualDisplay.surface = surface
         mirrored = true
     }
