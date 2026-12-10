@@ -1,7 +1,7 @@
 package com.pb_mapper.ui
 
 /**
- * The natives of `phone_probe.rs`: a viewer and an agent against this phone,
+ * The natives of `pb-mapper-phone-probe`: a viewer and an agent against this phone,
  * played inside the app, for the emulator job's end-to-end test
  * (`PhoneEndToEndTest`). Only in the app's debug build, and only a library
  * built with `--features phone-probe` has them: calling one of another

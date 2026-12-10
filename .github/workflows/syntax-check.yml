@@ -116,7 +116,7 @@ jobs:
               # The Android app's hosts: the bridge its services drain, and
               # the computer-use host over it, which only the Android build
               # of the FFI compiles as a host's backend.
-              crates/pb-mapper-android-bridge/*|crates/pb-mapper-computer-android/*|crates/pb-mapper-computer-host/*|crates/pb-mapper-computer-backend/*|crates/pb-mapper-computer-shell/*|crates/pb-mapper-computer-proto/*) rust=true; android=true ;;
+              crates/pb-mapper-android-bridge/*|crates/pb-mapper-android-jni/*|crates/pb-mapper-phone-probe/*|crates/pb-mapper-computer-android/*|crates/pb-mapper-computer-host/*|crates/pb-mapper-computer-backend/*|crates/pb-mapper-computer-shell/*|crates/pb-mapper-computer-proto/*) rust=true; android=true ;;
               crates/*|src/*|tests/*|examples/*) rust=true ;;
               # The addon is built from this workspace, and `bun run
               # build:release` consumes the root `release-node` profile — a
@@ -480,7 +480,7 @@ jobs:
   # back through the app's GL. PhoneEndToEndTest shares the emulator's
   # screen, with the consent and the accessibility service given over the
   # shell, and plays a viewer and an agent against it inside the app
-  # (phone_probe.rs, behind the phone-probe feature this job alone builds
+  # (pb-mapper-phone-probe, behind the phone-probe feature this job alone builds
   # with): thread C, the bridge, the JNI, the two services, Android's
   # capture, encoder, gestures and keyboard. The emulator's encoder is
   # Android's software one and its GPU a software one too, so this says

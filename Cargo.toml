@@ -24,6 +24,7 @@ expect_used = "deny"
 
 [workspace.dependencies]
 pb-mapper-android-bridge = { path = "crates/pb-mapper-android-bridge", version = "0.17.0" }
+pb-mapper-android-jni = { path = "crates/pb-mapper-android-jni" }
 pb-mapper-auth = { path = "crates/pb-mapper-auth", version = "0.17.0" }
 pb-mapper-timing-wheel = { path = "crates/pb-mapper-timing-wheel", version = "0.17.0" }
 # Defaults off: the FFI turns port mapping on per target (not on iOS).
@@ -42,6 +43,7 @@ pb-mapper-computer-proto = { path = "crates/pb-mapper-computer-proto" }
 pb-mapper-computer-host = { path = "crates/pb-mapper-computer-host" }
 pb-mapper-computer-agent = { path = "crates/pb-mapper-computer-agent" }
 pb-mapper-computer-android = { path = "crates/pb-mapper-computer-android" }
+pb-mapper-phone-probe = { path = "crates/pb-mapper-phone-probe" }
 pb-mapper-computer-backend = { path = "crates/pb-mapper-computer-backend" }
 pb-mapper-computer-fleet = { path = "crates/pb-mapper-computer-fleet" }
 pb-mapper-computer-gateway = { path = "crates/pb-mapper-computer-gateway" }

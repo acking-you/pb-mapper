@@ -3107,6 +3107,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pb-mapper-android-jni"
+version = "0.17.0"
+dependencies = [
+ "jni 0.21.1",
+ "parking_lot",
+ "pb-mapper-android-bridge",
+ "serde_json",
+]
+
+[[package]]
 name = "pb-mapper-auth"
 version = "0.17.0"
 dependencies = [
@@ -3546,6 +3556,7 @@ dependencies = [
  "parking_lot",
  "pb-mapper",
  "pb-mapper-android-bridge",
+ "pb-mapper-android-jni",
  "pb-mapper-auth",
  "pb-mapper-client",
  "pb-mapper-computer-android",
@@ -3554,6 +3565,7 @@ dependencies = [
  "pb-mapper-computer-proto",
  "pb-mapper-core",
  "pb-mapper-galaxy",
+ "pb-mapper-phone-probe",
  "pb-mapper-server",
  "pb-mapper-testkit",
  "ring",
@@ -3580,6 +3592,26 @@ dependencies = [
  "napi-build",
  "napi-derive",
  "pb-mapper-client",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "pb-mapper-phone-probe"
+version = "0.17.0"
+dependencies = [
+ "jni 0.21.1",
+ "parking_lot",
+ "pb-mapper",
+ "pb-mapper-android-bridge",
+ "pb-mapper-android-jni",
+ "pb-mapper-auth",
+ "pb-mapper-computer-android",
+ "pb-mapper-computer-host",
+ "pb-mapper-computer-proto",
+ "pb-mapper-server",
+ "serde",
  "serde_json",
  "tokio",
  "tokio-util",

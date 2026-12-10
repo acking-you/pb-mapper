@@ -68,7 +68,7 @@ internal interface CaptureApi {
 }
 
 /**
- * The JNI exports of `pb_mapper_ffi` (phone_jni.rs). Pull-only, as the
+ * The JNI exports of `pb_mapper_ffi` (the `pb-mapper-android-jni` crate). Pull-only, as the
  * desktop video feeder's: Rust holds no reference to Java and never calls
  * it. Dart opens the same library, so the hosts it starts and these services
  * share one bridge.

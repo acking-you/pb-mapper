@@ -17,15 +17,6 @@ mod events;
 mod galaxy;
 mod handle;
 mod logging;
-// The Android services' natives. Built for tests everywhere too: nothing in
-// it is Android's, so every platform type-checks and lints it.
-#[cfg(any(target_os = "android", test))]
-mod phone_jni;
-// A viewer and an agent against this phone, for the emulator job: behind a
-// feature no release enables, and built for tests everywhere like the
-// natives above.
-#[cfg(all(feature = "phone-probe", any(target_os = "android", test)))]
-mod phone_probe;
 mod relay;
 mod response;
 mod server;
@@ -84,8 +75,9 @@ pub use logging::{
     pb_mapper_free_string, pb_mapper_init_logging, pb_mapper_set_log_callback,
     pb_mapper_shutdown_logging,
 };
+// The Android services' natives (`PhoneNative`), a crate of their own.
 #[cfg(target_os = "android")]
-pub use phone_jni::{
+pub use pb_mapper_android_jni::{
     Java_com_pb_1mapper_ui_PhoneNative_callsAttach, Java_com_pb_1mapper_ui_PhoneNative_callsDetach,
     Java_com_pb_1mapper_ui_PhoneNative_callsNext, Java_com_pb_1mapper_ui_PhoneNative_callsReply,
     Java_com_pb_1mapper_ui_PhoneNative_captureAttach,
@@ -103,8 +95,10 @@ pub use phone_jni::{
     Java_com_pb_1mapper_ui_PhoneNative_inputNext, Java_com_pb_1mapper_ui_PhoneNative_inputText,
     Java_com_pb_1mapper_ui_PhoneNative_inputWanted,
 };
+// A viewer and an agent against this phone, for the emulator job
+// (`PhoneProbe`): behind a feature no release enables.
 #[cfg(all(feature = "phone-probe", target_os = "android"))]
-pub use phone_probe::{
+pub use pb_mapper_phone_probe::{
     Java_com_pb_1mapper_ui_PhoneProbe_computer, Java_com_pb_1mapper_ui_PhoneProbe_leave,
     Java_com_pb_1mapper_ui_PhoneProbe_picture, Java_com_pb_1mapper_ui_PhoneProbe_session,
 };

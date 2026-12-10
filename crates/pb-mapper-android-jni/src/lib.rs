@@ -3,7 +3,7 @@
 //! (computer use's calls, a controller's input) and the screen-share
 //! service's capture and encoder.
 //!
-//! Pull-only like `desktop_jni`: a service's thread asks for its next piece
+//! Pull-only like the app's `desktop_jni`: a service's thread asks for its next piece
 //! of work and reports back, so there is no `JNI_OnLoad`, no cached
 //! `JavaVM` and no Android context, and Rust never calls into Java. A JNI
 //! failure or a panic clears its pending exception and answers as if
@@ -16,7 +16,6 @@
 //! a string: a service's description when it attaches, a call and its
 //! answer, typed text, a failure's words.
 
-use crate::desktop_video::guard;
 use jni::{
     JNIEnv,
     objects::{JByteArray, JByteBuffer, JClass, JFloatArray, JLongArray, JString},
@@ -74,7 +73,14 @@ const FAILED_CAPTURE: jint = 2;
 /// it on the same worker thread.
 static TYPED: parking_lot::Mutex<Option<(u64, String)>> = parking_lot::Mutex::new(None);
 
-pub(crate) fn clear(env: &mut JNIEnv) {
+/// Runs a native's body; a panic becomes `fallback` instead of unwinding
+/// into the JVM.
+pub fn guard<T>(fallback: T, body: impl FnOnce() -> T) -> T {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)).unwrap_or(fallback)
+}
+
+/// Clears a pending Java exception, so the native answers without a throw.
+pub fn clear(env: &mut JNIEnv) {
     if env.exception_check().unwrap_or(true) {
         let _ = env.exception_clear();
     }
@@ -85,14 +91,16 @@ fn wait(timeout_ms: jint) -> Duration {
     Duration::from_millis(u64::from(millis))
 }
 
-pub(crate) fn text(env: &mut JNIEnv, value: &JString) -> Option<String> {
+/// A Java string as Rust's; none for null or one JNI will not read.
+pub fn text(env: &mut JNIEnv, value: &JString) -> Option<String> {
     if value.is_null() {
         return None;
     }
     env.get_string(value).ok().map(String::from)
 }
 
-pub(crate) fn java_string(env: &mut JNIEnv, value: &str) -> jstring {
+/// `value` as a Java string; null where JNI makes none.
+pub fn java_string(env: &mut JNIEnv, value: &str) -> jstring {
     match env.new_string(value) {
         Ok(value) => value.into_raw(),
         Err(_) => {

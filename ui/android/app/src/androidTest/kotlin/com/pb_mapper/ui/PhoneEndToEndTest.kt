@@ -35,7 +35,7 @@ import org.junit.runner.RunWith
 /**
  * This phone as a host, end to end, on Android itself: the app's two
  * services as Android runs them, the JNI, the bridge and thread C, with a
- * viewer and an agent played inside the app (`PhoneProbe`, `phone_probe.rs`)
+ * viewer and an agent played inside the app (`PhoneProbe`, `pb-mapper-phone-probe`)
  * against a screen the test puts up ([ProbeActivity]).
  *
  * The owner's part is done over the shell, as only a test may: the consent
@@ -151,7 +151,7 @@ class PhoneEndToEndTest {
     }
 
     /**
-     * One session of the probe's ([request], a `Session` of `phone_probe.rs`)
+     * One session of the probe's ([request], a `Session` of `pb-mapper-phone-probe`)
      * whose controlling viewer stays until [played] holds: the phone has
      * played what the viewer sent by then. A viewer that left sooner would
      * take its input with it, since nothing a controller asked for plays

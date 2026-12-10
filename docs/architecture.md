@@ -66,6 +66,10 @@ pb-mapper/
 │   ├── pb-mapper-desktop-viewer/    # The viewer and its supervisor
 │   ├── pb-mapper-android-bridge/    # Pull-only queues the app's Android
 │   │                                # services drain; no OS API, no JNI
+│   ├── pb-mapper-android-jni/       # Those queues as the services' JNI
+│   │                                # natives (`PhoneNative.kt`)
+│   ├── pb-mapper-phone-probe/       # The emulator job's probe: a viewer and
+│   │                                # an agent played inside the app
 │   ├── pb-mapper-computer-proto/    # Computer use: requests, replies, keys,
 │   │                                # geometry, the pbc1 invitation; no I/O
 │   ├── pb-mapper-computer-backend/  # The seam an OS fills: ComputerBackend
@@ -124,7 +128,8 @@ the SDK facade:
 
 ```
 pb-mapper-ffi ─▶ pb-mapper (feature desktop) ─▶ pb-mapper-desktop
-pb-mapper-ffi ─▶ pb-mapper-android-bridge (Android)
+pb-mapper-ffi ─▶ pb-mapper-android-jni ─▶ pb-mapper-android-bridge (Android)
+pb-mapper-ffi ─▶ pb-mapper-phone-probe (Android, feature phone-probe)
 pb-mapper-desktop ─▶ pb-mapper-desktop-host, pb-mapper-desktop-viewer
 pb-mapper-desktop-host ─▶ pb-mapper-desktop-{codec,qos,transport}, pb-mapper-client,
                           pb-mapper-android-bridge (Android)
@@ -144,8 +149,8 @@ the display-mode journal), `time`, `RetryBackoff` and `watch::sampled`
 
 `pb-mapper-android-bridge` depends on nothing of pb-mapper. It is where the
 Rust hosts meet the app's Android services: the desktop host's Android
-platform and `pb-mapper-computer-android` both sit on it, and the FFI's
-`phone_jni.rs` forwards the services' JNI calls to it. It names no OS API
+platform and `pb-mapper-computer-android` both sit on it, and
+`pb-mapper-android-jni` forwards the services' JNI calls to it. It names no OS API
 and no JNI, so it builds and is tested on every platform, and it is
 published with the SDK because the host is.
 
@@ -334,9 +339,8 @@ Nothing in the SDK crates knows it exists.
     addresses change), `udp_timeout.rs`
     orders uni-stream's process-wide UDP session timeout before any UDP
     stream reads it, and `recovery.rs` the short, bounded setup attempts
-  - `test_relay.rs`, `status_text_tests.rs`: This crate's own loopback relay
-    (it cannot use the testkit, which depends on it), and the pin on the
-    status callbacks' text
+  - `test_relay.rs`: This crate's own loopback relay
+    (it cannot use the testkit, which depends on it)
   - `direct/` (feature `p2p`): direct sessions. `lan.rs` ranks interfaces
     (netdev, read in the background; on iOS, where netdev does not build,
     by names and address ranges alone) and judges from a peer's candidates
@@ -430,8 +434,8 @@ Nothing in the SDK crates knows it exists.
       changing, on an encoder that earned it, then liveness); `rate_fit.rs`,
       hidden from the docs, fits a pace sweep to a rate model for the macOS
       encoder's measurement and `video_bench --pace`
-    - `scale.rs`: How a captured picture becomes the encoded one, pure and
-      tested on every platform: the quarter turn that stands a rotated
+    - `scale.rs`: How a captured picture becomes the encoded one, pure: the
+      quarter turn that stands a rotated
       display's picture upright, the size a turned display is captured at
       given its mode, the region of the capture each turn keeps, and whether
       the encoded size is a crop of an odd edge or a scaling
@@ -506,10 +510,9 @@ Nothing in the SDK crates knows it exists.
       `Injector` takes keys, text (never `\n`, `\r` or `\t`: the neutral
       `Input::typed` taps Enter and Tab) and, where `PHYSICAL_KEYS`, keys by
       place. `synthetic.rs` is the test platform (pulled or pushed encoder,
-      shapes, a log of what it typed). `login.rs`, pure and tested on every
-      platform, says what the Windows background service's tick asks about
+      shapes, a log of what it typed). `login.rs`, pure, says what the Windows background service's tick asks about
       its owner's login: the token and SID in full, a session query every
-      5 s, or nothing. `awake.rs`, pure and tested on every platform too, is
+      5 s, or nothing. `awake.rs`, pure too, is
       when the Windows host keeps the display and the system awake, and the
       watchdog's loop that decides it: from the first capture after an idle
       spell until 2 s after the last. How to add Linux is "Platforms" in
@@ -520,7 +523,7 @@ Nothing in the SDK crates knows it exists.
       in `drain.rs`, its capture thread in `capture_thread.rs`, which thread C
       arms when its tick finds nothing new and which waits for DXGI's next
       present, converts it and wakes thread C (on `codec/present_waiter.rs`,
-      neutral and tested everywhere), the Media Foundation encoder in
+      neutral), the Media Foundation encoder in
       `codec.rs`, which `codec/open.rs` finds and sets up and whose watcher
       thread (`codec/events.rs`) waits for the MFT's events and wakes thread C,
       the D3D11 video processor in `converter.rs`, which turns, crops or scales
@@ -575,15 +578,7 @@ Nothing in the SDK crates knows it exists.
       wait: a kqueue timer marked `NOTE_CRITICAL`, which the kernel does not
       coalesce, and a user event for the wake), `keychain.rs`, `cf.rs` (Core
       Foundation glue, symbols looked up at run time). Its pure modules build
-      and are tested everywhere; `tests.rs` runs only on macOS, and its ignored
-      `video_toolbox_rate_model_*` measure VideoToolbox's rate model, and
-      `video_toolbox_submit_blocking` and `video_toolbox_in_flight` what a
-      submit costs thread C and what VideoToolbox's queue costs a unit,
-      `sck_cadence` how ScreenCaptureKit gates pictures by the interval,
-      `sck_held_back_change` whether it delivers a change it held back, and
-      `sck_display_lookup` what finding a display and reading its refresh cost;
-      `vt_measure.rs`, test-only too, holds the ignored measurements of its rate
-      control (drops, resubmits, 120 FPS, a bitrate cut)
+      everywhere; `tests.rs` runs only on macOS
     - `platform/android/` (Android 11 or later, `MIN_SDK` 30; built and
       unit-tested on every platform, run on no phone yet): the phone shared
       as a desktop, over `pb-mapper-android-bridge`, naming no Android API
@@ -754,8 +749,7 @@ Nothing in the SDK crates knows it exists.
     (`src/bin/helper.rs`, with `--features windows-helper`), the end to end
     session tests and the examples
     - `tests/session.rs` here and `tests.rs` in the host and the viewer: tests
-      over a real relay and TLS, the first end to end; the viewer's
-      `slow_link.rs`: the ignored acceptance cases; the host's `test_util.rs`
+      over a real relay and TLS, the first end to end; the host's `test_util.rs`
       and the viewer's `test_support.rs`: what their tests share (`until`,
       `Presenting`, the `Pixel` backend). The host and the viewer each list
       the other as a path-only dev-dependency, which publishing drops, so
@@ -956,35 +950,24 @@ Nothing in the SDK crates knows it exists.
     `PB_MAPPER_LOG_FORMAT`); `pb-mapper-testkit` includes it by path, so it
     names nothing else in this crate
   - `tests/e2e/`: One binary for the cases that can share a process —
-    `tunnel_matrix.rs` (the transport/codec matrix over the whole tunnel),
-    `temporary_credential.rs` (the credential lifecycle over the whole
-    tunnel: namespace isolation, renew, expiry, revoke), `key_namespaces.rs`
-    (several keys in one allocated namespace, over TCP, QUIC and direct
-    setup), `sdk.rs` (the client SDK's tunnels and administrator RPCs),
-    `direct.rs` (direct sessions end to end), `data_compatibility.rs`
-    (mixed data formats on a real relay) and `bound_listener.rs` (hands a
-    `connect` tunnel a listener the case already bound, through the
-    listener-provider seam; `regression` and `regression_client` include
-    it by path)
-  - `tests/regression/`, `tests/regression_client/`, `tests/regression_cli/`:
-    Protocol-level cases in three binaries, each setting the process
-    credential once (`regression/credential.rs`, which the other two
-    include by path). `regression` is the relay against hand-rolled frames
-    (`relay.rs`; `regression_cli` shares its `fixtures.rs`), and one case
-    runs a real `connect` and `register` against it in process, through a
-    publisher's retire-and-replace; it writes no environment and starts no
+    `tunnel_matrix.rs` (a UDP tunnel over the whole path),
+    `key_namespaces.rs`
+    (several keys in one allocated namespace, over TCP), `sdk.rs` (the
+    client SDK's tunnels and administrator RPCs),
+    `direct.rs` (direct sessions end to end) and `data_compatibility.rs`
+    (mixed data formats on a real relay)
+  - `tests/regression/`, `tests/regression_cli/`:
+    Protocol-level cases in two binaries, each setting the process
+    credential once (`regression/credential.rs`, which the other
+    includes by path). `regression` is the relay against hand-rolled frames
+    (`relay.rs`; `regression_cli` shares its `fixtures.rs`); it writes no
+    environment and starts no
     process, so a relay closing a connection is seen to close it.
-    `regression_client` is `register` and
-    `connect` against fake relays (`fake.rs`), with client timings it sets
-    once before any case starts a tunnel. `regression_cli` runs the
-    `pb-mapper` binary, its child relays on port 0 announcing the port they
-    took. It is separate because a Windows child inherited every Tokio
+    `regression_cli` runs the
+    `pb-mapper` binary. It is separate because a Windows child inherited every Tokio
     socket of the test process under mio 1.1, which mio 1.2.4 no longer
     allows
-  - `tests/lease_reclaim.rs`, `network_recovery.rs`, `quic_relay.rs`,
-    `quic_retired_carrier.rs`, `stream_before_ack.rs`: Binaries of their own,
-    each because it changes state the whole process shares;
-    `tests/e2e/main.rs` says which
+  - `tests/quic_relay.rs`: The QUIC relay carrier, in a binary of its own
   - `examples/`: `compatibility_relay`, the loopback relay
     `scripts/test_version_compatibility.py` builds at each revision;
     `relay_transport_bench`, TCP against QUIC relay on loopback;
@@ -1275,7 +1258,8 @@ The design and its rules are in `docs/ui-design.md`.
   - `desktop_jni.rs` (Android): The same exports as the static natives of
     `DesktopVideoNative.kt`, through which `VideoFeeder.kt` feeds
     `MediaCodec`. A JNI failure returns a code, never a throw
-  - `phone_jni.rs` (Android; built and tested everywhere):
+  - `pb-mapper-android-jni` (a crate of its own, built and linted
+    everywhere, whose natives the FFI re-exports on Android):
     `pb-mapper-android-bridge` as the static natives of `PhoneNative.kt`,
     which the app's two services pull through: the accessibility service's
     two workers (`CallsWorker.kt`, computer use's calls, done by
@@ -1306,8 +1290,9 @@ The design and its rules are in `docs/ui-design.md`.
     `pb_mapper/phone` method channel: the services' state, Accessibility
     settings and App info, Android's consent to share, the notification
     permission and the battery exemption
-  - `phone_probe.rs` (the `phone-probe` feature, which only CI's
-    `android-emulator` job builds with): `PhoneProbe`'s natives, a viewer
+  - `pb-mapper-phone-probe` (a crate of its own, linked through the FFI's
+    `phone-probe` feature, which only CI's `android-emulator` job builds
+    with): `PhoneProbe`'s natives, a viewer
     and an agent against this phone played inside the app. `session` runs a
     relay on loopback, the phone's own desktop host on the screen share
     already started, a viewer that watches as H.264, takes control, taps
@@ -1688,10 +1673,7 @@ docker-compose -f docker/docker-compose.yml up
 - **Widget Tests**: `flutter test` in ui/ directory
 - **Integration Tests**: `crates/pb-mapper-cli/tests/` — end-to-end tests built
   on `pb-mapper-testkit`
-- **Remote desktop (Rust)**: `cargo test -p pb-mapper-desktop-viewer --
-  --ignored --nocapture slow_link` runs the ignored acceptance cases: a synthetic encoder
-  over a real relay and TLS on a shaped link, and over one direct-style QUIC
-  connection through a lossy hop. CI does not run them. The host's
+- **Remote desktop (Rust)**: The host's
   capture, encoder and helper compile only on Windows, where CI's
   `rust-windows-desktop` job lints and tests them; the macOS host only on
   macOS, where `rust-macos-desktop` lints and tests it and checks that
@@ -1723,7 +1705,7 @@ docker-compose -f docker/docker-compose.yml up
   `PhoneEndToEndTest` shares the emulator's screen, with Android's consent
   given by an app-op and the accessibility service turned on over the
   shell, and plays a viewer and an agent against it inside the app
-  (`phone_probe.rs`): it needs the native library built with
+  (`pb-mapper-phone-probe`): it needs the native library built with
   `--features phone-probe` for the emulator's ABI in `ui/native/android`,
   and skips without it. The emulator's encoder and GPU are software, so
   these say what works on Android, not how fast, and nothing of a hardware

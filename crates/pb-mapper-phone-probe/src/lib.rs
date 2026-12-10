@@ -17,8 +17,6 @@
 //! Behind the `phone-probe` feature, which no release script enables: the
 //! natives are `PhoneProbe`'s, a class only the app's debug build has.
 
-use crate::desktop_video::guard;
-use crate::phone_jni::{clear, java_string, text};
 use jni::{
     JNIEnv,
     objects::{JClass, JString},
@@ -29,6 +27,7 @@ use pb_mapper::desktop::{
     ViewerConfig, ViewerState, ViewerStatus,
 };
 use pb_mapper::{Client, ClientConfig, ConnectOptions, PathPolicy};
+use pb_mapper_android_jni::{clear, guard, java_string, text};
 use pb_mapper_computer_android::AndroidComputer;
 use pb_mapper_computer_host::ComputerBackend;
 use pb_mapper_computer_proto::Failure;

@@ -52,8 +52,8 @@ done.
   (Windows, macOS and Android today): capture, encoding, input, cursor and
   display modes all go there. Android's platform names none but a system
   property: the app's services (Kotlin) make every Android call, pulling
-  their work through `pb-mapper-android-bridge` (no OS API, no JNI), and
-  Rust never calls into Java. The host's desktop thread (thread C) calls its
+  their work through `pb-mapper-android-bridge` (no OS API, no JNI) by
+  the natives of `pb-mapper-android-jni`, and Rust never calls into Java. The host's desktop thread (thread C) calls its
   `Backend` statically (`Engine<B: Backend>`); add no dynamic dispatch per
   frame or per input.
 - Computer use sits beside the desktop. The served machine is

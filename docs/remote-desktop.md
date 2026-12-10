@@ -1639,8 +1639,8 @@ with no OS API and no JNI, built and tested on every platform and published
 with the SDK, whose queues are pull-only, as the viewer's video feeder is: a
 service's thread asks for its next piece of work and reports back, so Rust
 holds no `JavaVM`, no global reference and no Android context, and never
-calls into Java. The JNI that forwards to it is the FFI's `phone_jni.rs`,
-the static natives of `PhoneNative.kt`.
+calls into Java. The JNI that forwards to it is `pb-mapper-android-jni`,
+the static natives of `PhoneNative.kt`, which the FFI links on Android.
 
 ```text
 thread C ─ PlatformBackend<Android>
@@ -1987,7 +1987,7 @@ hand. Three things stand in for one, each short of it:
   MediaCodec encoder and reads a still back. `PhoneEndToEndTest` shares the
   emulator's screen (the consent given by an app-op and the accessibility
   service turned on over the shell, as only a test may) and plays a viewer
-  and an agent against it inside the app (`phone_probe.rs`): a viewer is
+  and an agent against it inside the app (`pb-mapper-phone-probe`): a viewer is
   sent H.264 from a keyframe on at the display's shape, its tap arrives as
   a finger's down and up where aimed, what it types right after goes into
   the field it tapped, a viewer without a decoder is sent a JPEG of the
@@ -2605,10 +2605,7 @@ driver reset or update) does not count: the retry builds the tone map
 again on the new device. `desktop_video_encoder_opened` logs `duplication`
 (the formats the duplication lists), `hdr` (its mode was FP16) and
 `sdr_white_nits`, and `desktop_capture_hdr` the tone map's build
-(`compiled`, `build_ms`). The test
-`an_fp16_desktop_is_drawn_as_the_sdr_picture_the_display_shows` (in
-`tonemap.rs`) compiles the shaders and draws known FP16 pixels on WARP,
-which every Windows has, so CI runs it; no device with HDR on has shown the
+(`compiled`, `build_ms`). No device with HDR on has shown the
 shared picture yet. `video_bench --greys` measures it there, against
 `--sdr-duplication`, the BGRA8-only duplication as before.
 
@@ -2635,7 +2632,7 @@ That interval is not a whole number of refreshes on a 75, 100, 144 or
 next whole number of refreshes, which passes fewer pictures than the frame
 rate there. Whether ScreenCaptureKit gates that strictly, and so what frame
 rate the new interval gains on such a display, is still to be measured on
-one (the ignored test `sck_cadence` measures it). On such a display the new
+one. On such a display the new
 interval lets every refresh through, where the old one let fewer through if
 the gate is strict; what that costs the window server and the GPU is
 unmeasured too.
@@ -2643,7 +2640,7 @@ No interval is longer than that one before, 0.9 / `max_fps`: n is at most
 the largest whole number of refreshes whose (n − 0.5) / refresh fits in it,
 and at least 1. A change on screen that ScreenCaptureKit holds back for the
 interval must still arrive at the next refresh it allows; until a display
-shows that it does (the ignored test `sck_held_back_change`), no change
+shows that it does, no change
 waits longer for its picture than it did before, so a slower pace, the
 unresponsive pace of 2 included, slows the stream only that far. The
 interval follows the pace live, through `updateConfiguration` with one
@@ -2992,14 +2989,7 @@ measured on the same Mac and not made:
   Mbit/s dropped no picture, and the first unit after it was within 1.2
   times its new budget. So a new bitrate still sets its cap at once.
 
-The tests are ignored tests in `platform/macos/vt_measure.rs` and
-`platform/macos/tests.rs`: `video_toolbox_drops`, `video_toolbox_resubmit`,
-`video_toolbox_rate_model_follow_h264` and `_h265`, `video_toolbox_120` and
-`video_toolbox_rate_step`. They pace a real session on IOSurface pictures
-and need no Screen Recording grant. Those in `vt_measure.rs` paint each new
-picture into a pool of eight surfaces as it is handed over, as
-ScreenCaptureKit fills its own; the follow-pace sweeps paint each picture
-onto one of three surfaces in turn
+The runs paced a real session on IOSurface pictures
 ([measurements](benchmarks/2026-11-24-macos-rate-model/README.md)). A live
 session's effect is still to be seen on a Mac host, behind a shaped link.
 
@@ -3122,9 +3112,7 @@ sends its own. Which Windows encoders write an SPS that needs the rewrite
 has not been checked on a device. Its tests read and write back, byte for
 byte, SPS that VideoToolbox wrote on this project's Mac and SPS built with
 timing, an HRD, scaling matrices, picture order type 1 and field coding;
-compare each rewrite with one built by an independent reader and writer;
-and, on a Mac, have Core Media build a format description from each, at the
-original's dimensions (`platform/macos/tests.rs`)
+and compare each rewrite with one built by an independent reader and writer
 ([record](benchmarks/2026-11-24-windows-encoder-settings/README.md)).
 
 A Mac host that codes a padded frame (see the Mac host in
@@ -3672,26 +3660,23 @@ IDRs and bursts. The
 [still-refinement record](benchmarks/2026-11-24-still-refinement/README.md)
 lists them.
 
-A Mac host's VideoToolbox encoder starts at `nominal` as well. The ignored
-tests `video_toolbox_rate_model_h264` and `video_toolbox_rate_model_h265`
-(`platform/macos/tests.rs`) measure it as `video_bench --pace` measures Media
+A Mac host's VideoToolbox encoder starts at `nominal` as well. Its rate
+model was measured as `video_bench --pace` measures Media
 Foundation: each codec at 1080p, 1440p and 4K, with low-latency rate control
 and without, at a nominal 60 FPS and 4 Mbit/s, paced at 60, 30, 15 and 5 FPS
 on synthetic IOSurface pictures covered in fresh grain, so no Screen
-Recording grant is needed. They print, for each step, the pictures submitted
+Recording grant is needed. The runs print, for each step, the pictures submitted
 and the units out, the encoder's dwell and the bitrate against both models;
 the fitted model (the same ±25% classifier, `pb-mapper-desktop-codec`'s
 `rate_fit.rs`); the largest
 unit after a 1 s pause; each encoder's `macos_encoder_opened` line; and a
 summary line a case. A case that fits neither model is reported, not failed.
-Run them in release mode on a quiet Mac, one at a time:
-`cargo test --release -p pb-mapper-desktop-host --lib -- --ignored --nocapture --test-threads=1 video_toolbox_rate_model_h26`.
 Their pacing follows a Mac host's submit gate (two units in flight, a busy
 submit thread leaving the tick armed).
 
 #### Apple M6
 
-`video_toolbox_rate_model_follow_h264` and `_h265` ask what a session would
+Two follow-pace sweeps ask what a session would
 spend under each model. Each codec runs at 1080p, 1440p and 4K, with low
 latency and without, at a nominal 60 FPS. Bits per frame are Balanced's
 start scaled by the size (`bpf`). After a step at 60, two sweeps run at 30,
@@ -3699,9 +3684,6 @@ start scaled by the size (`bpf`). After a step at 60, two sweeps run at 30,
 
 - `nominal` keeps the bitrate at bpf × 60, as a session starting there does;
 - `timestamp` sets bpf × the pace, live.
-
-They run as the tests above do, with the filter
-`video_toolbox_rate_model_follow`, about 5.5 minutes each.
 
 Each step's spend a second, over bpf × the pace (what QoS means to spend),
 with low latency, at 30 / 15 / 10 / 5 FPS
@@ -3733,9 +3715,9 @@ for H.264, and between 0.19 and 1.08 for H.265.
 
 So a Mac host still starts at `nominal`. A session whose encoder overspends
 at a reduced pace is moved by the latch. Another chip, or a later macOS,
-needs these tests run again before a Mac host's start changes.
+needs these measurements again before a Mac host's start changes.
 
-Two more ignored tests time the hand-over itself. `video_toolbox_submit_blocking`
+Two more runs time the hand-over itself. One
 paces a session as thread C does, on eight pictures painted before the run so
 that the pacing thread does nothing else, with Balanced's starting bits per
 frame scaled by the size, while a reader thread queues an input every
@@ -3745,9 +3727,8 @@ after each submit, as thread C drains its lane. At 1920x1080, 1920x1200,
 pictures submitted and units out a second, ticks spent on units in flight and
 ticks left armed for a busy submit thread, the submit call (p50, p99, max), how
 long a queued input waited (p50, p99, max) and the dwell (p50, p95).
-`video_toolbox_in_flight` runs the same cases at 3024x1964, 3340x2160 and
-1920x1080 with the gate at four units and at two. Run each as the rate-model
-tests are run, by name
+The other runs the same cases at 3024x1964, 3340x2160 and
+1920x1080 with the gate at four units and at two
 ([measurements](benchmarks/2026-11-24-macos-vt-submit/README.md)).
 
 ### Viewer: newest decodable frame, fps cap and recovery
@@ -4304,11 +4285,7 @@ says it extends by on each side (`extended_left`, `extended_right`,
 `chroma_bytes_per_row`) and its IOSurface's size (`surface_bytes`), which
 say whether ScreenCaptureKit's pictures extend to a multiple of 16, as
 VideoToolbox then reads them, encoding them inside its call; a padded
-frame's picture has its coded size. The ignored `sck_padded_capture` test
-(`platform/macos/tests.rs`) reads the same of the main display's pictures
-at 3024x1964, 2940x1912 and 1920x1080, unpadded and padded, checks that
-a padded picture's padding is black, and times VideoToolbox's encode call
-on each. A Windows encoder's capture thread logs its first acquire as
+frame's picture has its coded size. A Windows encoder's capture thread logs its first acquire as
 `windows_capture_first_acquire` on `pb_mapper_desktop::session` (debug):
 `last_present_time`, `accumulated_frames` and whether a desktop image came
 with it, which the encoder also keeps in its statistics for `video_bench`'s
@@ -5554,8 +5531,7 @@ below. A session runs on the preset remembered for its computer. Balanced, the
 default, never exceeds 60 FPS, so only a Smooth run on a Windows viewer above
 60 Hz compares with the earlier builds' Windows rates below.
 
-The ignored `slow_link` cases
-(`cargo test -p pb-mapper-desktop-viewer -- --ignored --nocapture slow_link`) use a
+The synthetic cases used a
 real relay and TLS, a shaped viewer link, a synthetic asynchronous H.264 encoder
 (8 ms latency unless stated, output lost after 250 ms, a per-frame budget of
 `bitrate / nominal`) and a simulated decoder. They observe the pipeline, not a
@@ -5565,22 +5541,14 @@ on the build before the split capture gate, the median delay and the guard:
 
 | Case | Result |
 | --- | --- |
-| 18 ms one way, unlimited (`lan_rtt_keeps_60`) | Pace at the ceiling 0.98 s after connecting (5.97 s before); 59.9 received FPS over the following 10 s; RTT 39 ms (52 ms before, when the shaped link's own timers ran at 15.6 ms) |
-| Three 600 ms stalls 6 s apart on that link (`isolated_stall_does_not_collapse_fps`) | The pace stayed at 60 through each (before: 60 → 5, 24 → 5 and 12 → 6, never back at 55 within 6 s) |
-| Encoder holding each picture 45 ms (`encoder_latency_of_45ms_keeps_60`) | 60.0 received FPS, 0 skipped ticks (before: 40.0 received FPS at a pace of 60, 332 ticks skipped) |
+| 18 ms one way, unlimited | Pace at the ceiling 0.98 s after connecting (5.97 s before); 59.9 received FPS over the following 10 s; RTT 39 ms (52 ms before, when the shaped link's own timers ran at 15.6 ms) |
+| Three 600 ms stalls 6 s apart on that link | The pace stayed at 60 through each (before: 60 → 5, 24 → 5 and 12 → 6, never back at 55 within 6 s) |
+| Encoder holding each picture 45 ms | 60.0 received FPS, 0 skipped ticks (before: 40.0 received FPS at a pace of 60, 332 ticks skipped) |
 | Fixed 350 ms RTT | Pace 60 (the ceiling); bitrate 4.91 Mbit/s from a 4.0 start; 60 presented and 59.8 received FPS; one keyframe; one size (1920×1080); the encoder configured once |
 | 1 Mbit/s for 8 s after 6 s unlimited | Window clamped 1.0 s after the limit; lowest pace 10; lowest expected bitrate 645 kbit/s; back to at least 3.2 Mbit/s 1.0 s after the limit lifted (8.0–11.1 s before, when fps recovered by a quick step every three seconds) |
 | 1 Mbit/s with IDRs of 162 KiB | One keyframe, none requested; the encoder bitrate fell to 2.77 Mbit/s; 19.9 received FPS |
 | Decoder taking 67 ms a frame | Host pace held at a mean 13.4 FPS by the viewer's fps cap, while the delay controller stayed at 60 FPS and the encoder bitrate at 7.9 Mbit/s: presentation lag never reaches congestion control |
 | 256 KiB/s link, 64 KiB frames, 30 s | Streaming throughout at both ends; capture held back (575 skipped ticks) instead of queueing, the link full at 2.09 Mbit/s received; control 8 ms, release 9 ms, revoke 3.5 ms (61, 47 and 15.7 ms before the timer guard); host stop 348 ms, which includes waiting for the viewer to read `Stopped` |
-
-Two further cases time a fresh picture on a 1 Mbit/s link with the encoder
-holding each picture 45 ms: `requested_idr_on_a_slow_link`, where the
-decoder asks for an IDR every 2 s and discards what arrives before it, and
-`idr_another_viewer_asked_for_on_a_slow_link`, where a second viewer on an
-unlimited link asks instead. Each reports how long every IDR took to arrive
-and the P-frames that came first, the viewer's requests, its sink's discards
-and the host's dropped frames and IDRs. No run of them is recorded yet.
 
 Two more run the slow presenter and the bandwidth limit on an encoder that
 budgets per second (the bitrate over the time since the previous capture, at
@@ -5589,12 +5557,6 @@ when the host latched the `timestamp` model, from the first capture or from
 the limit, and from the start of the last stretch the encoder was asked for
 45 FPS (0.75 × the nominal 60) or less, and the sent bitrate over the
 expected one before and after the latch.
-`per_second_encoder_latches_under_an_fps_cap` asserts the latch within 2.5 s
-of that stretch's start and the expected bitrate after it.
-`per_second_encoder_on_a_bandwidth_limit` asserts only that the session
-recovers: there the per-second pictures fill the 1 Mbit/s link, since a pace
-cap sheds nothing at the nominal model and only a cut of bits per frame
-does. Every case on a per-frame budget asserts that nothing latched.
 The
 [rate-model latch measurements](benchmarks/2026-11-24-rate-model-latch/README.md)
 record them before and after the per-tick latch.
@@ -5603,63 +5565,19 @@ The table above predates receipt-driven rate control, which changes several
 of its rows: on the 1 Mbit/s limit the pace now stays at 43 FPS or more with
 bits per frame at Balanced's floor, the expected bitrate is back at 3.2 Mbit/s
 4 or 5 s after the lift, and the 350 ms round trip reaches the ceiling 0.8 s
-after connecting. Four cases measure it: `moderate_limit_keeps_60` (3 Mbit/s for
-10 s, asserting a pace of 55 or more from 1 s in and 55 received FPS over the
-last 5 s), `sudden_drop` (5 Mbit/s once bits per frame reach their maximum,
-asserting a peak ack queue of 300 ms and 100 ms from 2 s in),
-`added_route_delay` (60 ms more each way, asserting at most two receipt cuts,
-a rebase after any, and the encoder bitrate back within 15 s) and
-`recurring_stalls_cut` (300 ms stalls every second, asserting that the encoder
-bitrate falls);
-`isolated_stall_does_not_collapse_fps` asserts no receipt cut and no fall of
-the encoder bitrate.
+after connecting.
 [Receipt-driven rate control measurements](benchmarks/2026-11-24-receipt-rate-control/README.md)
 has five runs of the suite before and after.
-Six cases cover the viewer's fps cap and its backlog, all on simulated
-decoders: `slow_decoder_speeds_up` (67 ms a frame for 20 s, then 5 ms),
-`pipelined_slow_consumer` (four units held inside, as the Linux runner holds
-them, decoded at 67 ms each), `fast_consumer_at_120` (10 ms a frame at 120
-FPS), `injected_backlog_at_120_recovers` (one second at 20 ms a frame in a
-120 FPS session on the short path) and `consumer_stall_drains` with its
-1 Mbit/s twin (a 2 ms decoder that stalls once for 400 ms). The 67 ms decoder
-case now runs 60 s. [Viewer fps cap measurements](benchmarks/2026-11-24-viewer-fps-cap/README.md)
-has three runs of each before and after the cap measured its decoder.
-`reconnect_on_a_slow_link` stops a viewer after 8 s on a 1 Mbit/s link,
-connects another over it 3 s later for 8 s, and 3 s after that one stops
-connects a third on an unlimited link. It reports, for each session, the time
-from `Viewer::connect` to its first presented picture, that picture's bytes and
-the host's ack queue in its first three trace intervals, and how long the
-third took to reach 80% of Balanced's start; it asserts that each picture
-came, each first picture was an IDR, the reconnect's IDR was smaller than the
-first session's, and the third climbed within 20 s.
+[Viewer fps cap measurements](benchmarks/2026-11-24-viewer-fps-cap/README.md)
+has three runs before and after the cap measured its decoder.
 [Reconnect start rate measurements](benchmarks/2026-11-24-reconnect-start-rate/README.md)
 has five runs before and after a reconnect started at the rate its last
 session ended at, and five on a first version whose lowered start climbed
 back only at the receipts' plain raise.
-`lan_rtt_keeps_120` runs a 120 FPS session on the 18 ms path, first with a
-synthetic encoder that serves a unit each 11 ms, one at a time, while it
-takes four, then with one that keeps each unit 45 ms but takes many. It
-reports, from 8 s to 48 s, past the first encoder's first probe and the
-second's second cap, the encoder's dwell, the received rate, the pace and
-the skipped ticks, then each `desktop_encoder_cap`, and asserts for the
-first a dwell of 25 ms or less at the median and in all but 5 of the 40
-seconds at 75 FPS or more received, and 75 FPS or more for the second.
 [Encoder throughput cap measurements](benchmarks/2026-11-24-encoder-throughput-cap/README.md)
 has three runs before and after the cap.
-`direct_quic_on_lossy_links` carries the session over one QUIC connection
-with the direct transport instead of the shaped TCP link: the testkit's
-`lossy_quic_pair` through its `lossy_udp` hop, the host's end dialing the
-host's listener for the stream the viewer opens, as a direct provider does,
-and sending under Cubic and then BBR. It runs on 60 and 120 ms round trips
-with 0.1% and 1% random loss each way, and on 60 ms behind a 5 Mbit/s
-policer; after 6 s on a link the viewer asks for an IDR every 2 s for 20 s.
-Each run reports P-frame and IDR latency from capture to the unit received
-whole, the wait from each request to its IDR, the received rate, the host's
-mean sent bitrate and pace and its rate cuts, and quinn's packets sent and
-lost, congestion events and window on the host's end; it asserts only that
-each session stayed up.
 [Host direct congestion control](benchmarks/2026-11-24-host-direct-bbr/README.md)
-has three runs of it.
+has three runs.
 
 `video_bench 10 60 --animate --max-width 1920 --max-height 1080` still reaches
 59.9 unique capture and encode FPS at a mean 1.9 ms encode with one unit in
@@ -5781,8 +5699,7 @@ frames decoded without error (`target/desktop-pause-recovery.log`).
 Older synthetic-source / real-TLS tests separately exercised slow-reader and
 presentation-feedback recovery on the presentation-credit pipeline. Their logs
 are `target/desktop-feedback-acceptance-optimized.log` and
-`target/desktop-slow-tls-acceptance.log`; the `slow_link` cases above replace
-those tests. These do not measure image quality or physical presentation.
+`target/desktop-slow-tls-acceptance.log`. These do not measure image quality or physical presentation.
 Deployed probes use dedicated
 expiring scopes and an explicit TCP override without changing saved application
 routing; QUIC carrier and independent cross-network UI acceptance remain separate.
@@ -5804,7 +5721,7 @@ routing; QUIC carrier and independent cross-network UI acceptance remain separat
 | Remembered app-owned host policy | Current-user DPAPI; requires signed-in user and running app |
 | Windows service-owned background host | Final build 922 passed upgrade restart, live direct/relay delivery with its UI exited, and persistent Stop/Enable with the same invitation; OS boot, standalone SCM restart and sleep/resume acceptance pending |
 | Mac display lit when it sleeps | The wake limiter, the closed-lid rule and the 1 s left to a display that turns off under capture are unit-tested on every platform, and the online display list, the lid read and finding the shared display run in the macOS CI job; a session that starts on a sleeping display, a resume after the display slept, a display put to sleep during a session (H.264 and JPEG), `pmset -g assertions`, a locked Mac staying dark (whether the lock is reported within 1 s of the display turning off) and a MacBook with its lid closed, outstanding on a device |
-| Mac capture interval, pause, start, kept capture and filled frame | The interval rule, a strict gate over every common refresh, that no interval outlasts the one before, when it changes and the one change in flight are unit-tested on every platform; the filled-frame flag and the live expected frame rate in the macOS CI job; the kept source for a frame-rate change in the worker tests; on an M6 with its screen locked, the display lookup took a p50 of 13.6 to 13.7 ms with the on-screen windows only against 33.1 ms with every window ([measurements](benchmarks/2026-11-24-mac-capture-cadence/README.md)). ScreenCaptureKit's gate (`sck_cadence`), whether it delivers a change it held back (`sck_held_back_change`, which decides whether a slower pace and a pause may slow the stream further), the frame rate, GPU and WindowServer cost before and after, a last picture arriving within one interval, the start with many windows on screen, two viewers with one pausing, and the filled edge outstanding on a device |
+| Mac capture interval, pause, start, kept capture and filled frame | The interval rule, a strict gate over every common refresh, that no interval outlasts the one before, when it changes and the one change in flight are unit-tested on every platform; the filled-frame flag and the live expected frame rate in the macOS CI job; the kept source for a frame-rate change in the worker tests; on an M6 with its screen locked, the display lookup took a p50 of 13.6 to 13.7 ms with the on-screen windows only against 33.1 ms with every window ([measurements](benchmarks/2026-11-24-mac-capture-cadence/README.md)). ScreenCaptureKit's gate, whether it delivers a change it held back (which decides whether a slower pace and a pause may slow the stream further), the frame rate, GPU and WindowServer cost before and after, a last picture arriving within one interval, the start with many windows on screen, two viewers with one pausing, and the filled edge outstanding on a device |
 | Viewer following its window's display | The cap's display rule (lowered and raised at the next tick, backlog beneath it, a recovery sending the display's rate, a backlog cap held beneath a slower display and raised from on a faster one, a chosen frame rate ignoring it), the rounding of 59.94 and 119.88, the FFI op, and the app following its window with a fake runner and through a connect are tested on every platform; in a loopback session on an M6 a Smooth host followed `Viewer::set_display_refresh(60.0)` and back, standing in for a window move ([measurements](benchmarks/2026-11-24-viewer-refresh/README.md)). The Windows and Linux runners compile in CI only; a window moved between displays and a display's mode switched on a Mac, a Windows viewer on a 59.94 or 119.88 Hz mode against a 60 or 120 Hz host, and the Windows and Linux runners' `display_changed` on a move (X11 and Wayland) and a mode change are outstanding on a device |
 | Windows display and system kept awake while capturing | The keeper's timing and the watchdog's loop are unit-tested on every platform and its power request is created in the Windows CI job; a viewer past the display-off timeout, `powercfg /requests` during capture, a network stall and a pause, and waking a dark display, in the app and through the service, outstanding on a device |
 | Same owner's locked login / password entry | Session identity and desktop transition handling implemented; actual password-entry acceptance pending |

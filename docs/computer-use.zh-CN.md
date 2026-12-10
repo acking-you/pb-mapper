@@ -223,7 +223,7 @@ GUI 线程：AndroidComputer ──DeviceCall──▶ calls   ◀──next / r
   use 的调用，JSON，带回复与截图字节）、`input`（远程桌面控制者的输入，不回复）、`capture`（屏幕共享的
   采集与编码）。服务的线程取下一件事、做完回报，所以 Rust 不持有 `JavaVM`、不持有 Android context，
   从不调用 Java；服务离开即断开它的会话，它手上的调用失败。这个 crate 不调用系统 API、不含 JNI，在所有
-  系统上编译和测试。JNI 在 FFI 的 `phone_jni.rs`，即 `PhoneNative.kt` 的静态 native。
+  系统上编译和测试。JNI 在独立的 crate `pb-mapper-android-jni` 里，即 `PhoneNative.kt` 的静态 native，由 FFI 在 Android 上链接。
 - **两个工作线程**：无障碍服务连上后启动两个线程：`CallsWorker` 一次答一个 agent 的调用（由
   `PhoneCalls.kt`、`PhoneTree.kt` 调用 Android）；`InputWorker` 播放远程桌面控制者的输入。两者分开，
   因为遍历控件树或截图可能要几秒，手指不能排在它后面。服务不监听事件、不自行读取任何东西，只做主人启动的
@@ -284,7 +284,7 @@ GUI 线程：AndroidComputer ──DeviceCall──▶ calls   ◀──next / r
 线程扮演；CI 的 `android-check` 对 FFI 的 Android 构建跑 clippy，并跑 Kotlin 部分的 JVM 单元测试
 （`CallsWorkerTest`、`InputWorkerTest`、`PhoneTextTest` 等，Android 调用全部是假的）；CI 的
 `android-emulator` 在 API 34 模拟器上跑 instrumented 测试，其中 `PhoneEndToEndTest` 用 shell 打开无障碍
-服务，在 App 进程里扮演一个 agent（`phone_probe.rs`）直接调用手机的 computer 后端：`takeScreenshot`
+服务，在 App 进程里扮演一个 agent（`pb-mapper-phone-probe`）直接调用手机的 computer 后端：`takeScreenshot`
 截图方向正确、点按落在指定位置并以抬起结束、点进输入框后打出的文字到达。模拟器说明不了的：各厂商的
 Android、Android 11/13/15/16、受限设置、`takeScreenshot` 节流的边界、控件树在真实 App 上的表现、截图
 回退到屏幕共享，真机验收步骤见
