@@ -507,7 +507,7 @@
   "hostRevokeAction": "Revoke and stop sharing",
   "hostRevokeUnreadable": "Revoke the saved invitation",
   "phoneRevokeConfirmBody": "Everyone holding this phone's invitation loses access, agents included. A new invitation is made the next time you share the screen or let agents use this phone.",
-  "@phoneRevokeConfirmBody": {"description": "Android: the body of the confirmation before a phone's invitations are revoked. One identity serves its shared screen and its agents, so both invitations go."},
+  "@phoneRevokeConfirmBody": {"description": "Android: the body of the confirmation before a phone's invitations are revoked. Its shared screen and its agents answer under identities of their own, and revoking replaces both, so both invitations go."},
   "hostErrorHelperForeignApp": "The desktop service belongs to another installed copy of pb-mapper, so this app cannot check its background sharing. Choosing “{action}” updates the service to this version (one administrator approval), and the app then reopens from where it is installed.",
   "@hostErrorHelperForeignApp": {"description": "action: the button or menu item that reinstalls the service.", "placeholders": {"action": {"type": "String"}}},
   "hostErrorHelperOutdated": "The desktop service is out of date. Choosing “{action}” updates it (one administrator approval).",

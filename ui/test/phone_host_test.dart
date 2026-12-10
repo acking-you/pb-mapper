@@ -86,6 +86,9 @@ void main() {
         'auto_start': false,
         'background': false,
       });
+      // Under no name: Rust gives the phone its own, from the identity
+      // the host starts with.
+      expect(api.desktop.askedService, '');
       expect(api.desktop.ops, isNot(contains('host_enable')));
       expect(api.desktop.trust.saved, isNull);
       expect(phone.calls.where((c) => c == 'requestNotifications'), [
@@ -289,7 +292,7 @@ void main() {
       expect(api.desktop.sharing, isTrue);
       await _tapIn(tester, _key('host-more'));
       await _tapIn(tester, _key('host-revoke'));
-      // One identity serves the shared screen and the agents.
+      // The screen's identity and the agents' are both replaced.
       expect(find.text(_l10n('en').phoneRevokeConfirmBody), findsOneWidget);
       await tester.tap(_key('confirm-destructive'));
       await settle(tester);
@@ -336,10 +339,7 @@ void main() {
     expect(store.hostView.value.phone, isTrue);
     expect(store.hostView.value.backgroundService, isFalse);
 
-    final outcome = await store.sharePhone(
-      service: FakePhoneDesktop.service,
-      allowControl: true,
-    );
+    final outcome = await store.sharePhone(allowControl: true);
     expect(outcome, PhoneShare.shared);
     expect(askedAtUnlock, isEmpty);
     expect(phone.calls, contains('startSharing'));

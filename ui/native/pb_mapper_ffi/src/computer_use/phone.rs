@@ -4,9 +4,11 @@
 //! The host follows its own switch, not the screen share: an agent sees the
 //! phone through the accessibility service's screenshots and works it
 //! through its gestures, so the owner need not share the screen for it. It
-//! is published as `computer:<name>` under the phone's one identity
-//! (`desktop::phone`), which the desktop host shares, so the invitation an
-//! agent was given stays good whether or not the screen is shared:
+//! is published as `computer:<name>` under the phone's kept identity for
+//! agents (`desktop::phone`), so the invitation an agent was given stays
+//! good whether or not the screen is shared. That identity is not the
+//! shared screen's: an invitation to watch the screen, which carries that
+//! one's fingerprint and token, opens nothing here.
 //!
 //! - **The screen is not shared**: the host stands alone, through the relay
 //!   the app is set to.
@@ -120,7 +122,7 @@ struct Running {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Desired {
     service: String,
-    /// The certificate it answers with.
+    /// The certificate it answers with: the agents' own.
     fingerprint: [u8; 32],
     /// The desktop host's `pbd1.`, which the invitation carries.
     desktop: Option<String>,
@@ -307,43 +309,43 @@ async fn wanted(
     directory: PathBuf,
     client: Result<Client, CtlError>,
 ) -> Result<Wanted, CtlError> {
+    // The agents' own identity, never the shared screen's: whoever holds an
+    // invitation to the screen holds its certificate's fingerprint and its
+    // token, and must not be able to make the agents' invitation of them.
+    // The name is the phone's, which the screen's certificate gives.
+    let identities = blocking(move || phone::identities(&directory)).await??;
+    let name = phone::default_name(&identities.screen)?;
+    let (fingerprint, _) = identities
+        .agents
+        .grant()
+        .map_err(|error| CtlError::io(error.to_string()))?;
+    let desired = |desktop, allow_direct, lan_first, relay| Desired {
+        service: format!("computer:{name}"),
+        fingerprint,
+        desktop,
+        shell: settings.shell,
+        files: settings.files,
+        allow_direct,
+        lan_first,
+        relay,
+    };
     if let DesktopShare::Local(local) = share {
-        let name = phone::default_name(&local.identity)?;
         return Ok(Wanted {
-            desired: Desired {
-                service: format!("computer:{name}"),
-                fingerprint: local.invitation.fingerprint,
-                desktop: local.control_allowed.then(|| local.invitation.encode()),
-                shell: settings.shell,
-                files: settings.files,
-                allow_direct: local.allow_direct,
-                lan_first: local.lan_first,
-                relay: local.relay.identity.clone(),
-            },
-            identity: local.identity.clone(),
+            desired: desired(
+                local.control_allowed.then(|| local.invitation.encode()),
+                local.allow_direct,
+                local.lan_first,
+                local.relay.identity.clone(),
+            ),
+            identity: identities.agents,
             client: local.relay.client.clone(),
             desktop_service: Some(local.invitation.service.clone()),
         });
     }
     let relay = HostRelay::new(client?, process_credential()?);
-    let identity = blocking(move || phone::identity(&directory)).await??;
-    let name = phone::default_name(&identity)?;
-    let fingerprint = identity
-        .invitation(format!("desktop:{name}"))
-        .map_err(|error| CtlError::io(error.to_string()))?
-        .fingerprint;
     Ok(Wanted {
-        desired: Desired {
-            service: format!("computer:{name}"),
-            fingerprint,
-            desktop: None,
-            shell: settings.shell,
-            files: settings.files,
-            allow_direct: true,
-            lan_first,
-            relay: relay.identity,
-        },
-        identity,
+        desired: desired(None, true, lan_first, relay.identity),
+        identity: identities.agents,
         client: relay.client,
         desktop_service: None,
     })
@@ -615,7 +617,8 @@ mod tests {
                 let client = state.relay_client().unwrap();
                 (state.computer_use(), state.desktop_config_dir(), client)
             };
-            let identity = phone::identity(&directory).unwrap();
+            let identities = phone::identities(&directory).unwrap();
+            let identity = identities.screen.clone();
             let shared = identity.invitation("desktop:my-phone".into()).unwrap();
             let share = |control_allowed| {
                 DesktopShare::Local(Box::new(crate::desktop::LocalShare {
@@ -645,6 +648,15 @@ mod tests {
                 Some("desktop:my-phone")
             );
             assert_eq!(beside(false).await.desired.desktop, None);
+            // Whoever holds the screen's invitation holds neither the
+            // agents' certificate nor their token, shared or not: the
+            // agents' host refuses it.
+            assert_ne!(invitation.fingerprint, shared.fingerprint);
+            assert_ne!(controlled.desired.fingerprint, shared.fingerprint);
+            let (_, viewers_token) = identities.screen.grant().unwrap();
+            assert!(identities.agents.token_matches(&invitation.token));
+            assert!(!identities.agents.token_matches(&viewers_token));
+            assert!(!identities.screen.token_matches(&invitation.token));
 
             let off = Request::SetHost {
                 enabled: false,

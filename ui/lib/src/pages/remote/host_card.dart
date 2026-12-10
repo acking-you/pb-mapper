@@ -511,10 +511,8 @@ class _PhoneSetupCardState extends State<_PhoneSetupCard> {
 
   Future<void> _share() async {
     final desktop = AppScope.of(context).store.desktop;
-    final v = widget.view;
     setState(() => _declined = false);
     final outcome = await desktop.sharePhone(
-      service: v.defaultService ?? defaultServiceName(Platform.localHostname),
       allowControl: _allowControl && _canControl,
     );
     if (mounted && outcome == PhoneShare.declined) {

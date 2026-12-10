@@ -65,6 +65,13 @@ impl HostSlot {
     )
 )]
 pub(crate) struct LocalShare {
+    #[cfg_attr(
+        target_os = "android",
+        expect(
+            dead_code,
+            reason = "a phone's agents answer under an identity of their own, not the shared screen's"
+        )
+    )]
     pub(crate) identity: desktop::HostIdentity,
     pub(crate) invitation: desktop::Invitation,
     pub(crate) control_allowed: bool,
@@ -289,8 +296,8 @@ pub(super) async fn revoke_trust_with_background(
 }
 
 /// Revoking retires what invitations were made from. A computer's host
-/// identity is its remembered grant, already forgotten; a phone keeps one
-/// identity for all its hosts, which goes here.
+/// identity is its remembered grant, already forgotten; a phone keeps its
+/// own, its shared screen's and its agents', and both go here.
 #[cfg(not(target_os = "android"))]
 async fn retire_identity(_: PathBuf) -> Result<(), CtlError> {
     Ok(())
@@ -590,7 +597,7 @@ pub(super) async fn start_local(handle: &PbMapperHandle, start: Start) -> Result
         relay: config.server_address.clone(),
         namespace: credential.key_id(),
     };
-    let (settings, remember, saved) = match start {
+    let (mut settings, remember, saved) = match start {
         Start::Fresh(start) => {
             if start.auto_start && !start.remember {
                 return Err(err(
@@ -638,6 +645,7 @@ pub(super) async fn start_local(handle: &PbMapperHandle, start: Start) -> Result
         let directory = scope.directory.clone();
         blocking(move || fresh_identity(&directory)).await??
     };
+    own_name(&mut settings, &identity)?;
     let persisted = remember.then(|| trust::Saved::new(&scope, settings.clone(), &identity));
     let local_identity = LocalIdentity {
         scope,
@@ -667,14 +675,33 @@ pub(super) async fn start_local(handle: &PbMapperHandle, start: Start) -> Result
 }
 
 /// The identity of a host nothing remembered: a new one, except on a phone,
-/// whose hosts share the one it keeps (`phone`).
+/// which keeps one for its shared screen (`phone`).
 #[cfg(not(target_os = "android"))]
 fn fresh_identity(_: &Path) -> Result<desktop::HostIdentity, CtlError> {
     desktop::HostIdentity::generate().map_err(err)
 }
 #[cfg(target_os = "android")]
 fn fresh_identity(directory: &Path) -> Result<desktop::HostIdentity, CtlError> {
-    super::phone::identity(directory)
+    Ok(super::phone::identities(directory)?.screen)
+}
+
+/// A phone shared under no name is shared under its own, which its
+/// identity gives. Named here, from the identity the host starts with, and
+/// not by the window beforehand: the window may have read the name while
+/// the vault was locked, when the identity was not yet the kept one.
+#[cfg(not(target_os = "android"))]
+fn own_name(_: &mut trust::Settings, _: &desktop::HostIdentity) -> Result<(), CtlError> {
+    Ok(())
+}
+#[cfg(target_os = "android")]
+fn own_name(
+    settings: &mut trust::Settings,
+    identity: &desktop::HostIdentity,
+) -> Result<(), CtlError> {
+    if settings.service.is_empty() {
+        settings.service = format!("desktop:{}", super::phone::default_name(identity)?);
+    }
+    Ok(())
 }
 
 /// This app's host is gone. On a phone it rested on the screen-share

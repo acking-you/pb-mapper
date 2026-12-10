@@ -384,8 +384,8 @@ fn capabilities_json(support: desktop::HostSupport) -> Value {
 async fn default_service(handle: &PbMapperHandle) -> Option<String> {
     let directory = handle.state.lock().await.desktop_config_dir();
     let named = blocking(move || {
-        let identity = phone::identity(&directory)?;
-        phone::default_name(&identity)
+        let identities = phone::identities(&directory)?;
+        phone::default_name(&identities.screen)
     })
     .await;
     match named {

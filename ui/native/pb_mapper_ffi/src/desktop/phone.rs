@@ -1,15 +1,19 @@
 //! What only a phone's hosts need (Android).
 //!
-//! **One identity.** A phone shares its screen only while its owner agrees
-//! in Android's dialog, so nothing of a host is remembered the way a
+//! **Kept identities.** A phone shares its screen only while its owner
+//! agrees in Android's dialog, so nothing of a host is remembered the way a
 //! computer's is (`trust`). Its identity still must not change with every
 //! start: a viewer keeps the phone by its certificate, and an agent by its
-//! invitation. So the desktop host and the computer-use host share one
-//! identity, kept beside the remembered computers' vault and sealed under
+//! invitation. So the phone keeps two, one for its shared screen and one
+//! for its agents, beside the remembered computers' vault and sealed under
 //! the same data key, which an Android Keystore key wraps and Dart unwraps
-//! once per process. While that vault is locked the identity is this
-//! process's own, and the next start after it is unlocked takes the kept
-//! one.
+//! once per process. While that vault is locked they are this process's
+//! own, and the next start after it is unlocked takes the kept ones.
+//!
+//! Two, not one: an invitation is a certificate's fingerprint and a bearer
+//! token, and on a phone the agents' host runs whether or not viewers may
+//! control the screen. Under one identity, whoever was invited only to
+//! watch could have made the agents' invitation out of their own.
 //!
 //! **One screen share.** The desktop host rests on the screen-share
 //! service, which holds the owner's consent. When the host goes, the
@@ -32,10 +36,11 @@ use std::sync::atomic::Ordering;
 const FILE: &str = "phone-identity.bin";
 #[cfg(any(target_os = "android", all(test, any(target_os = "macos", windows))))]
 const AAD: &[u8] = b"pb-mapper/phone-identity/1";
-/// A sealed identity is a certificate, a key and a token: far below this.
+/// A sealed identity is a certificate, a key and a token, and the file
+/// holds two: far below this.
 const LIMIT: u64 = 64 * 1024;
 
-/// What seals the identity: the vault's data key, or nothing while it is
+/// What seals the identities: the vault's data key, or nothing while it is
 /// locked.
 pub(crate) trait Sealing {
     fn seal(&self, plain: Vec<u8>) -> Option<Result<Vec<u8>, CtlError>>;
@@ -52,13 +57,60 @@ impl Sealing for crate::desktop_computers::BesideVault<'_> {
     }
 }
 
+/// The phone's two identities.
+#[derive(Clone)]
+pub(crate) struct Identities {
+    /// The shared screen's: what a viewer's invitation is made of, and
+    /// what names the phone.
+    pub(crate) screen: HostIdentity,
+    /// The agents': another certificate and another token.
+    pub(crate) agents: HostIdentity,
+}
+
+impl Identities {
+    fn generate() -> Result<Self, CtlError> {
+        Ok(Self {
+            screen: HostIdentity::generate().map_err(io)?,
+            agents: HostIdentity::generate().map_err(io)?,
+        })
+    }
+
+    /// Both secrets, each behind its length.
+    fn encode(&self) -> Result<Vec<u8>, CtlError> {
+        let mut plain = Vec::new();
+        for identity in [&self.screen, &self.agents] {
+            let secret = identity.encode_secret().map_err(io)?;
+            let length = u32::try_from(secret.len()).map_err(io)?;
+            plain.extend_from_slice(&length.to_be_bytes());
+            plain.extend_from_slice(&secret);
+        }
+        Ok(plain)
+    }
+
+    fn decode(plain: &[u8]) -> Option<Self> {
+        fn take(rest: &mut &[u8]) -> Option<HostIdentity> {
+            let (length, after) = rest.split_first_chunk::<4>()?;
+            let length = usize::try_from(u32::from_be_bytes(*length)).ok()?;
+            let (secret, after) = after.split_at_checked(length)?;
+            *rest = after;
+            HostIdentity::decode_secret(secret).ok()
+        }
+        let mut rest = plain;
+        let identities = Self {
+            screen: take(&mut rest)?,
+            agents: take(&mut rest)?,
+        };
+        rest.is_empty().then_some(identities)
+    }
+}
+
 struct Kept {
-    identity: HostIdentity,
-    /// It is the one in the file: read from it, or written to it.
+    identities: Identities,
+    /// They are the ones in the file: read from it, or written to it.
     sealed: bool,
 }
 
-/// The phone's identity as this process holds it.
+/// The phone's identities as this process holds them.
 #[derive(Default)]
 pub(crate) struct Phone {
     kept: parking_lot::Mutex<Option<Kept>>,
@@ -81,40 +133,40 @@ fn read(path: &Path) -> Result<Option<Vec<u8>>, CtlError> {
 }
 
 impl Phone {
-    /// The identity this phone's hosts share. The kept one, once `sealing`
-    /// opens it; until then one made for this process, which is kept
-    /// itself when there is none to open and `sealing` seals.
-    pub(crate) fn identity(
+    /// The phone's identities. The kept ones, once `sealing` opens them;
+    /// until then two made for this process, which are kept themselves
+    /// when there are none to open and `sealing` seals.
+    pub(crate) fn identities(
         &self,
         directory: &Path,
         sealing: &impl Sealing,
-    ) -> Result<HostIdentity, CtlError> {
+    ) -> Result<Identities, CtlError> {
         let mut kept = self.kept.lock();
         if let Some(kept) = kept.as_ref().filter(|kept| kept.sealed) {
-            return Ok(kept.identity.clone());
+            return Ok(kept.identities.clone());
         }
         let path = directory.join(FILE);
         if let Some(sealed) = read(&path)? {
             match sealing.open(sealed) {
                 Some(Ok(plain)) => {
-                    if let Ok(identity) = HostIdentity::decode_secret(&plain) {
+                    if let Some(identities) = Identities::decode(&plain) {
                         *kept = Some(Kept {
-                            identity: identity.clone(),
+                            identities: identities.clone(),
                             sealed: true,
                         });
-                        return Ok(identity);
+                        return Ok(identities);
                     }
                 }
                 // Another key sealed it (the Keystore's was reset), or it
-                // is damaged: nobody opens it again, and the identity made
-                // below takes its place.
+                // is damaged: nobody opens it again, and the identities
+                // made below take its place.
                 Some(Err(_)) => {}
                 // Locked: this process's own, until the vault is unlocked.
                 None => return Self::own(&mut kept),
             }
         }
-        let identity = Self::own(&mut kept)?;
-        let sealed = match identity.encode_secret().map(|secret| sealing.seal(secret)) {
+        let identities = Self::own(&mut kept)?;
+        let sealed = match identities.encode().map(|plain| sealing.seal(plain)) {
             Ok(Some(Ok(sealed))) => match write_private(&path, &sealed) {
                 Ok(()) => true,
                 Err(failure) => {
@@ -127,12 +179,11 @@ impl Phone {
         if let Some(kept) = kept.as_mut() {
             kept.sealed = sealed;
         }
-        Ok(identity)
+        Ok(identities)
     }
 
-    /// The identity made for this process, made now if there is none.
-    /// Forget the identity, here and in `directory`: the next host is
-    /// given a new one, and no invitation made from this one opens it.
+    /// Forget the identities, here and in `directory`: the next hosts are
+    /// given new ones, and no invitation made from these opens them.
     pub(crate) fn forget(&self, directory: &Path) -> Result<(), CtlError> {
         let mut kept = self.kept.lock();
         match std::fs::remove_file(directory.join(FILE)) {
@@ -144,42 +195,44 @@ impl Phone {
         Ok(())
     }
 
-    fn own(kept: &mut Option<Kept>) -> Result<HostIdentity, CtlError> {
+    /// The identities made for this process, made now if there are none.
+    fn own(kept: &mut Option<Kept>) -> Result<Identities, CtlError> {
         if let Some(kept) = kept.as_ref() {
-            return Ok(kept.identity.clone());
+            return Ok(kept.identities.clone());
         }
-        let identity = HostIdentity::generate().map_err(io)?;
+        let identities = Identities::generate()?;
         *kept = Some(Kept {
-            identity: identity.clone(),
+            identities: identities.clone(),
             sealed: false,
         });
-        Ok(identity)
+        Ok(identities)
     }
 }
 
-/// The identity this phone's hosts share, kept in `directory` beside the
-/// remembered computers' vault.
+/// The phone's identities, kept in `directory` beside the remembered
+/// computers' vault.
 #[cfg(any(target_os = "android", all(test, any(target_os = "macos", windows))))]
-pub(crate) fn identity(directory: &Path) -> Result<HostIdentity, CtlError> {
+pub(crate) fn identities(directory: &Path) -> Result<Identities, CtlError> {
     let sealing = crate::desktop_computers::BesideVault {
         directory,
         aad: AAD,
     };
-    PHONE.identity(directory, &sealing)
+    PHONE.identities(directory, &sealing)
 }
 
-/// The owner revoked the phone's invitations: its identity is forgotten,
-/// so the hosts started next answer with another certificate and token.
+/// The owner revoked the phone's invitations: its identities are forgotten,
+/// so the hosts started next answer with other certificates and tokens.
 #[cfg(target_os = "android")]
 pub(crate) fn forget(directory: &Path) -> Result<(), CtlError> {
     PHONE.forget(directory)
 }
 
 /// The name a phone's services carry unless its owner gives another:
-/// `android-` and eight hex digits of its certificate's fingerprint, the
-/// same for as long as the identity is, and unlike any other phone's.
-pub(crate) fn default_name(identity: &HostIdentity) -> Result<String, CtlError> {
-    let fingerprint = identity
+/// `android-` and eight hex digits of the fingerprint of its shared
+/// screen's certificate (`screen`), the same for as long as the identities
+/// are, and unlike any other phone's.
+pub(crate) fn default_name(screen: &HostIdentity) -> Result<String, CtlError> {
+    let fingerprint = screen
         .invitation("desktop:phone".into())
         .map_err(io)?
         .fingerprint;
@@ -326,86 +379,98 @@ mod tests {
         }
     }
 
-    fn fingerprint(identity: &HostIdentity) -> [u8; 32] {
-        identity
-            .invitation("desktop:phone".into())
-            .unwrap()
-            .fingerprint
+    /// The fingerprints of both certificates.
+    fn fingerprint(identities: &Identities) -> [[u8; 32]; 2] {
+        [&identities.screen, &identities.agents].map(|identity| {
+            identity
+                .invitation("desktop:phone".into())
+                .unwrap()
+                .fingerprint
+        })
     }
 
-    /// The identity is the same for every host of a process, kept once the
-    /// vault's key is there, and the same again in the next process. While
-    /// the vault is locked a process has its own, which gives way to the
-    /// kept one once the vault opens it. One sealed by a key that is gone
-    /// is replaced.
+    /// The identities are the same for every host of a process, kept once
+    /// the vault's key is there, and the same again in the next process.
+    /// While the vault is locked a process has its own, which give way to
+    /// the kept ones once the vault opens them. Ones sealed by a key that
+    /// is gone are replaced.
     #[test]
-    fn a_phone_keeps_one_identity_once_the_vault_is_unlocked() {
+    fn a_phone_keeps_its_identities_once_the_vault_is_unlocked() {
         let root = TempRoot::new("phone-identity");
         let vault = Vault::new(true, 0x5a);
         let first = Phone::default();
-        let made = first.identity(root.path(), &vault).unwrap();
+        let made = first.identities(root.path(), &vault).unwrap();
         assert_eq!(
-            fingerprint(&first.identity(root.path(), &vault).unwrap()),
+            fingerprint(&first.identities(root.path(), &vault).unwrap()),
             fingerprint(&made)
         );
         assert!(root.path().join(FILE).exists());
-        let name = default_name(&made).unwrap();
+        let name = default_name(&made.screen).unwrap();
         assert!(name.starts_with("android-") && name.len() == 16, "{name}");
+        // The screen's and the agents' are two: an invitation to watch the
+        // screen carries neither the agents' certificate nor their token,
+        // so nothing an agent may do opens to it.
+        let (screen, viewers_token) = made.screen.grant().unwrap();
+        let (agents, agents_token) = made.agents.grant().unwrap();
+        assert_ne!(screen, agents);
+        assert!(made.agents.token_matches(&agents_token));
+        assert!(!made.agents.token_matches(&viewers_token));
+        assert!(!made.screen.token_matches(&agents_token));
 
         // The next process finds it locked, then unlocked.
         let next = Phone::default();
         vault.unlocked.store(false, Ordering::Relaxed);
-        let own = next.identity(root.path(), &vault).unwrap();
+        let own = next.identities(root.path(), &vault).unwrap();
         assert_ne!(fingerprint(&own), fingerprint(&made));
         assert_eq!(
-            fingerprint(&next.identity(root.path(), &vault).unwrap()),
+            fingerprint(&next.identities(root.path(), &vault).unwrap()),
             fingerprint(&own)
         );
         vault.unlocked.store(true, Ordering::Relaxed);
-        let kept = next.identity(root.path(), &vault).unwrap();
+        let kept = next.identities(root.path(), &vault).unwrap();
         assert_eq!(fingerprint(&kept), fingerprint(&made));
-        assert_eq!(default_name(&kept).unwrap(), name);
+        assert_eq!(default_name(&kept.screen).unwrap(), name);
 
         // The Keystore's key was reset: what it sealed opens no more.
         let reset = Vault::new(true, 0x33);
-        let replaced = Phone::default().identity(root.path(), &reset).unwrap();
+        let replaced = Phone::default().identities(root.path(), &reset).unwrap();
         assert_ne!(fingerprint(&replaced), fingerprint(&made));
         assert_eq!(
-            fingerprint(&Phone::default().identity(root.path(), &reset).unwrap()),
+            fingerprint(&Phone::default().identities(root.path(), &reset).unwrap()),
             fingerprint(&replaced)
         );
     }
 
-    /// A process that made its own identity while nothing was kept keeps
-    /// that one once the vault is unlocked: the hosts already running on it
+    /// A process that made its own identities while nothing was kept keeps
+    /// those once the vault is unlocked: the hosts already running on them
     /// stay reachable after the next start.
     #[test]
     fn an_identity_made_while_locked_is_the_one_kept_when_none_was() {
         let root = TempRoot::new("phone-identity-first");
         let vault = Vault::new(false, 0x5a);
         let phone = Phone::default();
-        let own = phone.identity(root.path(), &vault).unwrap();
+        let own = phone.identities(root.path(), &vault).unwrap();
         assert!(!root.path().join(FILE).exists());
         vault.unlocked.store(true, Ordering::Relaxed);
-        let kept = phone.identity(root.path(), &vault).unwrap();
+        let kept = phone.identities(root.path(), &vault).unwrap();
         assert_eq!(fingerprint(&kept), fingerprint(&own));
-        let next = Phone::default().identity(root.path(), &vault).unwrap();
+        let next = Phone::default().identities(root.path(), &vault).unwrap();
         assert_eq!(fingerprint(&next), fingerprint(&own));
     }
 
-    /// Revoking forgets the identity for good: this process and the next
-    /// answer with another, which is kept in its turn.
+    /// Revoking forgets the identities for good: this process and the next
+    /// answer with others, which are kept in their turn.
     #[test]
     fn a_forgotten_identity_is_replaced_for_good() {
         let root = TempRoot::new("phone-identity-forgotten");
         let vault = Vault::new(true, 0x5a);
         let phone = Phone::default();
-        let first = phone.identity(root.path(), &vault).unwrap();
+        let first = phone.identities(root.path(), &vault).unwrap();
         phone.forget(root.path()).unwrap();
         assert!(!root.path().join(FILE).exists());
-        let second = phone.identity(root.path(), &vault).unwrap();
+        let second = phone.identities(root.path(), &vault).unwrap();
         assert_ne!(fingerprint(&second), fingerprint(&first));
-        let next = Phone::default().identity(root.path(), &vault).unwrap();
+        let next = Phone::default().identities(root.path(), &vault).unwrap();
         assert_eq!(fingerprint(&next), fingerprint(&second));
         // Nothing kept is nothing to forget.
         Phone::default()

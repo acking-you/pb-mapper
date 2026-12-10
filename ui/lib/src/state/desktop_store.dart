@@ -1071,20 +1071,20 @@ class DesktopStore {
     });
   }
 
-  /// Shares this phone's screen (Android) under [service], view-only or
-  /// with control: Android's consent first, asked each time, then the host,
-  /// on the phone's one display. Nothing is remembered and nothing starts by
+  /// Shares this phone's screen (Android), view-only or with control:
+  /// Android's consent first, asked each time, then the host, on the
+  /// phone's one display. Nothing is remembered and nothing starts by
   /// itself. The vault is unlocked first, since its key seals the phone's
   /// identity; if it stays locked the host still starts, under an identity
-  /// of this run's. Declined, nothing starts and nothing is an error; a
-  /// host that fails after the consent gives the consent back, and the
-  /// failure is the host view's `error`. Once shared, a phone that may not
-  /// post notifications is asked to, once a run: the notification that
-  /// shows while the screen is shared carries Stop.
-  Future<PhoneShare> sharePhone({
-    required String service,
-    required bool allowControl,
-  }) async {
+  /// of this run's. The host is started under no name, which Rust takes as
+  /// the phone's own: that name comes from the identity the host starts
+  /// with, and one read before the vault was unlocked may be another's.
+  /// Declined, nothing starts and nothing is an error; a host that fails
+  /// after the consent gives the consent back, and the failure is the host
+  /// view's `error`. Once shared, a phone that may not post notifications
+  /// is asked to, once a run: the notification that shows while the screen
+  /// is shared carries Stop.
+  Future<PhoneShare> sharePhone({required bool allowControl}) async {
     var outcome = PhoneShare.failed;
     await _hostAction(enabling: true, () async {
       _cancelHostResume();
@@ -1100,7 +1100,7 @@ class DesktopStore {
       }
       try {
         await _api.startHost(
-          service: service,
+          service: '',
           displayId: 0,
           allowControl: allowControl,
         );

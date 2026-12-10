@@ -59,7 +59,10 @@ class FakePhoneDesktop extends FakeDesktopApi {
     return super.capabilities();
   }
 
-  /// As Rust: no consent, no host.
+  /// The name the app last asked a host under, as it sent it.
+  String? askedService;
+
+  /// As Rust: no consent, no host; and no name is the phone's own.
   @override
   Future<String> startHost({
     required String service,
@@ -72,8 +75,9 @@ class FakePhoneDesktop extends FakeDesktopApi {
     bool background = false,
   }) {
     if (!sharing) failNext('host_start', 'PERMISSION_MISSING');
+    askedService = service;
     return super.startHost(
-      service: service,
+      service: service.isEmpty ? FakePhoneDesktop.service : service,
       displayId: displayId,
       allowControl: allowControl,
       relayOnly: relayOnly,
