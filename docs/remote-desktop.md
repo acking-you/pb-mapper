@@ -1835,7 +1835,8 @@ global actions and input method.
   nothing cancels whatever Android has not played yet, this service's own
   pieces included, so a tap's lift would reach the app as a cancel when the
   next tap followed at once, and a scroll's finger would not lift before it
-  landed again.
+  landed again. Keys, text and global actions wait the same way, so what is
+  typed right after a tap goes to the field the tap focused.
 - The host's drag-start guard keeps the press of a drag that follows a tap
   outside Android's own double-tap time and slop, which the service
   reports.

@@ -24,7 +24,9 @@ import kotlin.concurrent.withLock
  * app under the finger would see the stroke before it cancelled instead of
  * lifted. So a landing waits until every piece dispatched before it was
  * played ([settle]): a double tap is two taps, and a scroll's finger lifts
- * before it lands again.
+ * before it lands again. Keys, text and global actions wait the same way,
+ * so what is typed right after a tap goes to the field the tap focused, and
+ * Back does not overtake the tap before it.
  *
  * When Android cancels the stroke (someone touched the screen), the next
  * piece is refused: the finger then counts as lifted, and [onInterrupted]
@@ -93,7 +95,11 @@ internal class PhoneInput(
         if (count <= from) path.rLineTo(0f, 0f)
     }
 
-    /** Wait until Android has played every piece dispatched so far, [SETTLE_MS] at most. */
+    /**
+     * Wait until Android has played every piece dispatched so far,
+     * [SETTLE_MS] at most. A finger held down waits for nothing: its last
+     * piece was played, and the stroke stays open for the next.
+     */
     private fun settle() {
         var left = TimeUnit.MILLISECONDS.toNanos(SETTLE_MS)
         lock.withLock {
@@ -162,12 +168,17 @@ internal class PhoneInput(
     }
 
     override fun global(action: Int) {
+        settle()
         service.performGlobalAction(action)
     }
 
-    override fun key(code: Int, meta: Int, down: Boolean) = typing.key(code, meta, down)
+    override fun key(code: Int, meta: Int, down: Boolean) {
+        settle()
+        typing.key(code, meta, down)
+    }
 
     override fun text(text: String) {
+        settle()
         typing.text(text)
     }
 
