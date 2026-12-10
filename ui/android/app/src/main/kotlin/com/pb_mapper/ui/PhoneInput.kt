@@ -62,7 +62,7 @@ internal class PhoneInput(
     private var lastX = 0f
     private var lastY = 0f
 
-    override fun touch(phase: Int, points: FloatArray, count: Int, durationMs: Long) {
+    override fun touch(phase: Int, points: FloatArray, count: Int, durationMs: Long, wanted: () -> Boolean) {
         val duration = durationMs.coerceIn(1, MAX_PIECE_MS)
         when (phase) {
             PhoneNative.TOUCH_DOWN -> {
@@ -71,6 +71,8 @@ internal class PhoneInput(
                 // wait.
                 screen.awake(WAKE_WAIT_MS)
                 settle()
+                // The controller lost the phone while this waited.
+                if (!wanted()) return
                 val path = Path().apply { moveTo(points[0], points[1]) }
                 follow(path, points, 1, count)
                 begin(path, duration, points[2 * count - 2], points[2 * count - 1])
@@ -177,19 +179,19 @@ internal class PhoneInput(
         onInterrupted()
     }
 
-    override fun global(action: Int) {
+    override fun global(action: Int, wanted: () -> Boolean) {
         settle()
-        service.performGlobalAction(action)
+        if (wanted()) service.performGlobalAction(action)
     }
 
-    override fun key(code: Int, meta: Int, down: Boolean) {
+    override fun key(code: Int, meta: Int, down: Boolean, wanted: () -> Boolean) {
         settle()
-        typing.key(code, meta, down)
+        typing.key(code, meta, down, wanted)
     }
 
-    override fun text(text: String) {
+    override fun text(text: String, wanted: () -> Boolean) {
         settle()
-        val route = typing.text(text)
+        val route = typing.text(text, wanted)
         Log.d(TAG, "text typed through $route")
     }
 

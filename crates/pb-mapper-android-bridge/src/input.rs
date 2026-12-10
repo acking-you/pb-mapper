@@ -181,6 +181,9 @@ struct State {
     /// The finger was lifted behind the planner's back: Android cancelled
     /// the stroke, or the service or the queue went.
     interrupted: bool,
+    /// How many times the injector cut what waited. An op the service took
+    /// under an earlier count is no longer wanted.
+    cuts: u64,
 }
 
 impl State {
@@ -274,6 +277,26 @@ impl InputQueue {
         Ok(())
     }
 
+    /// The controller lost the phone: its control was withdrawn, or its
+    /// session ended. What waits is dropped and never played, and what the
+    /// service already took but has not played yet (it may be waiting for
+    /// the screen to light, or for a touch to finish) is no longer wanted
+    /// ([`Self::wanted`]). What is queued from now on plays as usual: the
+    /// lifts and key releases that follow a cut among it.
+    pub fn cut(&self) {
+        let mut state = self.state.lock();
+        state.queue.clear();
+        state.deferred = None;
+        state.cuts = state.cuts.wrapping_add(1);
+    }
+
+    /// Whether an op `session` took under cut count `cut` is still wanted:
+    /// nothing was cut since.
+    pub fn wanted(&self, session: u64, cut: u64) -> bool {
+        let state = self.state.lock();
+        state.session == Some(session) && state.cuts == cut
+    }
+
     /// Hand `op` over at `at`, after whatever is queued by then, unless it
     /// is cancelled or replaced first. One op is deferred at a time.
     pub fn defer(&self, at: Instant, op: Op) {
@@ -309,24 +332,30 @@ impl InputQueue {
 
     /// The next op for `session`, waiting up to `wait` for one.
     pub fn next(&self, session: u64, wait: Duration) -> Pulled {
+        self.next_cut(session, wait).0
+    }
+
+    /// [`Self::next`], with the cut count the op was taken under, which
+    /// [`Self::wanted`] is asked with before the op is played.
+    pub fn next_cut(&self, session: u64, wait: Duration) -> (Pulled, u64) {
         let deadline = Instant::now() + wait;
         let mut state = self.state.lock();
         loop {
             if state.session != Some(session) {
-                return Pulled::Detached;
+                return (Pulled::Detached, state.cuts);
             }
             if let Some(op) = state.queue.pop_front() {
-                return Pulled::Op(op);
+                return (Pulled::Op(op), state.cuts);
             }
             let now = Instant::now();
             let due = state.deferred.as_ref().map(|(at, _)| *at);
             if due.is_some_and(|at| at <= now)
                 && let Some((_, op)) = state.deferred.take()
             {
-                return Pulled::Op(op);
+                return (Pulled::Op(op), state.cuts);
             }
             if now >= deadline {
-                return Pulled::Idle;
+                return (Pulled::Idle, state.cuts);
             }
             let until = due.map_or(deadline, |at| at.min(deadline));
             self.changed.wait_until(&mut state, until);
@@ -453,6 +482,28 @@ mod tests {
         queue.interrupted(session);
         assert!(queue.take_interrupted());
         assert_eq!(pull(&queue, session), Pulled::Idle);
+    }
+
+    #[test]
+    fn a_cut_drops_what_waits_and_what_was_taken_is_no_longer_wanted() {
+        let queue = InputQueue::default();
+        let session = queue.attach(InputInfo::default());
+        queue.push(Op::Global(1)).unwrap();
+        queue.push(Op::Text("late".into())).unwrap();
+        queue.defer(Instant::now(), Op::Global(2));
+        // The service took the first and waits before it plays it.
+        let (taken, cut) = queue.next_cut(session, Duration::ZERO);
+        assert_eq!(taken, Pulled::Op(Op::Global(1)));
+        assert!(queue.wanted(session, cut));
+        queue.cut();
+        assert!(!queue.wanted(session, cut));
+        // What follows the cut plays as usual, and nothing from before it.
+        queue.push(Op::Touch(Touch::cancel())).unwrap();
+        let (lift, cut) = queue.next_cut(session, Duration::ZERO);
+        assert_eq!(lift, Pulled::Op(Op::Touch(Touch::cancel())));
+        assert!(queue.wanted(session, cut));
+        assert_eq!(pull(&queue, session), Pulled::Idle);
+        assert!(!queue.wanted(session + 1, cut));
     }
 
     #[test]

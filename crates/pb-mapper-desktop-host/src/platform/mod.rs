@@ -335,6 +335,11 @@ pub(crate) trait Injector: Sized {
     fn double_click(&mut self) -> Option<DoubleClickGuard> {
         None
     }
+    /// Everything is about to be let go of: the controller lost the
+    /// desktop. An injector that queues its input drops what has not been
+    /// played yet, so nothing asked before plays after; the others have
+    /// played it already.
+    fn cut(&mut self) {}
     /// Let go of a held key or button. A failure keeps it held for the next
     /// release, and is not an input failure to diagnose.
     fn release(&mut self, pressed: Pressed) -> Result<()> {

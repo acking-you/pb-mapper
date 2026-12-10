@@ -453,6 +453,7 @@ impl<P: Platform> Backend for PlatformBackend<P> {
     /// goes stale or the desktop's generation moves on, after which that
     /// part belongs to nobody's next scroll.
     fn release(&mut self) {
+        self.parts.input.cut();
         release(&mut self.held, &mut self.parts.input);
         self.forget_scroll();
     }

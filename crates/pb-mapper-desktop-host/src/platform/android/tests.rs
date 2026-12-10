@@ -817,18 +817,35 @@ fn keys_text_and_the_lock_go_to_the_accessibility_service() {
     backend
         .input_in_context(&context, &key(Key::A, true))
         .unwrap();
+    assert!(matches!(phone.played()[..], [Op::Key { down: true, .. }]));
     backend.release();
     assert!(matches!(
         phone.played()[..],
-        [
-            Op::Key { down: true, .. },
-            Op::Key {
-                code: 29,
-                down: false,
-                ..
-            }
-        ]
+        [Op::Key {
+            code: 29,
+            down: false,
+            ..
+        }]
     ));
+
+    // What the service has not played when control ends is never played:
+    // a press and text still waiting are dropped, and the finger, which may
+    // have landed, is lifted where it is.
+    for event in [
+        Input::Move { x: 10, y: 10 },
+        Input::Button {
+            button: Button::Left,
+            down: true,
+            drag_start: false,
+        },
+        Input::Text {
+            text: "late".into(),
+        },
+    ] {
+        backend.input_in_context(&context, &event).unwrap();
+    }
+    backend.release();
+    assert_eq!(phone.played(), [Op::Touch(Touch::cancel())]);
 
     phone.input.detach(phone.accessibility);
     let refused = backend

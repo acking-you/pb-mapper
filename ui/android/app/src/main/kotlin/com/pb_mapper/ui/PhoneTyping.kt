@@ -103,9 +103,14 @@ internal class PhoneTyping(private val service: AccessibilityService, private va
         field.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, caret)
     }
 
-    /** Type [typed] into the focused field; the route taken. */
-    fun text(typed: String): String {
+    /**
+     * Type [typed] into the focused field; the route taken. [wanted] is
+     * asked after the wait for the field: text a controller sent before it
+     * lost the phone is dropped.
+     */
+    fun text(typed: String, wanted: () -> Boolean = { true }): String {
         val recent = awaitFocus()
+        if (!wanted()) return "dropped"
         connection()?.let {
             it.commitText(typed, 1, null)
             return "input_method"
@@ -120,8 +125,9 @@ internal class PhoneTyping(private val service: AccessibilityService, private va
      * it. Without the keyboard connection the press does what it can and the
      * release nothing.
      */
-    fun key(code: Int, meta: Int, down: Boolean) {
+    fun key(code: Int, meta: Int, down: Boolean, wanted: () -> Boolean = { true }) {
         awaitFocus()
+        if (!wanted()) return
         val keyboard = connection()
         if (keyboard != null) {
             keyboard.sendKeyEvent(event(code, meta, down))

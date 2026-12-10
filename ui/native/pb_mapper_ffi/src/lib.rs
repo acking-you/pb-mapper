@@ -101,6 +101,7 @@ pub use phone_jni::{
     Java_com_pb_1mapper_ui_PhoneNative_inputDetach,
     Java_com_pb_1mapper_ui_PhoneNative_inputInterrupted,
     Java_com_pb_1mapper_ui_PhoneNative_inputNext, Java_com_pb_1mapper_ui_PhoneNative_inputText,
+    Java_com_pb_1mapper_ui_PhoneNative_inputWanted,
 };
 #[cfg(all(feature = "phone-probe", target_os = "android"))]
 pub use phone_probe::{

@@ -20,7 +20,9 @@
 //!
 //! Nothing here waits for Android: every op is queued and the service's
 //! input worker plays it. A stroke Android cancelled (someone touched the
-//! screen) is found at the next op, and the finger counts as lifted.
+//! screen) is found at the next op, and the finger counts as lifted. When
+//! the controller loses the phone, what is still queued is dropped (`cut`):
+//! nothing asked before plays after.
 
 use super::keys::Keyboard;
 use crate::{
@@ -339,6 +341,20 @@ impl Injector for AndroidInput {
     fn forget_scroll(&mut self) {
         // The next controller's scroll is a finger of its own.
         let _ = self.lift_scroll(Instant::now());
+    }
+    /// What waits for the service is dropped, and what it already took is
+    /// no longer wanted: a tap, a key or text queued while the service
+    /// waited on the screen or on a touch must not play after the owner
+    /// took control back. A finger that may be down is lifted where it is,
+    /// as the first thing played after the cut; one that never landed
+    /// makes that lift nothing.
+    fn cut(&mut self) {
+        let down = std::mem::take(&mut self.pressed) | self.scrolling.take().is_some();
+        self.piece = None;
+        self.queue.cut();
+        if down {
+            let _ = self.queue.push(Op::Touch(Touch::cancel()));
+        }
     }
     fn key(&mut self, key: Key, down: bool) -> Result<()> {
         match self.keyboard.key(key, down) {

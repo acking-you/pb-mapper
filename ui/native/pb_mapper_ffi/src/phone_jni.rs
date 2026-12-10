@@ -51,8 +51,9 @@ const INPUT_TOUCH: jint = 1;
 const INPUT_GLOBAL: jint = 2;
 const INPUT_KEY: jint = 3;
 const INPUT_TEXT: jint = 4;
-/// `inputNext` fills `meta[0..3]`.
-const INPUT_META: usize = 3;
+/// `inputNext` fills `meta[0..4]`: an op's three numbers, then the cut
+/// count it was taken under, which `inputWanted` is asked with.
+const INPUT_META: usize = 4;
 
 const CAPTURE_OPEN: jint = 1;
 const CAPTURE_CLOSE: jint = 2;
@@ -263,7 +264,9 @@ pub extern "system" fn Java_com_pb_1mapper_ui_PhoneNative_inputNext(
         {
             return Ok(INVALID);
         }
-        let (code, numbers) = match shared().input.next(session, wait(timeout_ms)) {
+        let (pulled, cut) = shared().input.next_cut(session, wait(timeout_ms));
+        let cut = jlong::try_from(cut).unwrap_or(jlong::MAX);
+        let (code, numbers) = match pulled {
             input::Pulled::Idle => return Ok(IDLE),
             input::Pulled::Detached => return Ok(DETACHED_CODE),
             input::Pulled::Op(Op::Touch(touch)) => {
@@ -280,17 +283,20 @@ pub extern "system" fn Java_com_pb_1mapper_ui_PhoneNative_inputNext(
                         jlong::from(touch.phase as u8),
                         jlong::from(touch.duration_ms),
                         count,
+                        cut,
                     ],
                 )
             }
-            input::Pulled::Op(Op::Global(action)) => (INPUT_GLOBAL, [jlong::from(action), 0, 0]),
+            input::Pulled::Op(Op::Global(action)) => {
+                (INPUT_GLOBAL, [jlong::from(action), 0, 0, cut])
+            }
             input::Pulled::Op(Op::Key { code, meta, down }) => (
                 INPUT_KEY,
-                [jlong::from(code), jlong::from(meta), jlong::from(down)],
+                [jlong::from(code), jlong::from(meta), jlong::from(down), cut],
             ),
             input::Pulled::Op(Op::Text(typed)) => {
                 *TYPED.lock() = Some((session, typed));
-                (INPUT_TEXT, [0; INPUT_META])
+                (INPUT_TEXT, [0, 0, 0, cut])
             }
         };
         env.set_long_array_region(&meta, 0, &numbers)?;
@@ -324,6 +330,25 @@ pub extern "system" fn Java_com_pb_1mapper_ui_PhoneNative_inputText(
         Some(typed) => java_string(&mut env, &typed),
         None => std::ptr::null_mut(),
     }
+}
+
+/// Whether an op `session` took under cut count `cut` (`inputNext`'s
+/// `meta[3]`) is still wanted: false once the host cut its input since, as
+/// it does when a controller loses the phone. Asked after a wait and before
+/// Android is called.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_pb_1mapper_ui_PhoneNative_inputWanted(
+    _env: JNIEnv,
+    _class: JClass,
+    session: jlong,
+    cut: jlong,
+) -> jboolean {
+    boolean(guard(false, || {
+        match (u64::try_from(session), u64::try_from(cut)) {
+            (Ok(session), Ok(cut)) => shared().input.wanted(session, cut),
+            _ => false,
+        }
+    }))
 }
 
 /// Android cancelled the stroke `session` held: someone touched the screen.

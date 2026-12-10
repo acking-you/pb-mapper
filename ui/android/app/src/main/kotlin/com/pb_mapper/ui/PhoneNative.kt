@@ -26,9 +26,17 @@ internal interface InputApi {
     /**
      * The next op, waiting up to [timeoutMs]: its code ([PhoneNative.IDLE],
      * [PhoneNative.DETACHED_CODE], `INPUT_*`), with its numbers in [meta] and
-     * a touch's points in [points] as x, y pairs.
+     * a touch's points in [points] as x, y pairs. `meta[3]` is the cut count
+     * the op was taken under, which [wanted] is asked with.
      */
     fun next(session: Long, timeoutMs: Int, points: FloatArray, meta: LongArray): Int
+
+    /**
+     * Whether an op taken under cut count [cut] is still wanted: false once
+     * the controller lost the phone since. Asked after a wait, before
+     * Android is called.
+     */
+    fun wanted(session: Long, cut: Long): Boolean
 
     /** The text of the `INPUT_TEXT` op just pulled. */
     fun text(session: Long): String?
@@ -88,7 +96,7 @@ internal object PhoneNative {
 
     /** The points one touch carries at most, and the numbers `inputNext` fills. */
     const val INPUT_POINTS = 16
-    const val INPUT_META = 3
+    const val INPUT_META = 4
 
     // A touch's phase, `meta[0]`.
     const val TOUCH_DOWN = 0
@@ -122,6 +130,7 @@ internal object PhoneNative {
 
     @JvmStatic external fun inputAttach(info: String): Long
     @JvmStatic external fun inputNext(session: Long, timeoutMs: Int, points: FloatArray, meta: LongArray): Int
+    @JvmStatic external fun inputWanted(session: Long, cut: Long): Boolean
     @JvmStatic external fun inputText(session: Long): String?
     @JvmStatic external fun inputInterrupted(session: Long)
     @JvmStatic external fun inputDetach(session: Long)
@@ -166,6 +175,7 @@ internal object PhoneNative {
         override fun attach(info: String) = inputAttach(info)
         override fun next(session: Long, timeoutMs: Int, points: FloatArray, meta: LongArray) =
             inputNext(session, timeoutMs, points, meta)
+        override fun wanted(session: Long, cut: Long) = inputWanted(session, cut)
         override fun text(session: Long) = inputText(session)
         override fun interrupted(session: Long) = inputInterrupted(session)
         override fun detach(session: Long) = inputDetach(session)
