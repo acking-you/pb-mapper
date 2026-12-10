@@ -41,6 +41,11 @@ use std::time::{Duration, Instant};
 /// has something to collect.
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
+/// What hears that a consent ended under the host that claimed it
+/// ([`Capture::on_ended`]); false once whoever set it is gone, and it is
+/// dropped.
+pub type Ended = Arc<dyn Fn() -> bool + Send + Sync>;
+
 /// The largest access unit the service may hand over.
 pub const MAX_UNIT: usize = 4 * 1024 * 1024;
 /// Units waiting for the host before the encoder counts as failed: the
@@ -296,7 +301,7 @@ struct State {
     sessions: u64,
     epochs: u64,
     stills: u64,
-    ended: Option<Wake>,
+    ended: Vec<Ended>,
 }
 
 /// The bridge between a host's video source and the screen-share service.
@@ -332,7 +337,10 @@ impl Capture {
 
     /// A host takes the attached session: it stays until the host lets go
     /// of it or the consent ends. Its number, which the host keeps: another
-    /// session in its place is another consent, not the host's.
+    /// session in its place is another consent, not the host's. A host that
+    /// starts again claims it anew while its predecessor still holds it, so
+    /// a claim is not exclusive; whoever starts hosts sees to it that one
+    /// host rests on a consent ([`Self::end`]).
     pub fn claim(&self) -> Result<u64, CaptureError> {
         let mut state = self.state.lock();
         let session = state.session.as_mut().ok_or_else(CaptureError::off)?;
@@ -373,12 +381,35 @@ impl Capture {
         }
     }
 
+    /// End the attached session as its owner would: the service is told to
+    /// stop, and a host that claimed it hears through its ended hook. For a
+    /// consent a host nobody can reach any more still rests on.
+    pub fn end(&self) {
+        let session = self.session();
+        if let Some(session) = session {
+            self.detach(session);
+        }
+    }
+
     /// Call `hook` whenever a consent ends under the host that claimed it:
     /// the owner or Android stopped the sharing, the service died, or
     /// another consent took its place. From the service's thread, so it
-    /// must not block.
-    pub fn on_ended(&self, hook: Wake) {
-        self.state.lock().ended = Some(hook);
+    /// must not block. Every hook set is called, and kept for as long as it
+    /// answers true.
+    pub fn on_ended(&self, hook: Ended) {
+        self.state.lock().ended.push(hook);
+    }
+
+    /// Call the ended hooks, outside the lock, and drop those that are done.
+    fn ended(&self) {
+        let hooks = self.state.lock().ended.clone();
+        let done: Vec<Ended> = hooks.into_iter().filter(|hook| !hook()).collect();
+        if !done.is_empty() {
+            self.state
+                .lock()
+                .ended
+                .retain(|hook| !done.iter().any(|gone| Arc::ptr_eq(gone, hook)));
+        }
     }
 
     /// Build an encoder, waiting up to `wait` for the service: its epoch,
@@ -647,17 +678,14 @@ impl Capture {
             encoder: None,
         });
         // A consent a host rested on ended as this one took its place.
-        let hook = state
-            .ended
-            .clone()
-            .filter(|_| replaced.as_ref().is_some_and(|session| session.claimed));
+        let claimed = replaced.as_ref().is_some_and(|session| session.claimed);
         drop(state);
         self.changed.notify_all();
         if let Some(wake) = replaced.and_then(|session| session.encoder).map(|e| e.wake) {
             wake();
         }
-        if let Some(hook) = hook {
-            hook();
+        if claimed {
+            self.ended();
         }
         id
     }
@@ -666,21 +694,20 @@ impl Capture {
     /// host had open fails, and the ended hook is called. Nothing when
     /// another session replaced it already.
     pub fn detach(&self, session: u64) {
-        let (ended, hook) = {
+        let ended = {
             let mut state = self.state.lock();
             if state.session.as_ref().map(|current| current.id) != Some(session) {
                 return;
             }
-            let ended = state.session.take();
-            let claimed = ended.as_ref().is_some_and(|session| session.claimed);
-            (ended, state.ended.clone().filter(|_| claimed))
+            state.session.take()
         };
         self.changed.notify_all();
+        let claimed = ended.as_ref().is_some_and(|session| session.claimed);
         if let Some(wake) = ended.and_then(|session| session.encoder).map(|e| e.wake) {
             wake();
         }
-        if let Some(hook) = hook {
-            hook();
+        if claimed {
+            self.ended();
         }
     }
 

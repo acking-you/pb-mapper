@@ -549,7 +549,9 @@ jobs:
           flutter pub get
           flutter build apk --config-only
 
-      # A failure prints what the app and Android said of it.
+      # Each test's result is printed, a skipped one too, and a failure adds
+      # what the app and Android said of it. The probe is required: a
+      # library built without it fails the run rather than skipping.
       - name: Run the instrumented tests on an emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -562,7 +564,7 @@ jobs:
           working-directory: ui/android
           script: |
             adb logcat -c
-            ./gradlew :app:connectedDebugAndroidTest || { adb logcat -d -t 1500 PbMapperPhone:V AndroidRuntime:E TestRunner:V MediaProjection:V '*:S'; exit 1; }
+            ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.requireProbe=true; status=$?; find ../build . -path '*androidTest-results*' -name '*.xml' -exec grep -hE '<testsuite |<testcase |<skipped|<failure' {} + | cut -c1-260; if [ "$status" -ne 0 ]; then adb logcat -d -t 1500 PbMapperPhone:V AndroidRuntime:E TestRunner:V MediaProjection:V '*:S'; fi; exit "$status"
 
   # The Linux runner and its GStreamer video module (ui/linux), which nothing
   # else compiles before a release tag, on the image release-ui builds on:

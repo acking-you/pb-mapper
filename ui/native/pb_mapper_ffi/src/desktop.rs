@@ -77,6 +77,10 @@ pub(crate) struct DesktopState {
     /// The settings' relay scope as last read, for a status poll that finds
     /// the settings locked: it never waits for them.
     relay: parking_lot::Mutex<Option<RelayScope>>,
+    /// A phone's host is stopped when its screen share ends
+    /// (`phone::follow_screen_share`): set once for this state.
+    #[cfg(any(target_os = "android", test))]
+    share_followed: std::sync::atomic::AtomicBool,
 }
 /// The relay and credential namespace the settings name: where a host
 /// started now is published, and what `matches_relay` compares with.

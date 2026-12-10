@@ -32,7 +32,9 @@ import android.view.Display
  * after the service attaches; when the host stops, Rust detaches the session
  * and the service stops itself; when the owner or Android ends the consent
  * (the status bar's chip, the notification, the screen locking on newer
- * Android), the service stops and Rust stops the host.
+ * Android), the service stops and Rust stops the host. Swiping the app away
+ * from Recents ends it too: the window that showed the share, and could
+ * stop it, is gone.
  */
 @TargetApi(Build.VERSION_CODES.R)
 class ScreenShareService : Service() {
@@ -132,6 +134,15 @@ class ScreenShareService : Service() {
         projection = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    /**
+     * The app's own task was removed from Recents: its window is gone, and
+     * the screen is not left shared behind it.
+     */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (rootIntent?.component?.className == MainActivity::class.java.name) stopSharing()
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {

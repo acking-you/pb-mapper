@@ -27,6 +27,7 @@ use crate::events::{self, ChangeKind};
 use pb_mapper::desktop::{HostIdentity, StopReason};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 const FILE: &str = "phone-identity.bin";
 #[cfg(any(target_os = "android", all(test, any(target_os = "macos", windows))))]
@@ -203,12 +204,34 @@ pub(crate) fn release_screen_share() {
     pb_mapper_android_bridge::shared().capture.release();
 }
 
+/// Whether a host of another handle still rests on the screen share, which
+/// is then ended as its owner would end it. Android may tear the app's
+/// window down and make it again with a new handle while the process, the
+/// screen-share service and the old handle's host live on; that host hears
+/// through its own hook and stops, and the owner shares again for this one.
+/// Asked with this handle's host lock held and no host of its own.
+#[cfg_attr(
+    not(target_os = "android"),
+    expect(
+        dead_code,
+        reason = "only a phone's host calls it; built here to be checked"
+    )
+)]
+pub(crate) fn end_stale_share() -> bool {
+    let capture = &pb_mapper_android_bridge::shared().capture;
+    let stale = capture.claimed().is_some();
+    if stale {
+        capture.end();
+    }
+    stale
+}
+
 /// Stop `desktop`'s host when the owner or Android ends the screen share
 /// under it, tell the window, and then run `stopped`, which puts what
 /// rested on that host right. Set before a host starts: the host lock a
 /// start holds makes a consent that ends meanwhile stop the host once it
-/// is held. The hook holds the state weakly: a destroyed handle's is not
-/// kept alive by it.
+/// is held. Set once for a handle's state, and kept for as long as that
+/// state lives: the hook holds it weakly, and goes with it.
 #[cfg_attr(
     not(target_os = "android"),
     expect(
@@ -224,10 +247,13 @@ pub(crate) fn follow_screen_share<S, F>(
     S: Fn() -> F + Send + Sync + 'static,
     F: Future<Output = ()> + Send + 'static,
 {
+    if desktop.share_followed.swap(true, Ordering::AcqRel) {
+        return;
+    }
     let (desktop, runtime) = (Arc::downgrade(desktop), runtime.clone());
     let ended = move || {
         let Some(desktop) = desktop.upgrade() else {
-            return;
+            return false;
         };
         let stopped = stopped();
         runtime.spawn(async move {
@@ -251,6 +277,7 @@ pub(crate) fn follow_screen_share<S, F>(
             events::emit(ChangeKind::DesktopHost, None, Origin::Internal);
             stopped.await;
         });
+        true
     };
     pb_mapper_android_bridge::shared()
         .capture

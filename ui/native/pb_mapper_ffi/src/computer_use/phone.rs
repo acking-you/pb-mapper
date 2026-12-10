@@ -44,10 +44,39 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 
 /// Computer use on this phone: its host, and what status shows of it.
-#[derive(Default)]
+///
+/// On a phone the host belongs to the process, not to the handle that
+/// started it. Android may tear down the app's window and its handle (the
+/// app swiped away from Recents) while the accessibility service keeps the
+/// process and the host alive; the handle the app makes when it opens again
+/// must find that host, show it, and stop it when the owner says so, not
+/// start a second one beside a host nothing can turn off.
 pub(crate) struct ComputerUse {
+    hosted: std::sync::Arc<Hosted>,
+}
+
+#[derive(Default)]
+struct Hosted {
     lane: tokio::sync::Mutex<Lane>,
     view: parking_lot::Mutex<View>,
+}
+
+impl Default for ComputerUse {
+    #[cfg(target_os = "android")]
+    fn default() -> Self {
+        static PROCESS: std::sync::LazyLock<std::sync::Arc<Hosted>> =
+            std::sync::LazyLock::new(Default::default);
+        Self {
+            hosted: std::sync::Arc::clone(&PROCESS),
+        }
+    }
+    /// Where this is only tested, each handle has its own.
+    #[cfg(not(target_os = "android"))]
+    fn default() -> Self {
+        Self {
+            hosted: Default::default(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -173,7 +202,7 @@ async fn set(app: &App<'_>, enabled: bool, shell: bool, files: bool) -> Result<(
 /// The host as the settings, the relay and the desktop host say now:
 /// stopped, left as it is, or started; why a start failed.
 pub(super) async fn apply(app: &App<'_>) -> Option<CtlError> {
-    let mut lane = app.computer_use.lane.lock().await;
+    let mut lane = app.computer_use.hosted.lane.lock().await;
     let share = app.desktop.share().await;
     let (settings, lan_first, directory, client) = {
         let state = app.state.lock().await;
@@ -237,7 +266,7 @@ pub(super) async fn apply(app: &App<'_>) -> Option<CtlError> {
             ..View::default()
         },
     };
-    *app.computer_use.view.lock() = view;
+    *app.computer_use.hosted.view.lock() = view;
     failure
 }
 
@@ -361,7 +390,7 @@ fn start_error(error: StartError) -> CtlError {
 /// STATUS, in the shape every platform answers.
 async fn status(app: &App<'_>) -> Value {
     let settings = app.state.lock().await.computer_use();
-    let view = app.computer_use.view.lock().clone();
+    let view = app.computer_use.hosted.view.lock().clone();
     let (error, error_code) = match &view.error {
         Some((code, message)) => (json!(message), json!(code)),
         None => (Value::Null, Value::Null),
@@ -497,7 +526,7 @@ mod tests {
                 };
                 state.update_config(config).unwrap();
             };
-            let starts = || async { app.computer_use.lane.lock().await.starts };
+            let starts = || async { app.computer_use.hosted.lane.lock().await.starts };
             let on = |files| Request::SetHost {
                 enabled: true,
                 shell: false,

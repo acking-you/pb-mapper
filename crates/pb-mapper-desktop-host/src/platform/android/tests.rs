@@ -890,6 +890,8 @@ fn a_host_starts_only_on_a_screen_the_owner_shares() {
     assert!(AndroidVideo::encodes(&display, VideoCodec::H264));
     assert!(!AndroidVideo::encodes(&display, VideoCodec::H265));
     assert!(Android::open(&grant, &display).is_ok());
+    // A host that starts again takes the same consent anew.
+    assert_eq!(acquire().unwrap().0.session, grant.session);
 
     bridge.capture.release();
     bridge.input.detach(accessibility);

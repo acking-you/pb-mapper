@@ -35,6 +35,17 @@ fn counter() -> (Wake, Arc<AtomicUsize>) {
     (wake, count)
 }
 
+/// An ended hook that counts its calls and stays for as long as `kept`.
+fn ended_hook(kept: bool) -> (Ended, Arc<AtomicUsize>) {
+    let count = Arc::new(AtomicUsize::new(0));
+    let called = Arc::clone(&count);
+    let hook: Ended = Arc::new(move || {
+        called.fetch_add(1, Ordering::SeqCst);
+        kept
+    });
+    (hook, count)
+}
+
 /// A service that opens whatever it is asked and then stops.
 fn opener(capture: &Arc<Capture>, session: u64) -> thread::JoinHandle<Open> {
     let capture = Arc::clone(capture);
@@ -217,7 +228,7 @@ fn a_host_that_stops_collecting_fails_its_encoder() {
 #[test]
 fn the_end_of_the_consent_fails_everything_and_tells_the_host() {
     let capture = Arc::new(Capture::default());
-    let (hook, ended) = counter();
+    let (hook, ended) = ended_hook(true);
     capture.on_ended(hook);
     // A session no host claimed ends quietly.
     let unclaimed = capture.attach(phone());
@@ -261,8 +272,11 @@ fn the_end_of_the_consent_fails_everything_and_tells_the_host() {
 #[test]
 fn a_host_that_lets_go_stops_the_service_without_the_hook() {
     let capture = Arc::new(Capture::default());
-    let (hook, ended) = counter();
+    let (hook, ended) = ended_hook(true);
     capture.on_ended(hook);
+    // One whose owner is gone is called once more, and then dropped.
+    let (gone, gone_called) = ended_hook(false);
+    capture.on_ended(gone);
     // A consent no host claimed yet is not a host's to let go of.
     let session = capture.attach(phone());
     assert_eq!(capture.claimed(), None);
@@ -270,6 +284,8 @@ fn a_host_that_lets_go_stops_the_service_without_the_hook() {
     assert_eq!(capture.session(), Some(session));
     assert_eq!(capture.claim(), Ok(session));
     assert_eq!(capture.claimed(), Some(session));
+    // A host that starts again claims the same consent anew.
+    assert_eq!(capture.claim(), Ok(session));
     capture.release();
     assert_eq!(capture.next(session, Duration::ZERO), Command::Detached);
     assert_eq!(ended.load(Ordering::SeqCst), 0);
@@ -281,8 +297,18 @@ fn a_host_that_lets_go_stops_the_service_without_the_hook() {
     capture.claim().unwrap();
     let second = capture.attach(phone());
     assert_eq!(ended.load(Ordering::SeqCst), 1);
+    assert_eq!(gone_called.load(Ordering::SeqCst), 1);
     assert_eq!(capture.next(first, Duration::ZERO), Command::Detached);
     assert_eq!((capture.session(), capture.claimed()), (Some(second), None));
+    // The second is ended from the host's side, as for a host nobody can
+    // reach any more: only the hook still wanted hears.
+    capture.claim().unwrap();
+    capture.end();
+    assert_eq!(ended.load(Ordering::SeqCst), 2);
+    assert_eq!(gone_called.load(Ordering::SeqCst), 1);
+    assert_eq!(capture.next(second, Duration::ZERO), Command::Detached);
+    capture.end();
+    assert_eq!(ended.load(Ordering::SeqCst), 2);
 }
 
 #[test]

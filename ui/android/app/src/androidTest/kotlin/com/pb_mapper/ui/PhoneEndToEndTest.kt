@@ -38,8 +38,9 @@ import org.junit.runner.RunWith
  * The owner's part is done over the shell, as only a test may: the consent
  * to share the screen is given by an app-op, and the accessibility service
  * is turned on in the settings. CI runs it on an emulator, with Android's
- * software encoder; it skips where the native library was not built with
- * `--features phone-probe`.
+ * software encoder. It skips where the native library was not built with
+ * `--features phone-probe`, unless the run says the library must have it
+ * (`requireProbe=true`, as CI's does), where that is a failure.
  */
 @RunWith(AndroidJUnit4::class)
 class PhoneEndToEndTest {
@@ -74,7 +75,11 @@ class PhoneEndToEndTest {
 
     @Before
     fun setUp() {
-        assumeTrue("the native library was not built with --features phone-probe", probed())
+        val missing = "the native library was not built with --features phone-probe"
+        if (InstrumentationRegistry.getArguments().getString("requireProbe") == "true") {
+            assertTrue(missing, probed())
+        }
+        assumeTrue(missing, probed())
         // Other accessibility services keep running beside the test's own
         // connection: the app's is what is under test.
         automation = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)

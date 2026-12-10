@@ -649,7 +649,7 @@ pub(super) async fn start_local(handle: &PbMapperHandle, start: Start) -> Result
     };
     // Before the host takes the consent: one that ends while it starts
     // stops the host as soon as it is held.
-    follow_share(handle);
+    follow_share(handle)?;
     let host = launch(
         &client,
         &local_identity.settings,
@@ -689,11 +689,21 @@ fn host_gone() {
 
 /// This app's host is about to start. On a phone it stops when its owner
 /// or Android ends the screen share under it, and computer use, which went
-/// beside it, stands alone again.
+/// beside it, stands alone again. A screen share that a host of another
+/// handle still rests on is not this host's to take: it is ended, and the
+/// owner shares again.
 #[cfg(not(target_os = "android"))]
-fn follow_share(_: &PbMapperHandle) {}
+fn follow_share(_: &PbMapperHandle) -> Result<(), CtlError> {
+    Ok(())
+}
 #[cfg(target_os = "android")]
-fn follow_share(handle: &PbMapperHandle) {
+fn follow_share(handle: &PbMapperHandle) -> Result<(), CtlError> {
+    if super::phone::end_stale_share() {
+        return Err(CtlError::new(
+            crate::error::ErrorCode::PermissionMissing,
+            "an earlier screen share was still running and has been stopped: share again",
+        ));
+    }
     let computer_use = std::sync::Arc::downgrade(&handle.computer_use);
     let desktop = std::sync::Arc::downgrade(&handle.desktop);
     let state = std::sync::Arc::downgrade(&handle.state);
@@ -708,6 +718,7 @@ fn follow_share(handle: &PbMapperHandle) {
         }
     };
     super::phone::follow_screen_share(&handle.desktop, handle.runtime.handle(), stopped);
+    Ok(())
 }
 
 /// A local host for `settings` under `identity`, through the helper when
