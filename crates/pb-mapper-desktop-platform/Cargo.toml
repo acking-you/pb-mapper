@@ -23,9 +23,11 @@ tracing.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 libc.workspace = true
 
-# Thread C's high-resolution waitable timer.
+# Thread C's high-resolution waitable timer. `Win32_Security` is what the
+# `windows` crate asks of anything that takes security attributes, as
+# creating the timer and its event do: named here, the crate builds alone.
 [target.'cfg(windows)'.dependencies]
-windows.workspace = true
+windows = { workspace = true, features = ["Win32_Security"] }
 
 [lints]
 workspace = true
