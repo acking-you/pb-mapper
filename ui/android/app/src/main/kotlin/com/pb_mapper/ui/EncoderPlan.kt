@@ -49,7 +49,8 @@ internal object EncoderPlan {
 
     /**
      * The longest side the software encoder is asked for: the smallest the
-     * host falls back to (`SMALLER_LONG_SIDES` in `platform/android/video.rs`).
+     * host falls back to (`SMALLER_LONG_SIDES` in the `video.rs` of
+     * `pb-mapper-desktop-android`).
      */
     const val SOFTWARE_LONG_SIDE = 1280
 

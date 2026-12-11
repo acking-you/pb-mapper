@@ -4,15 +4,15 @@
 
 use super::*;
 use crate::{
-    Backend, Button, Input, Key, VideoCodec, missing_permission, modes::Journal,
-    native::PlatformBackend,
+    Backend, Button, Display, HostOs, Input, Key, Permission, VideoCodec, missing_permission,
+    modes::Journal, native::PlatformBackend,
 };
 use pb_mapper_android_bridge::{
-    capture::{CaptureInfo, Command, EncoderInfo, Opened},
-    input::{InputInfo, Op, Pulled, Touch, TouchPhase},
+    capture::{Capture, CaptureInfo, Command, DisplayGeometry, EncoderInfo, Opened},
+    input::{InputInfo, InputQueue, Op, Pulled, Touch, TouchPhase},
     keycodes::global,
 };
-use std::{thread::JoinHandle, time::Duration};
+use std::{sync::Arc, thread::JoinHandle, time::Duration};
 
 const WAIT: Duration = Duration::from_secs(5);
 /// An encoder's parameter sets, a keyframe and a later picture, as Annex B.

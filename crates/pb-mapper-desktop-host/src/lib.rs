@@ -11,15 +11,15 @@
 
 mod auth;
 mod backend;
-// Neutral: the Windows encoder uses all of it, macOS' the sample
-// conversion and the pipeline rules.
+// Neutral: the Windows encoder uses all of it.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod codec;
 mod host;
 mod idr;
 mod lane;
 mod launch;
-mod modes;
+// The display-mode journal, the seam's; here at the path it had.
+use pb_mapper_desktop_platform::modes;
 mod native;
 // Only the Windows helper speaks it until another platform has an agent.
 #[cfg_attr(not(windows), allow(dead_code))]

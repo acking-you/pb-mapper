@@ -8,10 +8,6 @@ mod config;
 mod ctl;
 mod desktop;
 mod desktop_computers;
-#[cfg(target_os = "android")]
-mod desktop_jni;
-mod desktop_video;
-mod disk_log;
 mod error;
 mod events;
 mod galaxy;
@@ -28,6 +24,11 @@ mod tunnel_events;
 mod update;
 
 use better_mimalloc_rs::MiMalloc;
+// Desktop video for native consumers, a crate of its own: its C exports
+// and the Android feeder's natives are this library's.
+use pb_mapper_desktop_video_ffi as desktop_video;
+// The runtime log on disk, a crate of its own.
+use pb_mapper_disk_log as disk_log;
 
 // The C surface the app looks up, and the handle type. `no_mangle` exports
 // each symbol either way; listed here, every one is in one place.
@@ -44,7 +45,7 @@ pub use desktop::{
     pb_mapper_desktop_view_v2, pb_mapper_desktop_viewer_call_json,
 };
 #[cfg(target_os = "android")]
-pub use desktop_jni::{
+pub use desktop_video::{
     Java_com_pb_1mapper_ui_DesktopVideoNative_attach,
     Java_com_pb_1mapper_ui_DesktopVideoNative_detach,
     Java_com_pb_1mapper_ui_DesktopVideoNative_failed,

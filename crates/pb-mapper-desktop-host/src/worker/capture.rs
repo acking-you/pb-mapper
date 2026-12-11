@@ -11,6 +11,7 @@ use crate::{
     outgoing::{FrameBytes, HostUnit},
     protocol::{MAX_VIEWERS, StateReason, VideoSize},
 };
+use pb_mapper_desktop_platform::ExhaustiveFailureKind;
 use std::{
     io,
     sync::atomic::Ordering,
@@ -514,15 +515,15 @@ impl<B: Backend, K: Clock> Engine<B, K> {
 
 /// A capture failure's reason for the viewer.
 pub(super) fn unavailable_reason(failure: &io::Error) -> StateReason {
-    match failure_kind(failure) {
-        Some(FailureKind::SecureDesktop) => StateReason::SecureDesktop,
-        Some(FailureKind::DisplayLost) => StateReason::DisplayLost,
+    match failure_kind(failure).map(FailureKind::exhaustive) {
+        Some(ExhaustiveFailureKind::SecureDesktop) => StateReason::SecureDesktop,
+        Some(ExhaustiveFailureKind::DisplayLost) => StateReason::DisplayLost,
         Some(
-            FailureKind::CaptureFailed
-            | FailureKind::EncoderFailed { .. }
-            | FailureKind::Unsupported
-            | FailureKind::PermissionMissing
-            | FailureKind::ConsentRevoked,
+            ExhaustiveFailureKind::CaptureFailed
+            | ExhaustiveFailureKind::EncoderFailed { .. }
+            | ExhaustiveFailureKind::Unsupported
+            | ExhaustiveFailureKind::PermissionMissing
+            | ExhaustiveFailureKind::ConsentRevoked,
         )
         | None => StateReason::CaptureFailed,
     }

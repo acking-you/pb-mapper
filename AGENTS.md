@@ -41,21 +41,30 @@ done.
   it a default of those two crates.
 - The remote desktop sits above `pb-mapper-client`, as crates of their own:
   `pb-mapper-desktop-host` and `pb-mapper-desktop-viewer` →
-  `pb-mapper-desktop-codec` (the host's), `pb-mapper-desktop-qos` and
-  `pb-mapper-desktop-transport` → `pb-mapper-desktop-proto`, the messages and
-  types both ends share, without I/O. The host and the viewer never depend on
+  `pb-mapper-desktop-codec` (the host's, over `pb-mapper-desktop-sps`),
+  `pb-mapper-desktop-qos` and `pb-mapper-desktop-transport` →
+  `pb-mapper-desktop-proto`, the messages and types both ends share, without
+  I/O. The host's platforms are crates over `pb-mapper-desktop-platform`
+  (the seam each OS fills: the platform traits, backend failures, the
+  display-mode journal and thread C's wait), `pb-mapper-desktop-mac` and
+  `pb-mapper-desktop-android`, which the host depends on for its target;
+  Windows' stays in the host (`src/platform/windows/`), as its helper is
+  both below the host and above it. The host and the viewer never depend on
   each other outside tests. `pb-mapper-desktop` re-exports them at the paths
   it always had; the SDK facade's `desktop` feature re-exports it, and of
   what ships only the FFI enables it.
-- The desktop names an operating system's API only under
-  `crates/pb-mapper-desktop-host/src/platform/<os>/`, chosen at compile time
-  (Windows, macOS and Android today): capture, encoding, input, cursor and
-  display modes all go there. Android's platform names none but a system
-  property: the app's services (Kotlin) make every Android call, pulling
-  their work through `pb-mapper-android-bridge` (no OS API, no JNI) by
-  the natives of `pb-mapper-android-jni`, and Rust never calls into Java. The host's desktop thread (thread C) calls its
-  `Backend` statically (`Engine<B: Backend>`); add no dynamic dispatch per
-  frame or per input.
+- The desktop names an operating system's API only in its platforms,
+  chosen at compile time (Windows, macOS and Android today):
+  `pb-mapper-desktop-mac`, `pb-mapper-desktop-android` and the host's
+  `src/platform/windows/`, where capture, encoding, input, cursor and display
+  modes all go; and in thread C's wait, `pb-mapper-desktop-platform`'s
+  `wait/` (a kqueue on macOS, a waitable timer on Windows). Android's
+  platform names none but a system property: the app's services (Kotlin)
+  make every Android call, pulling their work through
+  `pb-mapper-android-bridge` (no OS API, no JNI) by the natives of
+  `pb-mapper-android-jni`, and Rust never calls into Java. The host's
+  desktop thread (thread C) calls its `Backend` statically
+  (`Engine<B: Backend>`); add no dynamic dispatch per frame or per input.
 - Computer use sits beside the desktop. The served machine is
   `pb-mapper-computer-host` (the service and its one GUI thread) over
   `pb-mapper-computer-backend` (the seam each OS fills:
@@ -89,11 +98,13 @@ done.
   nothing an agent may do; the computer-use host follows its own switch,
   beside the desktop host while the screen is shared and alone otherwise,
   and carries the desktop's invitation only while that host allows control.
-- The app calls Rust through `ui/native/pb_mapper_ffi`, the Flutter C ABI. A
-  call changes on every side at once: the Rust export, the Dart lookup, the
-  client interface, its implementation and the test fake. A new relay or
-  desktop operation is an `op` of an existing `*_call_json` export, not a new
-  export.
+- The app calls Rust through `ui/native/pb_mapper_ffi`, the Flutter C ABI,
+  which exports as its own the native video calls of
+  `pb-mapper-desktop-video-ffi` and the Android natives of
+  `pb-mapper-android-jni`. A call changes on every side at once: the Rust
+  export, the Dart lookup, the client interface, its implementation and the
+  test fake. A new relay or desktop operation is an `op` of an existing
+  `*_call_json` export, not a new export.
 - Binary, package and library file names are hardcoded by release workflows,
   Dockerfiles, install scripts and the Dart loader; do not rename them.
 
@@ -153,7 +164,9 @@ done.
   its own workspace crate, not a `mod` in an existing one; a `mod` is for code
   too small or too entangled to stand alone. Move what two crates share down
   into the lowest crate both use, never depend upward, and re-export moved
-  items at their old paths.
+  items at their old paths. A `#[non_exhaustive]` type another workspace
+  crate must build or match exhaustively gets a `#[doc(hidden)]`
+  `Exhaustive*` mirror, as `Key` and `HostSupport` have.
 - Keep files short: split a file past about 1000 lines along its
   responsibilities, and a test file by what its tests cover; never cut at a
   line count alone.

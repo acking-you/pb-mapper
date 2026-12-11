@@ -1,0 +1,31 @@
+[package]
+name = "pb-mapper-desktop-platform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "The seam between pb-mapper's remote desktop host and an operating system: the platform traits, backend failures, the display-mode journal and the capture thread's wait"
+documentation = "https://docs.rs/pb-mapper-desktop-platform"
+publish = ["crates-io"]
+
+[dependencies]
+pb-mapper-core.workspace = true
+pb-mapper-desktop-proto.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+# Thread C's kqueue wait.
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
+
+# Thread C's high-resolution waitable timer.
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+
+[lints]
+workspace = true

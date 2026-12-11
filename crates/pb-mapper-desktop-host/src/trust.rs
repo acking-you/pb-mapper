@@ -441,21 +441,8 @@ fn forget(path: &Path, sync: impl FnOnce(&Path) -> io::Result<()>) -> Result<()>
     Ok(())
 }
 
-/// Replaces `path` with `bytes` all at once: a new file beside it, readable
-/// by its owner alone where the platform has modes, synced, renamed over it
-/// and its directory synced, so a crash leaves the old file or the new one,
-/// never a torn one. The directory is created first.
-///
-/// The sequence is core's `durable_file::replace_contents`; its failures
-/// arrive as the I/O error of the step that failed.
-pub fn write_durably(path: &Path, bytes: &[u8]) -> Result<()> {
-    use pb_mapper_core::durable_file::{NewFileMode, replace_contents};
-    let (Some(directory), Some(_)) = (path.parent(), path.file_stem()) else {
-        return Err(error("invalid private file path"));
-    };
-    std::fs::create_dir_all(directory)?;
-    replace_contents(path, bytes, NewFileMode::Exactly(0o600)).map_err(io::Error::from)
-}
+// The display-mode journal's too, the seam's; here at the path it had.
+pub use pb_mapper_desktop_platform::write_durably;
 
 #[cfg(test)]
 mod tests {

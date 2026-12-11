@@ -1,9 +1,10 @@
 # Android host acceptance
 
-An Android phone shares its screen from the app (`platform/android/` of
-`pb-mapper-desktop-host`, the app's `ScreenShareService`) and serves agents
-through pb-mapper's accessibility service (`pb-mapper-computer-android`,
-`PhoneAccessibilityService`). **None of it has run on a phone**: no device
+An Android phone shares its screen from the app (`pb-mapper-desktop-host`
+with its Android platform, `pb-mapper-desktop-android`; the app's
+`ScreenShareService`) and serves agents through pb-mapper's accessibility
+service (`pb-mapper-computer-android`, `PhoneAccessibilityService`).
+**None of it has run on a phone**: no device
 was at hand where it was written. What is verified is the Rust side in unit
 tests on every OS, with the phone's services played by threads (one whole
 session over a real relay included); the Android build of the FFI and the

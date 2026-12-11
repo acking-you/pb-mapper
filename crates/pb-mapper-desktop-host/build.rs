@@ -1,8 +1,9 @@
-//! macOS before 12.3 has no ScreenCaptureKit, and its binding links the
-//! framework strongly, so a binary that links this crate would not start
-//! there, though it never calls the framework below 12.3 (classes are looked
-//! up at run time, and `capture::available` checks the system first). This
-//! crate's own tests, examples and benchmarks link it weakly. A build script
+//! macOS before 12.3 has no ScreenCaptureKit, and its binding, which the
+//! macOS platform (`pb-mapper-desktop-mac`) brings in, links the framework
+//! strongly, so a binary that links this crate would not start there, though
+//! it never calls the framework below 12.3 (classes are looked up at run
+//! time, and the platform checks the system first). This crate's own tests,
+//! examples and benchmarks link it weakly. A build script
 //! cannot do that for the binaries of the crates that depend on this one:
 //! `pb-mapper-desktop` and the `pb-mapper` facade do it for their examples
 //! and tests, the app's FFI library for itself, and an SDK consumer that runs

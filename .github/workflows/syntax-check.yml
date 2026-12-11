@@ -89,6 +89,9 @@ jobs:
               # JNI layer compiles only for Android; the Linux runner loads
               # its video exports and the Apple apps link it.
               ui/native/pb_mapper_ffi/*) rust=true; android=true; linux=true; apple=true ;;
+              # Crates of the FFI's own: its video exports, which the
+              # runners pull from and the JNI layer wraps, and its log.
+              crates/pb-mapper-desktop-video-ffi/*|crates/pb-mapper-disk-log/*) rust=true; android=true; linux=true; apple=true ;;
               ui/native/*) rust=true ;;
               # The plugin set is part of the Gradle, the Linux and the Xcode
               # builds.
@@ -108,7 +111,7 @@ jobs:
               # real relay, so a change to any layer below the SDK — or to the
               # server that relay is — can break the JS path or the addon size
               # while every Rust check still passes.
-              crates/pb-mapper-node/*|crates/pb-mapper-client/*|crates/pb-mapper/*) rust=true; node=true ;;
+              crates/pb-mapper-node/*|crates/pb-mapper-client/*|crates/pb-mapper-network-hints/*|crates/pb-mapper/*) rust=true; node=true ;;
               crates/pb-mapper-core/*|crates/pb-mapper-timing-wheel/*|crates/pb-mapper-auth/*|crates/pb-mapper-protocol/*|crates/pb-mapper-server/*) rust=true; node=true ;;
               # The JNI layer and the Linux video module pull their video
               # units from these crates.

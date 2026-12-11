@@ -25,6 +25,8 @@ expect_used = "deny"
 [workspace.dependencies]
 pb-mapper-android-bridge = { path = "crates/pb-mapper-android-bridge", version = "0.18.0" }
 pb-mapper-android-jni = { path = "crates/pb-mapper-android-jni" }
+pb-mapper-desktop-video-ffi = { path = "crates/pb-mapper-desktop-video-ffi" }
+pb-mapper-disk-log = { path = "crates/pb-mapper-disk-log" }
 pb-mapper-auth = { path = "crates/pb-mapper-auth", version = "0.18.0" }
 pb-mapper-timing-wheel = { path = "crates/pb-mapper-timing-wheel", version = "0.18.0" }
 # Defaults off: the FFI turns port mapping on per target (not on iOS).
@@ -32,12 +34,17 @@ pb-mapper = { path = "crates/pb-mapper", version = "0.18.0", default-features = 
 pb-mapper-client = { path = "crates/pb-mapper-client", version = "0.18.0" }
 pb-mapper-desktop = { path = "crates/pb-mapper-desktop", version = "0.18.0" }
 pb-mapper-desktop-codec = { path = "crates/pb-mapper-desktop-codec", version = "0.18.0" }
+pb-mapper-desktop-android = { path = "crates/pb-mapper-desktop-android", version = "0.18.0" }
 pb-mapper-desktop-host = { path = "crates/pb-mapper-desktop-host", version = "0.18.0" }
+pb-mapper-desktop-mac = { path = "crates/pb-mapper-desktop-mac", version = "0.18.0" }
+pb-mapper-desktop-platform = { path = "crates/pb-mapper-desktop-platform", version = "0.18.0" }
 pb-mapper-desktop-proto = { path = "crates/pb-mapper-desktop-proto", version = "0.18.0" }
 pb-mapper-desktop-qos = { path = "crates/pb-mapper-desktop-qos", version = "0.18.0" }
+pb-mapper-desktop-sps = { path = "crates/pb-mapper-desktop-sps", version = "0.18.0" }
 pb-mapper-desktop-transport = { path = "crates/pb-mapper-desktop-transport", version = "0.18.0" }
 pb-mapper-desktop-viewer = { path = "crates/pb-mapper-desktop-viewer", version = "0.18.0" }
 pb-mapper-core = { path = "crates/pb-mapper-core", version = "0.18.0" }
+pb-mapper-network-hints = { path = "crates/pb-mapper-network-hints", version = "0.18.0" }
 # Computer use: not published yet, so path only.
 pb-mapper-computer-proto = { path = "crates/pb-mapper-computer-proto" }
 pb-mapper-computer-host = { path = "crates/pb-mapper-computer-host" }
@@ -82,8 +89,8 @@ hyper = { version = "1.12", features = ["server", "http1"] }
 hyper-util = { version = "0.1.21", features = ["tokio"] }
 if-addrs = { version = "0.15", features = ["link-local"] }
 if-watch = { version = "3.2.2", default-features = false, features = ["tokio"] }
-# The Android video feeder's exports in pb-mapper-ffi. Already locked through
-# netdev, so an offline `--locked` build needs nothing new.
+# The Android natives of pb-mapper-desktop-video-ffi and pb-mapper-android-jni.
+# Already locked through netdev, so an offline `--locked` build needs nothing new.
 jni = "0.21.1"
 # The published fork is source-equivalent to the former Git dependency. Keep
 # the local crate name so server code does not need to know the package name.
@@ -94,7 +101,7 @@ napi-derive = "3.6.3"
 # Interface types and gateways, to put LAN candidates first. The same version
 # portmapper's netwatch already brings in.
 netdev = "0.46.3"
-# The macOS desktop host (pb-mapper-desktop-host's platform/macos):
+# The macOS desktop host's platform (pb-mapper-desktop-mac):
 # ScreenCaptureKit, VideoToolbox, Core Graphics, ImageIO, the Keychain. Only
 # the headers used; already locked through xcap.
 objc2 = "0.6.5"

@@ -1,0 +1,21 @@
+[package]
+name = "pb-mapper-disk-log"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "The pb-mapper app's runtime log on disk: bounded, rolling per-minute files in writer slots, kept for an hour"
+publish = false
+
+[dependencies]
+parking_lot.workspace = true
+pb-mapper-core.workspace = true
+rolling-file.workspace = true
+tracing.workspace = true
+tracing-appender.workspace = true
+
+[lints]
+workspace = true

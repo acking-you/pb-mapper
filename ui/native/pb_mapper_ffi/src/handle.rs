@@ -138,7 +138,10 @@ pub unsafe extern "C" fn pb_mapper_set_app_dir(
         // Configure before loading the saved state so configuration errors
         // and all subsequent native diagnostics reach the same directory as
         // its files.
-        crate::disk_log::configure(&PbMapperState::get_config_dir(&path));
+        // Its own failures go to Dart's live buffer as errors.
+        crate::disk_log::configure(&PbMapperState::get_config_dir(&path), |message| {
+            crate::logging::send_log(4, message)
+        });
         let mut state = handle.state.blocking_lock();
         let had_preference = state.keep_awake().is_some();
         state.set_app_directory_path(path)?;

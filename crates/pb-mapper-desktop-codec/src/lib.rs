@@ -16,7 +16,8 @@ pub mod rate_fit;
 pub mod refine;
 pub mod resubmit;
 pub mod scale;
-pub mod sps;
+// Its own crate; here at the path it always had.
+pub use pb_mapper_desktop_sps as sps;
 
 use std::io;
 

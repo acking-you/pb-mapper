@@ -1,0 +1,29 @@
+[package]
+name = "pb-mapper-network-hints"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Process-shared hints that this machine's network addresses changed, which pb-mapper's tunnels wait on"
+publish = ["crates-io"]
+
+[dependencies]
+if-addrs.workspace = true
+tokio.workspace = true
+tokio-util = { workspace = true, features = ["rt"] }
+tracing.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
+if-watch.workspace = true
+
+# The routing socket that tells of address changes, so the watcher sleeps
+# until one comes instead of polling.
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+libc.workspace = true
+socket2.workspace = true
+
+[lints]
+workspace = true
