@@ -91,6 +91,12 @@ jobs:
           name: ui-release-notes
       - name: Install make
         run: choco install make
+      # Git for Windows stopped shipping unzip, so GitHub's Windows images have
+      # had none since 20261207.335 (actions/runner-images#15504), and the
+      # Flutter setup below extracts the SDK with it, in this same shell.
+      - name: Give the Flutter setup an unzip
+        shell: bash
+        run: command -v unzip >/dev/null || choco install unzip --no-progress -y
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: 3.44.9
