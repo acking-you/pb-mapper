@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.18.1] - 2026-12-12
 
 - A shared Android phone no longer falls asleep and ends its own share. While its screen is shared the screen now stays on, viewer or none, held three ways at once (a screen wake lock, the app's own window, and a one-pixel window of the accessibility service's), since a wake lock alone is not kept by every vendor's Android. Before, it was kept on only while a viewer was sent video: with nobody watching, or with an agent reaching the phone through its remote desktop (pictures, no video), the screen timed out and the phone locked, and newer Android (from 15 QPR1; on most phones, from 16) ends a screen share when the phone locks, so it could not be reached again until its owner shared it by hand. Reported from the first real phone it ran on. The power button still turns the screen off; when Android ends a share because the phone locked, the phone now shows **Screen sharing ended** and opens the app from it. A viewer that is sent pictures now lights a dark screen as one sent video does. Keep the phone on a charger for a long share.
 - Computer use: an agent that reaches a phone by the invitation to its screen is no longer told to ask its owner for a new invitation each time it falls back to the remote desktop. A phone's agents answer to an invitation of their own, so the message now says that the remote-desktop invitation does not open the phone's service for agents, and to add the one from its **AI agents** panel to use it directly.
