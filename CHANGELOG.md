@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.18.2] - 2026-12-12
+
+- Completes the app's 0.18.1 release. Only its Linux and macOS packages were published: the Windows packages, the Android APKs and the signed update manifest were not, so the app could see 0.18.1 but not install it. GitHub's Windows runners lost `unzip` when Git for Windows stopped shipping it, the Windows build's Flutter setup extracts the SDK with it, and the APKs and the manifest are published only once every platform has built. The Windows build now installs `unzip` where the runner has none. The CLI, the Docker images, the crates and the npm packages are 0.18.1's under the new number.
+- For the app this is 0.18.1 on every platform: a shared Android phone's screen stays on while it is shared, an agent that reaches a phone by the invitation to its screen is told which invitation it needs, and a new version is announced only once it can be installed. The entries under 0.18.1 have the details.
+
 ## [0.18.1] - 2026-12-12
 
 - A shared Android phone no longer falls asleep and ends its own share. While its screen is shared the screen now stays on, viewer or none, held three ways at once (a screen wake lock, the app's own window, and a one-pixel window of the accessibility service's), since a wake lock alone is not kept by every vendor's Android. Before, it was kept on only while a viewer was sent video: with nobody watching, or with an agent reaching the phone through its remote desktop (pictures, no video), the screen timed out and the phone locked, and newer Android (from 15 QPR1; on most phones, from 16) ends a screen share when the phone locks, so it could not be reached again until its owner shared it by hand. Reported from the first real phone it ran on. The power button still turns the screen off; when Android ends a share because the phone locked, the phone now shows **Screen sharing ended** and opens the app from it. A viewer that is sent pictures now lights a dark screen as one sent video does. Keep the phone on a charger for a long share.
