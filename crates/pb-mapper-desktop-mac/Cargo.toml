@@ -1,0 +1,46 @@
+[package]
+name = "pb-mapper-desktop-mac"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "The macOS platform of pb-mapper's remote desktop host: ScreenCaptureKit and VideoToolbox, CGEvent input, the pointer, display modes and the Keychain"
+documentation = "https://docs.rs/pb-mapper-desktop-mac"
+publish = ["crates-io"]
+
+[package.metadata.docs.rs]
+default-target = "aarch64-apple-darwin"
+targets = ["aarch64-apple-darwin"]
+
+# The pure parts (points and pixels, key codes, mode lists, cadences) build
+# and are tested on every platform; the rest only on macOS.
+[dependencies]
+pb-mapper-core.workspace = true
+pb-mapper-desktop-codec.workspace = true
+pb-mapper-desktop-platform.workspace = true
+pb-mapper-desktop-proto.workspace = true
+pb-mapper-desktop-qos.workspace = true
+parking_lot.workspace = true
+tracing.workspace = true
+
+# ScreenCaptureKit, VideoToolbox, Core Graphics, ImageIO, the Keychain.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-foundation.workspace = true
+objc2-core-foundation.workspace = true
+objc2-core-graphics.workspace = true
+objc2-core-media.workspace = true
+objc2-core-video.workspace = true
+objc2-screen-capture-kit.workspace = true
+objc2-video-toolbox.workspace = true
+objc2-app-kit.workspace = true
+objc2-image-io.workspace = true
+block2.workspace = true
+dispatch2.workspace = true
+objc2-security.workspace = true
+
+[lints]
+workspace = true

@@ -10,23 +10,8 @@ use crate::{
 use pb_mapper_client::sdk::{Client, CongestionControl, RegisterOptions};
 use std::{marker::PhantomData, path::PathBuf, sync::Arc};
 
-/// Which display a host shares.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum DisplaySelection {
-    /// The primary display.
-    #[default]
-    Primary,
-    /// The display of this [`Display::id`]. The id belongs to the running
-    /// system: a reboot or a mode change may give the display another one.
-    ///
-    /// [`Display::id`]: crate::Display::id
-    Id(u32),
-    /// The display of this [`Display::name`] (`\\.\DISPLAY1` on Windows),
-    /// which stays the same: the key to keep when a choice is saved.
-    ///
-    /// [`Display::name`]: crate::Display::name
-    Device(String),
-}
+// What a platform resolves, the seam's; here at the path it had.
+pub use pb_mapper_desktop_platform::DisplaySelection;
 
 /// How a host reaches the desktop it shares.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

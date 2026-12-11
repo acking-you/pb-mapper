@@ -3429,6 +3429,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "pb-mapper-desktop-android"
+version = "0.18.0"
+dependencies = [
+ "libc",
+ "pb-mapper-android-bridge",
+ "pb-mapper-desktop-codec",
+ "pb-mapper-desktop-platform",
+ "pb-mapper-desktop-proto",
+ "pb-mapper-desktop-qos",
+ "tracing",
+]
+
+[[package]]
 name = "pb-mapper-desktop-codec"
 version = "0.18.0"
 dependencies = [
@@ -3441,28 +3454,17 @@ name = "pb-mapper-desktop-host"
 version = "0.18.0"
 dependencies = [
  "base64 0.23.1",
- "block2",
  "bytes",
- "dispatch2",
  "enigo",
  "image",
- "libc",
- "objc2",
- "objc2-app-kit",
- "objc2-core-foundation",
- "objc2-core-graphics",
- "objc2-core-media",
- "objc2-core-video",
- "objc2-foundation",
- "objc2-image-io",
- "objc2-screen-capture-kit",
- "objc2-security",
- "objc2-video-toolbox",
  "parking_lot",
  "pb-mapper-android-bridge",
  "pb-mapper-client",
  "pb-mapper-core",
+ "pb-mapper-desktop-android",
  "pb-mapper-desktop-codec",
+ "pb-mapper-desktop-mac",
+ "pb-mapper-desktop-platform",
  "pb-mapper-desktop-proto",
  "pb-mapper-desktop-qos",
  "pb-mapper-desktop-transport",
@@ -3482,6 +3484,46 @@ dependencies = [
  "windows-capture",
  "windows-service",
  "xcap",
+]
+
+[[package]]
+name = "pb-mapper-desktop-mac"
+version = "0.18.0"
+dependencies = [
+ "block2",
+ "dispatch2",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-media",
+ "objc2-core-video",
+ "objc2-foundation",
+ "objc2-image-io",
+ "objc2-screen-capture-kit",
+ "objc2-security",
+ "objc2-video-toolbox",
+ "parking_lot",
+ "pb-mapper-core",
+ "pb-mapper-desktop-codec",
+ "pb-mapper-desktop-platform",
+ "pb-mapper-desktop-proto",
+ "pb-mapper-desktop-qos",
+ "tracing",
+]
+
+[[package]]
+name = "pb-mapper-desktop-platform"
+version = "0.18.0"
+dependencies = [
+ "libc",
+ "parking_lot",
+ "pb-mapper-core",
+ "pb-mapper-desktop-proto",
+ "serde",
+ "serde_json",
+ "tracing",
+ "windows 0.62.2",
 ]
 
 [[package]]

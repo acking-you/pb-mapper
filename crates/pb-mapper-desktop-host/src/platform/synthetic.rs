@@ -17,6 +17,7 @@ use crate::{
     modes::{Mode, Setting},
 };
 use parking_lot::Mutex;
+use pb_mapper_desktop_platform::ExhaustiveHostSupport;
 use std::{
     collections::VecDeque,
     future::Future,
@@ -162,7 +163,7 @@ impl<const PUSH: bool, const HIRES: bool> Platform for Synthetic<PUSH, HIRES> {
     type Still = SynStill;
 
     fn support() -> HostSupport {
-        HostSupport {
+        ExhaustiveHostSupport {
             host: true,
             viewer: true,
             secure_desktop: false,
@@ -170,6 +171,7 @@ impl<const PUSH: bool, const HIRES: bool> Platform for Synthetic<PUSH, HIRES> {
             reason: None,
             permissions: None,
         }
+        .into()
     }
     fn displays() -> Result<Vec<Display>> {
         Ok(vec![Probe::display(), Probe::second()])

@@ -9,6 +9,7 @@ use crate::{
     BackendError, Button, CursorMode, Display, DisplaySelection, EncodedFrame, FailureKind, HostOs,
     Key, Result, VideoCodec, VideoLimits, VideoRate, Waker,
 };
+use pb_mapper_desktop_platform::ExhaustiveHostSupport;
 use std::{
     future::Future,
     path::{Path, PathBuf},
@@ -40,7 +41,7 @@ impl Platform for Unsupported {
     type Still = Never;
 
     fn support() -> HostSupport {
-        HostSupport {
+        ExhaustiveHostSupport {
             host: false,
             viewer: true,
             secure_desktop: false,
@@ -48,6 +49,7 @@ impl Platform for Unsupported {
             reason: Some(UnsupportedReason::Platform),
             permissions: None,
         }
+        .into()
     }
     fn displays() -> Result<Vec<Display>> {
         Ok(Vec::new())

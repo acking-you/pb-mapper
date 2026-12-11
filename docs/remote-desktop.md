@@ -1521,7 +1521,8 @@ monomorphised: no per-frame dynamic dispatch.
   host's session path is `Launch::prepare`, once per admitted session
   (`launch.rs`); `Box<dyn Backend>` still works, through a forwarding impl
   that `clippy::missing_trait_methods` keeps complete.
-- `Platform` (`platform/mod.rs`, crate-private) names a session's parts as
+- `Platform` (`pb-mapper-desktop-platform`, the seam each platform fills,
+  which the host re-exports crate-privately) names a session's parts as
   associated types: `Desktop` (the binding and geometry, with a scope held
   around every OS call), `Video` (capture and encode fused, as a
   `VideoSource`), `Input` (an `Injector`), `Cursor`, `Modes`
@@ -1555,37 +1556,47 @@ monomorphised: no per-frame dynamic dispatch.
   scales a larger one down).
 
 `platform::Current` is the build's platform: `windows::Windows`,
-`macos::Macos`, `android::Android`, else `unsupported::Unsupported` (Linux),
+`macos::Macos` (`pb-mapper-desktop-mac`), `android::Android`
+(`pb-mapper-desktop-android`), else `unsupported::Unsupported` (Linux),
 whose parts are uninhabited and which refuses before a host registers
 (`HostSupport::reason` is `platform`). The only platform `cfg`s above
 `platform/` are the viewer's
 Android 60 FPS rule, the public `windows` module, the `privileged` facade's
 Windows operations, the macOS Keychain sealer in `trust`, and lint
 allowances for neutral code (`codec`, `oop`, the cursor scaler) that not
-every platform uses. The pure parts of `platform/macos/` (points and pixels,
-key codes, click counts, mode lists, un-premultiplying, when a sleeping
-display is lit) build on every platform, where the geometry's test runs;
-all of `platform/android/`, which names no Android API but a system
-property, builds and is tested on every platform.
+every platform uses. The pure parts of `pb-mapper-desktop-mac` (points and
+pixels, key codes, click counts, mode lists, un-premultiplying, when a
+sleeping display is lit) build on every platform, where the geometry's test
+runs; all of `pb-mapper-desktop-android`, which names no Android API but a
+system property, builds on every platform, where the host's tests drive it.
+Windows' platform stays in the host, as its privileged helper is both below
+the host (launched through `oop`) and above it (its background service runs
+a host).
 
 ```
 crates/pb-mapper-desktop-proto/src/
   input/{held,cursor}.rs                         release obligation, confinement, shapes, settling moves
 crates/pb-mapper-desktop-codec/src/
   {annexb,avcc,pipeline}.rs                      Annex B and AVCC/HVCC, encoder rules
+crates/pb-mapper-desktop-platform/src/
+  {parts,failure,support,modes}.rs               the seam each platform fills, the mode journal
+  wait.rs  wait/{condvar,macos,windows}.rs       thread C's one wait
 crates/pb-mapper-desktop-host/src/
-  backend.rs  native.rs  launch.rs  modes.rs     the seams and the glue
+  backend.rs  native.rs  launch.rs               the seam to thread C and the glue
   codec/present_waiter.rs                        a push source's capture thread
   oop/{proto,ipc,client,server}.rs               the out-of-process backend
-  platform/mod.rs  unsupported.rs  waiter.rs     traits, Current, facade
-  platform/windows/{desktop,input,pointer,cursor,still,waiter,timer,mf,dpapi,modes,win32}.rs
+  platform/mod.rs  unsupported.rs                Current, facade
+  platform/windows/{desktop,input,pointer,cursor,still,timer,mf,dpapi,modes,win32}.rs
   platform/windows/video/                        capture, scale and encode, fused
   platform/windows/helper/                       service, install, worker, pipes
-  platform/macos/{mod,cf,capture,encoder,video,desktop,geometry,input,clicks,
-    keys,pixels,pointer,cursor,modes,mode_list,still,timer,unlock,waiter,power,wake,
-    keychain}.rs
-  platform/android/{mod,video,input,keys,tests}.rs  the phone, over the bridge
+  platform/android/tests.rs                      the Android platform, tested
   privileged/                                    public helper facade
+crates/pb-mapper-desktop-mac/src/
+  {lib,cf,capture,encoder,video,desktop,geometry,input,clicks,
+    keys,pixels,pointer,cursor,modes,mode_list,still,timer,unlock,power,wake,
+    keychain}.rs
+crates/pb-mapper-desktop-android/src/
+  {lib,video,input,keys}.rs                      the phone, over the bridge
 crates/pb-mapper-android-bridge/src/
   {calls,capture,input,keycodes}.rs              the queues the app's Android services drain
 ```
@@ -1658,8 +1669,8 @@ service needs). Android gives native code neither the screen nor input:
 capture is `MediaProjection` feeding `MediaCodec`, and input is an
 `AccessibilityService`, Java objects in services the system starts and
 binds. So the host has two halves. Rust plans and paces: thread C's video
-source and injector (`platform/android/`). The app's two services (Kotlin,
-`ui/android/app/src/main/kotlin/com/pb_mapper/ui/`) only call Android and
+source and injector (`pb-mapper-desktop-android`). The app's two services
+(Kotlin, `ui/android/app/src/main/kotlin/com/pb_mapper/ui/`) only call Android and
 report what Android said. They meet in `pb-mapper-android-bridge`, a crate
 with no OS API and no JNI, built and tested on every platform and published
 with the SDK, whose queues are pull-only, as the viewer's video feeder is: a
@@ -2013,9 +2024,9 @@ hand. Three things stand in for one, each short of it:
 
 - The platform is tested on every OS against a phone played by threads, a
   screen-share service that answers the capture bridge as the app's does
-  and an accessibility service whose input queue the test reads
-  (`platform/android/tests.rs`), including one whole session in which a
-  viewer watches and works the phone over a real relay; the bridge,
+  and an accessibility service whose input queue the test reads (the
+  host's `platform/android/tests.rs`), including one whole session in which
+  a viewer watches and works the phone over a real relay; the bridge,
   `pb-mapper-computer-android` and the FFI's phone modules have their own
   unit tests.
 - CI's `android-check` runs clippy on the FFI's Android build, which
@@ -2046,8 +2057,9 @@ is the device acceptance for those, on Android 11, 13, 14, 15 and 16.
 
 ### Adding an operating system
 
-1. `platform/<os>/` implementing `Platform` and its parts; dependencies under
-   `[target.'cfg(..)'.dependencies]`.
+1. A crate, as `pb-mapper-desktop-mac` is, implementing
+   `pb-mapper-desktop-platform`'s `Platform` and its parts, which the host
+   depends on under `[target.'cfg(..)'.dependencies]`.
 2. An arm of `Current` (Linux instead picks X11 or Wayland once per host).
 3. Its `HostSupport`: whether it can host now, and why not.
 4. A CI job running the crate's tests on that OS, and an acceptance
@@ -2089,8 +2101,8 @@ trait Encoder { type Frame; type Device; const DRAIN: Option<Duration>;
 - **macOS** is implemented (the table above), as planned here except that
   keys are posted from thread C rather than on the main queue, so no enigo.
   Named letters and digits go through a table of the Mac's layout
-  (`platform/macos/layout.rs`): the Text Input Sources calls run on the main
-  thread only, so the main queue reads it at each session's start, which
+  (`pb-mapper-desktop-mac`'s `layout.rs`): the Text Input Sources calls run
+  on the main thread only, so the main queue reads it at each session's start, which
   waits for it at most 200 ms, and again at each input-source switch, which
   a distributed notification on the main run loop says; thread C only loads
   the table. A key goes up where it went down. Without a main run loop (a
@@ -2099,8 +2111,8 @@ trait Encoder { type Frame; type Device; const DRAIN: Option<Duration>;
   `permissions`, and a missing one is `PermissionMissing`; the shared encoder
   rules (late output, first-submit and output waits, liveness, H.265 failure)
   live in `codec/pipeline.rs` for both platforms. Thread C waits on a kqueue
-  timer marked critical (`platform/macos/waiter.rs`), as it waits on a
-  high-resolution waitable timer on Windows: see
+  timer marked critical (`pb-mapper-desktop-platform`'s `wait/macos.rs`), as
+  it waits on a high-resolution waitable timer on Windows: see
   [Timers on a Mac host](#timers-on-a-mac-host).
 - **Android** is implemented
   ([An Android phone as a host](#an-android-phone-as-a-host)). As planned
@@ -2656,7 +2668,7 @@ and wakes thread C when one becomes available; that arrival dates the
 picture for thread C's pacing. ScreenCaptureKit delivers a picture only at
 one of the display's refreshes, and at most once per minimum interval
 (`minimumFrameInterval`). The host sets that interval from the display's
-refresh and the session's pace (`platform/macos/cadence.rs`): half a
+refresh and the session's pace (`pb-mapper-desktop-mac`'s `cadence.rs`): half a
 refresh short of every n-th refresh, (n − 0.5) / refresh, where n is the
 pace's own multiple when the refresh is one within 1% (2 at a pace of 60 on
 a 120 or 119.88 Hz display), so that pictures come at the pace and thread C
@@ -2708,7 +2720,7 @@ background. Stills share the configuration. A size that is not a multiple
 of 16 both ways, as a 14-inch MacBook Pro's 3024x1964 and a 13-inch
 MacBook Air's 2940x1912 at Native, 1920x1080, or a display fitted to a
 viewer's limits (3024x1964 fitted to 1440p is 2216x1440), is coded in a
-frame padded to the next multiple of 16 (`platform/macos/frame.rs`:
+frame padded to the next multiple of 16 (`pb-mapper-desktop-mac`'s `frame.rs`:
 3024x1968, 2944x1920, 1920x1088, 2224x1440). The stream is that size,
 ScreenCaptureKit draws the display into its top left at the content's
 size in pixels (`destinationRect`, filled as above), the rest takes the
@@ -2864,7 +2876,7 @@ is still online and keeps its bounds and its mode. The host lights it by
 declaring the local user active (`IOPMAssertionDeclareUserActivity` with
 `kIOPMUserActiveLocal`, as `caffeinate -u` does), which turns the displays
 on and holds off their sleep for the owner's display-sleep time
-(`platform/macos/power.rs`):
+(`pb-mapper-desktop-mac`'s `power.rs`):
 
 - when a session's parts open, if any online display sleeps; it then waits
   up to 2 s, looking every 100 ms, for the shared display to be active and
@@ -2893,11 +2905,11 @@ found asleep for 1 s, each look after a session check, which gives a lock
 that follows the display turning off a second to be reported first; how
 soon macOS reports it is still to be tried on a device. Until then the
 stream repeats its last picture, and a still fails. The rules are pure
-(`platform/macos/wake.rs`) and build on every platform: a declaration goes
-out at most once every 2 s, however often capture retries, and none is made
-for the built-in panel while the lid is closed (`AppleClamshellState` of
-`IOPMrootDomain`), which macOS would light for a few seconds and turn off
-again, over and over; an external display is still lit. The power
+(`pb-mapper-desktop-mac`'s `wake.rs`) and build on every platform: a
+declaration goes out at most once every 2 s, however often capture
+retries, and none is made for the built-in panel while the lid is closed
+(`AppleClamshellState` of `IOPMrootDomain`), which macOS would light for a
+few seconds and turn off again, over and over; an external display is still lit. The power
 manager's assertion id is kept and passed back with each declaration, as
 its header asks, and released with the session's activity once the
 declaration is 2 s old; one younger, whose display may still be lighting,
@@ -2928,10 +2940,10 @@ the task's latency QoS to tier 0 (accepted, with the task's base tiers
 unspecified) and the thread's QoS class up to user-interactive changed none
 of it. A kqueue timer marked `NOTE_CRITICAL` is exempt from coalescing, so
 thread C waits on one, with a user event for the wake
-(`platform/macos/waiter.rs`); on the runner the session then paced at
-60 frames a second, a capture every 16.7 ms at the median. The timer guard
-(`platform/macos/timer.rs`) holds the activity, which keeps App Nap off and
-the display awake; it does not stop coalescing.
+(`pb-mapper-desktop-platform`'s `wait/macos.rs`); on the runner the session
+then paced at 60 frames a second, a capture every 16.7 ms at the median. The
+timer guard (`pb-mapper-desktop-mac`'s `timer.rs`) holds the activity, which
+keeps App Nap off and the display awake; it does not stop coalescing.
 
 tokio's timers stay coalesced. On the relay path that costs no frames:
 B-send writes video when the hand-off notifies it, and probes and receipts

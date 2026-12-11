@@ -1,0 +1,29 @@
+[package]
+name = "pb-mapper-desktop-android"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "The Android platform of pb-mapper's remote desktop host: a phone shared through the app's screen-share and accessibility services"
+documentation = "https://docs.rs/pb-mapper-desktop-android"
+publish = ["crates-io"]
+
+# The app's services make every Android call; this works them through the
+# bridge, and builds everywhere.
+[dependencies]
+pb-mapper-android-bridge.workspace = true
+pb-mapper-desktop-codec.workspace = true
+pb-mapper-desktop-platform.workspace = true
+pb-mapper-desktop-proto.workspace = true
+pb-mapper-desktop-qos.workspace = true
+tracing.workspace = true
+
+# The device's API level, from its system property.
+[target.'cfg(target_os = "android")'.dependencies]
+libc.workspace = true
+
+[lints]
+workspace = true

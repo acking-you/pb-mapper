@@ -34,7 +34,10 @@ pb-mapper = { path = "crates/pb-mapper", version = "0.18.0", default-features = 
 pb-mapper-client = { path = "crates/pb-mapper-client", version = "0.18.0" }
 pb-mapper-desktop = { path = "crates/pb-mapper-desktop", version = "0.18.0" }
 pb-mapper-desktop-codec = { path = "crates/pb-mapper-desktop-codec", version = "0.18.0" }
+pb-mapper-desktop-android = { path = "crates/pb-mapper-desktop-android", version = "0.18.0" }
 pb-mapper-desktop-host = { path = "crates/pb-mapper-desktop-host", version = "0.18.0" }
+pb-mapper-desktop-mac = { path = "crates/pb-mapper-desktop-mac", version = "0.18.0" }
+pb-mapper-desktop-platform = { path = "crates/pb-mapper-desktop-platform", version = "0.18.0" }
 pb-mapper-desktop-proto = { path = "crates/pb-mapper-desktop-proto", version = "0.18.0" }
 pb-mapper-desktop-qos = { path = "crates/pb-mapper-desktop-qos", version = "0.18.0" }
 pb-mapper-desktop-sps = { path = "crates/pb-mapper-desktop-sps", version = "0.18.0" }
@@ -98,7 +101,7 @@ napi-derive = "3.6.3"
 # Interface types and gateways, to put LAN candidates first. The same version
 # portmapper's netwatch already brings in.
 netdev = "0.46.3"
-# The macOS desktop host (pb-mapper-desktop-host's platform/macos):
+# The macOS desktop host's platform (pb-mapper-desktop-mac):
 # ScreenCaptureKit, VideoToolbox, Core Graphics, ImageIO, the Keychain. Only
 # the headers used; already locked through xcap.
 objc2 = "0.6.5"

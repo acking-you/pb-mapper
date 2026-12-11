@@ -10,6 +10,6 @@ default-filter = "not binary(process_environment)"
 # 3-core macOS runner still wakes a thread late now and then, so a failure
 # is retried twice and reported as flaky.
 [[profile.default.overrides]]
-filter = "package(pb-mapper-desktop-host) and test(/macos::tests::encoder::/)"
+filter = "package(pb-mapper-desktop-mac) and test(/^tests::encoder::/)"
 threads-required = "num-cpus"
 retries = 2

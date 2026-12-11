@@ -9,10 +9,13 @@ use crate::{
     Result, VideoCodec, VideoFormat, VideoLimits, VideoRate, error,
     modes::{Mode, ModeList},
 };
-use serde::{Deserialize, Serialize};
-use std::{
-    io,
-    time::{Duration, Instant},
+use std::time::{Duration, Instant};
+
+// What a platform reports and fails with, which the platforms share with
+// this seam: their own crate, here at the paths they had.
+pub use pb_mapper_desktop_platform::{
+    BackendError, CursorMode, FailureKind, Permission, Presented, Waker, failure_kind,
+    missing_permission,
 };
 
 /// How often thread C polls an encoder that answers only when asked, and,
@@ -419,28 +422,6 @@ impl<B: Backend + ?Sized> Backend for Box<B> {
     }
 }
 
-/// When the display presented a picture a backend submitted
-/// ([`Backend::submitted_picture`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct Presented {
-    /// When the display presented it, or, where the operating system says
-    /// only when a picture reached the capture, then.
-    pub at: Instant,
-    /// The presents it covers, at least 1: 1 when none was skipped, more
-    /// when newer ones replaced older before a capture took them.
-    pub presents: u32,
-}
-impl Presented {
-    /// A picture presented `at`, covering `presents` presents (at least 1).
-    pub fn new(at: Instant, presents: u32) -> Self {
-        Self {
-            at,
-            presents: presents.max(1),
-        }
-    }
-}
-
 /// What a backend told thread C right after it was built.
 #[derive(Clone, Debug)]
 pub struct Description {
@@ -517,122 +498,4 @@ impl BackendCaps {
             .chain(display_switch)
             .collect()
     }
-}
-
-/// How the host reports the pointer. `Embedded`: drawn into the picture, so
-/// the viewer must not draw its own.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CursorMode {
-    #[default]
-    Separate,
-    Embedded,
-    None,
-}
-
-/// A `Clone + Send + Sync` handle to the session's wake: a push source calls
-/// [`Waker::wake`] from any thread when it has something for thread C.
-#[derive(Clone)]
-pub struct Waker(pub(crate) crate::scheduler::Wake);
-impl Waker {
-    pub fn wake(&self) {
-        self.0.notify();
-    }
-}
-
-/// A backend failure of a known kind. Its text is the message alone, so a
-/// failure reads as it did before it carried a kind.
-#[derive(Clone, Debug)]
-pub struct BackendError {
-    kind: FailureKind,
-    message: String,
-    permission: Option<Permission>,
-}
-impl BackendError {
-    pub fn new(kind: FailureKind, message: impl Into<String>) -> Self {
-        Self {
-            kind,
-            message: message.into(),
-            permission: None,
-        }
-    }
-    /// `FailureKind::PermissionMissing`, for `permission`.
-    pub fn permission_missing(permission: Permission, message: impl Into<String>) -> Self {
-        Self {
-            permission: Some(permission),
-            ..Self::new(FailureKind::PermissionMissing, message)
-        }
-    }
-    pub fn kind(&self) -> FailureKind {
-        self.kind
-    }
-    /// The permission a `PermissionMissing` failure lacks, when the backend
-    /// said which.
-    pub fn permission(&self) -> Option<Permission> {
-        self.permission
-    }
-}
-impl std::fmt::Display for BackendError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-impl std::error::Error for BackendError {}
-/// `ErrorKind::Unsupported` for `FailureKind::Unsupported`, else `Other`.
-impl From<BackendError> for io::Error {
-    fn from(failure: BackendError) -> Self {
-        let kind = if failure.kind == FailureKind::Unsupported {
-            io::ErrorKind::Unsupported
-        } else {
-            io::ErrorKind::Other
-        };
-        io::Error::new(kind, failure)
-    }
-}
-
-/// The kind `error` carries, if a backend gave it one.
-pub fn failure_kind(error: &io::Error) -> Option<FailureKind> {
-    error
-        .get_ref()?
-        .downcast_ref::<BackendError>()
-        .map(BackendError::kind)
-}
-
-/// The permission `error` lacks, if a backend said which.
-pub fn missing_permission(error: &io::Error) -> Option<Permission> {
-    error
-        .get_ref()?
-        .downcast_ref::<BackendError>()?
-        .permission()
-}
-
-/// A permission the operating system asks the computer's owner for before
-/// this process may host. Only macOS asks today.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum Permission {
-    /// Recording the screen (macOS: Screen Recording): hosting at all.
-    ScreenCapture,
-    /// Posting input events (macOS: Accessibility): control.
-    Input,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum FailureKind {
-    /// Input belongs to a desktop this backend cannot reach (UAC, the lock
-    /// screen) until it returns.
-    SecureDesktop,
-    /// The selected display is gone.
-    DisplayLost,
-    CaptureFailed,
-    /// The hardware codec itself failed, not the capture around it.
-    EncoderFailed {
-        codec: VideoCodec,
-    },
-    Unsupported,
-    PermissionMissing,
-    ConsentRevoked,
 }

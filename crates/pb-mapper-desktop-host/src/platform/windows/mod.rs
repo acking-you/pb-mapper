@@ -1,7 +1,7 @@
 //! The Windows host: the ordinary desktop (or, in the privileged helper's
 //! worker, the bound input desktop), the fused DXGI to D3D11 to Media
 //! Foundation encoder, enigo and `SendInput` injection and the pointer,
-//! xcap stills; DPAPI; the waitable timer and fine timers; the display and
+//! xcap stills; DPAPI; fine timers; the display and
 //! the system kept awake while capture runs; the capture device's GPU
 //! priority, where an encoder asks for it; and the privileged helper.
 //! Uses published Apache-2.0 xcap and MIT enigo. No RustDesk source is copied.
@@ -19,7 +19,6 @@ pub(crate) mod power;
 pub(crate) mod still;
 pub(crate) mod timer;
 pub mod video;
-pub(crate) mod waiter;
 pub(crate) mod win32;
 
 use super::{HostSupport, Parts, Platform, UnsupportedReason, VideoSource};
@@ -27,6 +26,7 @@ use crate::{
     DRAIN_POLL, Display, DisplaySelection, EncodedFrame, HostOs, Presented, Result, VideoCodec,
     VideoLimits, VideoRate, Waker,
 };
+use pb_mapper_desktop_platform::ExhaustiveHostSupport;
 use std::{
     future::Future,
     path::{Path, PathBuf},
@@ -49,7 +49,7 @@ impl Platform for Windows {
     /// its GPU has an encoder for it.
     fn support() -> HostSupport {
         let host = mf::media_foundation();
-        HostSupport {
+        ExhaustiveHostSupport {
             host,
             viewer: true,
             secure_desktop: false,
@@ -57,6 +57,7 @@ impl Platform for Windows {
             reason: (!host).then_some(UnsupportedReason::MediaFoundationMissing),
             permissions: None,
         }
+        .into()
     }
     fn displays() -> Result<Vec<Display>> {
         desktop::displays()

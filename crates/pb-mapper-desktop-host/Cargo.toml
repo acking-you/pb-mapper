@@ -7,7 +7,7 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "The host of pb-mapper's remote desktop: sessions, the capture and encode engine, and the Windows, macOS and Android backends"
+description = "The host of pb-mapper's remote desktop: sessions, the capture and encode engine, and its platforms (Windows, macOS and Android)"
 documentation = "https://docs.rs/pb-mapper-desktop-host"
 publish = ["crates-io"]
 
@@ -20,6 +20,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 pb-mapper-client = { workspace = true, features = ["p2p"] }
 pb-mapper-core.workspace = true
 pb-mapper-desktop-codec.workspace = true
+pb-mapper-desktop-platform.workspace = true
 pb-mapper-desktop-proto.workspace = true
 pb-mapper-desktop-qos.workspace = true
 pb-mapper-desktop-transport.workspace = true
@@ -48,29 +49,14 @@ windows-service = { workspace = true, optional = true }
 # The background service's own log.
 tracing-subscriber = { workspace = true, optional = true }
 
+# The macOS platform: ScreenCaptureKit, VideoToolbox, CGEvent, the Keychain.
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2.workspace = true
-objc2-foundation.workspace = true
-objc2-core-foundation.workspace = true
-objc2-core-graphics.workspace = true
-objc2-core-media.workspace = true
-objc2-core-video.workspace = true
-objc2-screen-capture-kit.workspace = true
-objc2-video-toolbox.workspace = true
-objc2-app-kit.workspace = true
-objc2-image-io.workspace = true
-block2.workspace = true
-dispatch2.workspace = true
-objc2-security.workspace = true
-# Thread C's kqueue wait.
-libc.workspace = true
+pb-mapper-desktop-mac.workspace = true
 
-# The Android host works the app's screen-share and accessibility services
-# through the bridge; nothing else of Android is linked.
+# The Android platform works the app's screen-share and accessibility
+# services through the bridge; nothing else of Android is linked.
 [target.'cfg(target_os = "android")'.dependencies]
-pb-mapper-android-bridge.workspace = true
-# The device's API level, from its system property.
-libc.workspace = true
+pb-mapper-desktop-android.workspace = true
 
 [features]
 windows-helper = [
@@ -80,8 +66,9 @@ windows-helper = [
 ]
 
 [dev-dependencies]
-# The Android platform, built and tested everywhere against a played service.
+# The Android platform, tested everywhere against played services.
 pb-mapper-android-bridge.workspace = true
+pb-mapper-desktop-android.workspace = true
 pb-mapper-client = { workspace = true, features = ["relay-quic"] }
 pb-mapper-testkit.workspace = true
 # The viewer this crate's tests connect. Path only, so that publishing strips

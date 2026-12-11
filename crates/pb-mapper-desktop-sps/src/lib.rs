@@ -21,8 +21,8 @@
 //! An SPS also says which part of its coded picture a decoder shows: H.264's
 //! `frame_cropping`, H.265's `conformance_window`. [`crop_sets`] has a
 //! keyframe's SPS show only the top left of a picture coded larger, which a
-//! Mac host codes padded to a multiple of 16 (the host's
-//! `platform/macos/frame.rs`), every other bit as the encoder wrote it: once
+//! Mac host codes padded to a multiple of 16 (`pb-mapper-desktop-mac`'s
+//! `frame.rs`), every other bit as the encoder wrote it: once
 //! per set of parameter sets the encoder writes, never per picture. H.265's
 //! is read through the profile, tier and level, its sub-layers', the chroma
 //! format and the picture size to the window, and the rest is copied as the

@@ -13,7 +13,8 @@ import kotlin.concurrent.withLock
 
 /**
  * A controlling viewer's input, played with Android's accessibility APIs.
- * Rust plans (`platform/android/input.rs`): this only calls Android.
+ * Rust plans (`pb-mapper-desktop-android`'s `input.rs`): this only calls
+ * Android.
  *
  * The finger is one stroke continued piece by piece
  * (`StrokeDescription.continueStroke`): a landing starts it, each move

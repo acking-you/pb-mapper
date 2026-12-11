@@ -65,8 +65,13 @@ pb-mapper/
 │   │                                # cropped
 │   ├── pb-mapper-desktop-qos/       # Receipt credit and the QoS controller
 │   ├── pb-mapper-desktop-transport/ # Records over TLS, certificate pinning
-│   ├── pb-mapper-desktop-host/      # The host; platforms behind platform/
-│   │                                # (Windows, macOS, Android)
+│   ├── pb-mapper-desktop-host/      # The host; its Windows platform in
+│   │                                # platform/windows/
+│   ├── pb-mapper-desktop-platform/  # The seam each OS fills: platform
+│   │                                # traits, failures, the mode journal,
+│   │                                # thread C's wait
+│   ├── pb-mapper-desktop-mac/       # The macOS platform
+│   ├── pb-mapper-desktop-android/   # The Android platform, over the bridge
 │   ├── pb-mapper-desktop-viewer/    # The viewer and its supervisor
 │   ├── pb-mapper-desktop-video-ffi/ # The app's native video hand-off: C
 │   │                                # exports and JNI natives the FFI
@@ -143,8 +148,12 @@ pb-mapper-ffi ─▶ pb-mapper-disk-log ─▶ pb-mapper-core
 pb-mapper-ffi ─▶ pb-mapper-android-jni ─▶ pb-mapper-android-bridge (Android)
 pb-mapper-ffi ─▶ pb-mapper-phone-probe (Android, feature phone-probe)
 pb-mapper-desktop ─▶ pb-mapper-desktop-host, pb-mapper-desktop-viewer
-pb-mapper-desktop-host ─▶ pb-mapper-desktop-{codec,qos,transport}, pb-mapper-client,
-                          pb-mapper-android-bridge (Android)
+pb-mapper-desktop-host ─▶ pb-mapper-desktop-{codec,qos,transport,platform},
+                          pb-mapper-client, pb-mapper-desktop-mac (macOS),
+                          pb-mapper-desktop-android (Android)
+pb-mapper-desktop-{mac,android} ─▶ pb-mapper-desktop-{platform,codec,qos}
+pb-mapper-desktop-android ─▶ pb-mapper-android-bridge
+pb-mapper-desktop-platform ─▶ pb-mapper-desktop-proto, pb-mapper-core
 pb-mapper-desktop-viewer ─▶ pb-mapper-desktop-{qos,transport}, pb-mapper-client
 pb-mapper-desktop-{codec,qos,transport} ─▶ pb-mapper-desktop-proto
 pb-mapper-desktop-codec ─▶ pb-mapper-desktop-sps ─▶ pb-mapper-desktop-proto
@@ -160,9 +169,17 @@ at the paths they always had. The host, the viewer and the QoS crate use
 the display-mode journal), `time`, `RetryBackoff` and `watch::sampled`
 (the host's and the viewer's status watch).
 
+The host's platforms are crates of their own over `pb-mapper-desktop-platform`,
+the seam each one fills, as computer use's are over
+`pb-mapper-computer-backend`: the host depends on `pb-mapper-desktop-mac` on
+macOS and `pb-mapper-desktop-android` on Android, and chooses one at compile
+time. Windows' stays in the host (`platform/windows/`): its privileged helper
+launches workers through the host's `oop` and runs a whole host itself.
+
 `pb-mapper-android-bridge` depends on nothing of pb-mapper. It is where the
 Rust hosts meet the app's Android services: the desktop host's Android
-platform and `pb-mapper-computer-android` both sit on it, and
+platform (`pb-mapper-desktop-android`) and `pb-mapper-computer-android` both
+sit on it, and
 `pb-mapper-android-jni` forwards the services' JNI calls to it. It names no OS API
 and no JNI, so it builds and is tested on every platform, and it is
 published with the SDK because the host is.
@@ -409,7 +426,7 @@ Nothing in the SDK crates knows it exists.
   A hint never declares a tunnel healthy
 
 - **The remote desktop** (`pb-mapper-desktop*/`): Endpoint-owned, reached as
-  `pb_mapper::desktop`; how it works is in `docs/remote-desktop.md`. Eight
+  `pb_mapper::desktop`; how it works is in `docs/remote-desktop.md`. Eleven
   crates, whose graph is under Project Structure; each path below is under
   its crate's `src/`
   - **`pb-mapper-desktop-proto/`**: What both ends say to each other, with
@@ -495,20 +512,21 @@ Nothing in the SDK crates knows it exists.
       from B-recv
     - `timer.rs`: Fine process timers, held while a session captures; on
       Windows `platform/windows/timer.rs` (the power-throttling opt-out and
-      `timeBeginPeriod`), on macOS `platform/macos/timer.rs` (App Nap held
-      off, and the declaration that lit a sleeping display given back; the
-      kernel still coalesces the process's timers, which thread C's own
-      waiter avoids)
+      `timeBeginPeriod`), on macOS `pb-mapper-desktop-mac`'s `timer.rs` (App
+      Nap held off, and the declaration that lit a sleeping display given
+      back; the kernel still coalesces the process's timers, which thread C's
+      own wait, `pb-mapper-desktop-platform`'s, avoids)
     - `auth.rs`, `idr.rs`, `outgoing.rs`, `status.rs`: The input
       authorisation ledger, on-demand IDRs, the hand-off from thread C to
       B-send, and `HostStatus` and what it holds
     - `backend.rs`: The public seam between thread C and what captures and
       injects for it: `Backend` (object-safe, not `Send`; `Box<B>` forwards
       every method under `#[deny(clippy::missing_trait_methods)]`, as every
-      forwarding impl does), `Description`, `BackendCaps`, `HostOs`,
-      `CursorMode`, `Waker`, and typed failures — `BackendError` carries a
-      `FailureKind` inside the `io::Error`, and `failure_kind` reads it back;
-      match kinds, never text
+      forwarding impl does), `Description`, `BackendCaps`, and, re-exported
+      from `pb-mapper-desktop-platform`, what the platforms share with it:
+      `CursorMode`, `Presented`, `Waker`, and typed failures — `BackendError`
+      carries a `FailureKind` inside the `io::Error`, and `failure_kind`
+      reads it back; match kinds, never text
     - `launch.rs`: `Launch` and `Launcher<B, F>`. One `Launch::prepare` per
       admitted session is the only dynamic call on a host's session path;
       thread C is `Engine<B: Backend>` on a concrete backend
@@ -517,11 +535,12 @@ Nothing in the SDK crates knows it exists.
       input validation, the video source's lifetime, the display-mode guard),
       and the opaque public `NativeBackend` / `native_backend()` that benches
       and decorators compose
-    - `platform/`: `Platform` and its parts (`pub(crate)`), chosen once at
-      compile time: `Current` is `windows::Windows` on Windows,
-      `macos::Macos` on macOS, `android::Android` on Android and the
-      uninhabited `unsupported::Unsupported` elsewhere (Linux). No platform
-      `cfg` above this module, except the viewer's
+    - `platform/`: `Platform` and its parts (`pb-mapper-desktop-platform`'s,
+      re-exported crate-privately), chosen once at compile time: `Current` is
+      `windows::Windows` on Windows, `macos::Macos` (`pb-mapper-desktop-mac`)
+      on macOS, `android::Android` (`pb-mapper-desktop-android`) on Android
+      and the uninhabited `unsupported::Unsupported` elsewhere (Linux). No
+      platform `cfg` above this module, except the viewer's
       Android 60 fps rule, the `windows` re-export and the macOS Keychain
       sealer in `trust.rs`. `host_support()` replaces the old `capabilities()`,
       and on macOS and Android carries `permissions` (`HostPermissions`), which
@@ -567,70 +586,15 @@ Nothing in the SDK crates knows it exists.
       placing the pointer while a window that UIPI keeps moves from, or that was
       in front when `SendInput` refused one, stays there), `cursor` (the shape
       once per new `HCURSOR`: kinds from the `LoadCursorW` handles, bitmaps from
-      `GetIconInfo`/`GetDIBits`), `still`, `waiter`, `timer`, `power` (the
+      `GetIconInfo`/`GetDIBits`), `still`, `timer`, `power` (the
       display and system power request a watchdog thread holds while capture
       calls and pointer reads touch it, and the wake of a dark display), `mf`,
       `dpapi` (the one DPAPI call every Windows store uses), `win32` (the Win32
       glue the host and the helper share), `modes.rs` and `helper/`
-    - `platform/macos/` (macOS 12.3 or later; compiled, linked and unit-tested
-      in CI, with capture and streaming verified on an M3 Pro): `mod.rs`
-      (`Macos`, its `support()` and the Screen Recording and Accessibility
-      permissions), `capture.rs` (ScreenCaptureKit, its minimum interval changed
-      live, and the display's refresh; `capture/content.rs` the shareable
-      content, a display's filter and the failures a session reads) and
-      `encoder.rs` (`VTCompressionSession`, its properties in
-      `encoder/session.rs`, every call on its own submit thread
-      (`encoder/submit.rs`), which thread C hands pictures, bitrates and
-      expected frame rates through a one-slot mailbox; low-latency rate control
-      with QP up to 51, its dropped pictures counted, and its output callback in
-      `encoder/output.rs`) fused in `video.rs`, which pushes, holds VideoToolbox
-      to two units in flight and keeps both for a new frame-rate limit;
-      `frame.rs` (a size not a multiple of 16 coded padded to one, the capture
-      drawn into its top left and the SPS cropping the rest); `cadence.rs` (the
-      interval between pictures from the refresh and the pace, and when it
-      changes); `desktop.rs` (displays by UUID, the lock and console check),
-      `geometry.rs` (points and pixels), `input.rs` (`CGEvent`), `clicks.rs`,
-      `keys.rs` (`Key` and HID usages to `kVK_*`), `cursor.rs` (position, and
-      the shape when the cursor seed moves), `pointer.rs` (the move `input.rs`
-      and `cursor.rs` share), `pixels.rs`, `modes.rs` and `mode_list.rs`
-      (app-only Core Graphics modes), `still.rs` (`SCScreenshotManager`),
-      `timer.rs` (App Nap held off), `power.rs` (a sleeping display lit by a
-      declaration of local user activity, not the built-in panel behind a closed
-      lid) and `wake.rs` (its pure rules: at most once every 2 s, and a display
-      that turns off under capture only after 1 s), `waiter.rs` (thread C's
-      wait: a kqueue timer marked `NOTE_CRITICAL`, which the kernel does not
-      coalesce, and a user event for the wake), `keychain.rs`, `cf.rs` (Core
-      Foundation glue, symbols looked up at run time). Its pure modules build
-      everywhere; `tests.rs` runs only on macOS
-    - `platform/android/` (Android 11 or later, `MIN_SDK` 30; built and
-      unit-tested on every platform, run on no phone yet): the phone shared
-      as a desktop, over `pb-mapper-android-bridge`, naming no Android API
-      but a system property (`sdk_level`). `mod.rs` (`Android`, whose
-      `Grant` is the owner's consent: `acquire` claims the screen share the
-      app's screen-share service attached, and fails `PermissionMissing`
-      without one; `support()` with `permissions`, the screen shared now and
-      the accessibility service on; `AndroidDesktop`, the default display in
-      its rotation, another consent under a running host being another
-      desktop; `NoCursor`; `AndroidStill`, one JPEG read back from the
-      share), `video.rs` (`AndroidVideo`, the fused source: thread C paces
-      each submit, and the service draws the mirrored display into a video
-      encoder, hardware first, on the GPU; a liveness repeat on a still
-      screen, one more submit for a unit an encoder keeps back
-      (`NUDGE_PERIODS`), dropped
-      and late units, and the stall rule judged by the unit after the
-      oldest; `sizes`, the encoded sizes tried in turn; `retune`, which keeps
-      an encoder the new limits leave at its size), `input.rs`
-      (`AndroidInput`: the left button a finger, the right Back, the middle
-      Home, a scroll a finger that lands, travels and lifts once scrolling
-      stops (`NOTCH_DP`, `CONTINUOUS_NOTCH_DP`, `EDGE`, `SCROLL_IDLE`,
-      `LIFT_REST_MS`, `MOVE_MAX_MS`), on whole pixels, and the queue cut
-      when the controller loses the phone), `keys.rs` (key codes
-      under a meta state, and Android's system shortcuts as global actions:
-      Esc and Meta+Backspace Back, Meta+H and Meta+Enter Home, Alt+Tab and
-      Meta+Tab Recent apps, Meta+N Notifications) and `tests.rs` (the
-      platform against a phone played by threads, with one whole session over
-      a real relay). How it works is "An Android phone as a host" in
-      `docs/remote-desktop.md`
+    - `platform/android.rs` and `platform/android/tests.rs`: the Android
+      platform at the path it had, and its tests, which drive it on every
+      platform through `PlatformBackend` and a whole host over a real relay,
+      against a phone played by threads
     - `platform/windows/helper/`: The opt-in UAC/Winlogon service —
       `service.rs`; the workers it starts (`worker.rs`, `child.rs`) and a
       worker's binding to the input desktop (`binding.rs`); `pipe.rs`, and
@@ -690,19 +654,13 @@ Nothing in the SDK crates knows it exists.
       `background::{configure, adopt, Options::resume, …}` (the app's
       hand-off to the service) and `background::{readiness, status_of}` (a
       status read that checks the helper once)
-    - `codec/`: The codec crate's modules where the platforms name them,
-      `codec_error`, and `present_waiter.rs`, the thread a push capture
-      source's pictures come from while thread C's tick wants one (the
-      Windows host's DXGI capture), with thread C's rule for when it needs
-      that source again
-    - `modes.rs`: the host's display modes, platform-neutral: the journal
-      (`display-modes.json` in the host's state directory, written durably
-      before any change), the per-display claims of one process (the first
-      original and the latest mode set; the last holder restores), `recover`,
-      which replays an entry only in the scope it was made in
-      (`DisplayModes::scope`: the login and the monitor) and drops one for a
-      display that is gone, and `SETTLE` (3 s after a change,
-      `display_changing`)
+    - `codec/`: The codec crate's modules where the Windows platform names
+      them, the seam's `codec_error`, and `present_waiter.rs`, the thread a
+      push capture source's pictures come from while thread C's tick wants
+      one (the Windows host's DXGI capture), with thread C's rule for when it
+      needs that source again
+    - `modes`: the display-mode journal, `pb-mapper-desktop-platform`'s, at
+      the path it had
     - `platform/windows/modes.rs`: `WinModes` over `EnumDisplaySettingsExW` /
       `ChangeDisplaySettingsExW` — `CDS_TEST`, then dynamic (`dwFlags` 0),
       never `CDS_UPDATEREGISTRY` or `CDS_GLOBAL`; a NULL `DEVMODE` puts the
@@ -738,8 +696,9 @@ Nothing in the SDK crates knows it exists.
       reads, mode 0600, made at the first seal: what Linux, with no keychain
       to count on, has; it keeps what it seals from the machine's other users
       and no further), `RelayScope`, `Remembered<T>`, `TrustFile<S, T>` — the app's
-      `desktop-trust.dpapi` format plus `display_device` — and `write_durably`,
-      which the display-mode journal also writes through; `F/desktop/trust.rs`
+      `desktop-trust.dpapi` format plus `display_device` — and `write_durably`
+      (`pb-mapper-desktop-platform`'s, which the display-mode journal writes
+      through); `F/desktop/trust.rs`
       is a thin wrapper over `TrustFile<CurrentUser, Settings>`
     - `watch.rs` (and the viewer's): `Host::watch`, `Viewer::watch` — status as
       a `tokio::sync::watch` (`pb_mapper_core::watch::sampled`), sent when it
@@ -747,6 +706,85 @@ Nothing in the SDK crates knows it exists.
       `Host::changes` (`HostChanges`), a wake with no status that the host and
       its sessions bump where what the status shows changes, so nothing samples
       an idle host
+  - **`pb-mapper-desktop-platform/`**: The seam between the host and an
+    operating system, which each platform fills, as computer use's
+    `pb-mapper-computer-backend` is: `parts.rs` (`Platform` and its parts,
+    `Desktop`, `VideoSource`, `Injector`, `CursorSource`, `DisplayModes` and
+    `StillCapture`, with `ShapeReads`, `NoModes`, `Presented`, `CursorMode`
+    and `DisplaySelection`), `failure.rs` (`BackendError`, which carries a
+    `FailureKind` inside the `io::Error`, `Permission`, `failure_kind` and
+    `codec_error`), `support.rs` (`HostSupport`, `HostPermissions`,
+    `UnsupportedReason`), `modes.rs` (display modes, platform-neutral: the
+    journal, `display-modes.json` in the host's state directory, written
+    durably before any change; the per-display claims of one process, the
+    first original and the latest mode set, the last holder restoring;
+    `recover`, which replays an entry only in the scope it was made in,
+    `DisplayModes::scope`: the login and the monitor, and drops one for a
+    display that is gone; and `SETTLE`, 3 s after a change,
+    `display_changing`), `wait.rs` (thread C's one wait and the `Waker` a push
+    source wakes it by: on macOS a kqueue timer marked `NOTE_CRITICAL`, which
+    the kernel does not coalesce, and a user event for the wake,
+    `wait/macos.rs`; on Windows a high-resolution waitable timer,
+    `wait/windows.rs`; elsewhere a condition variable) and `write_durably`.
+    The `#[non_exhaustive]` types the platforms build or the host matches have
+    `#[doc(hidden)]` `Exhaustive*` mirrors, so a new kind or field does not
+    compile until each decides. The host re-exports all of it at the paths it
+    had.
+  - **`pb-mapper-desktop-mac/`**: The host's macOS platform (macOS 12.3 or
+    later; compiled, linked and unit-tested in CI, with capture and streaming
+    verified on an M3 Pro): `lib.rs` (`Macos`, its `support()` and the Screen
+    Recording and Accessibility permissions), `capture.rs` (ScreenCaptureKit,
+    its minimum interval changed live, and the display's refresh;
+    `capture/content.rs` the shareable content, a display's filter and the
+    failures a session reads) and `encoder.rs` (`VTCompressionSession`, its
+    properties in `encoder/session.rs`, every call on its own submit thread
+    (`encoder/submit.rs`), which thread C hands pictures, bitrates and
+    expected frame rates through a one-slot mailbox; low-latency rate control
+    with QP up to 51, its dropped pictures counted, and its output callback in
+    `encoder/output.rs`) fused in `video.rs`, which pushes, holds VideoToolbox
+    to two units in flight and keeps both for a new frame-rate limit;
+    `frame.rs` (a size not a multiple of 16 coded padded to one, the capture
+    drawn into its top left and the SPS cropping the rest); `cadence.rs` (the
+    interval between pictures from the refresh and the pace, and when it
+    changes); `desktop.rs` (displays by UUID, the lock and console check),
+    `geometry.rs` (points and pixels), `input.rs` (`CGEvent`), `clicks.rs`,
+    `keys.rs` (`Key` and HID usages to `kVK_*`), `cursor.rs` (position, and
+    the shape when the cursor seed moves), `pointer.rs` (the move `input.rs`
+    and `cursor.rs` share), `pixels.rs`, `modes.rs` and `mode_list.rs`
+    (app-only Core Graphics modes), `still.rs` (`SCScreenshotManager`),
+    `timer.rs` (App Nap held off), `power.rs` (a sleeping display lit by a
+    declaration of local user activity, not the built-in panel behind a closed
+    lid) and `wake.rs` (its pure rules: at most once every 2 s, and a display
+    that turns off under capture only after 1 s), `keychain.rs` (the host's
+    sealer), `cf.rs` (Core Foundation glue, symbols looked up at run time).
+    Its pure modules build and are tested everywhere; `tests.rs` runs only on
+    macOS
+  - **`pb-mapper-desktop-android/`**: The host's Android platform (Android 11
+    or later, `MIN_SDK` 30; built everywhere, and tested on every platform by
+    the host's `platform/android/tests.rs`, run on no phone yet): the phone
+    shared as a desktop, over `pb-mapper-android-bridge`, naming no Android
+    API but a system property (`sdk_level`). `lib.rs` (`Android`, whose
+    `Grant` is the owner's consent: `acquire` claims the screen share the
+    app's screen-share service attached, and fails `PermissionMissing` without
+    one; `support()` with `permissions`, the screen shared now and the
+    accessibility service on; `AndroidDesktop`, the default display in its
+    rotation, another consent under a running host being another desktop;
+    `NoCursor`; `AndroidStill`, one JPEG read back from the share), `video.rs`
+    (`AndroidVideo`, the fused source: thread C paces each submit, and the
+    service draws the mirrored display into a video encoder, hardware first,
+    on the GPU; a liveness repeat on a still screen, one more submit for a
+    unit an encoder keeps back (`NUDGE_PERIODS`), dropped and late units, and
+    the stall rule judged by the unit after the oldest; `sizes`, the encoded
+    sizes tried in turn; `retune`, which keeps an encoder the new limits leave
+    at its size), `input.rs` (`AndroidInput`: the left button a finger, the
+    right Back, the middle Home, a scroll a finger that lands, travels and
+    lifts once scrolling stops (`NOTCH_DP`, `CONTINUOUS_NOTCH_DP`, `EDGE`,
+    `SCROLL_IDLE`, `LIFT_REST_MS`, `MOVE_MAX_MS`), on whole pixels, and the
+    queue cut when the controller loses the phone), `keys.rs` (key codes under
+    a meta state, and Android's system shortcuts as global actions: Esc and
+    Meta+Backspace Back, Meta+H and Meta+Enter Home, Alt+Tab and Meta+Tab
+    Recent apps, Meta+N Notifications). How it works is "An Android phone as a
+    host" in `docs/remote-desktop.md`
   - **`pb-mapper-desktop-viewer/`**: The viewer
     - `lib.rs` connects (`calls.rs` holds what an app asks of a running
       viewer, `shared.rs` the state the API, the reader, the writer and the

@@ -210,6 +210,9 @@ jobs:
             crates/pb-mapper-desktop-qos \
             crates/pb-mapper-desktop-transport \
             crates/pb-mapper-android-bridge \
+            crates/pb-mapper-desktop-platform \
+            crates/pb-mapper-desktop-mac \
+            crates/pb-mapper-desktop-android \
             crates/pb-mapper-desktop-host \
             crates/pb-mapper-desktop-viewer \
             crates/pb-mapper-desktop \
