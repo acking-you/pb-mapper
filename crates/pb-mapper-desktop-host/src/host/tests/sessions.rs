@@ -31,8 +31,11 @@ async fn handshake_reports_denied_and_busy_before_close() {
     assert!(next(&mut denied).await.is_none());
     assert_eq!(backends.load(Ordering::Relaxed), 0);
 
-    // The first viewer establishes a JPEG-only room.
-    let (mut first, answer) =
+    // The first viewer establishes a JPEG-only room. Each viewer the test
+    // holds reads and pings as a real one does: the host ends a session
+    // silent for `HOST_READ_TIMEOUT`, and a slow relay can take that long to
+    // admit the next viewer.
+    let (first, answer) =
         authenticate(&client, &invitation, token.clone(), vec![VideoCodec::Jpeg]).await;
     assert!(
         matches!(
@@ -45,6 +48,7 @@ async fn handshake_reports_denied_and_busy_before_close() {
         ),
         "{answer:?}"
     );
+    let first = Scripted::start(first);
     // A viewer without a common codec is busy. Authentication and request
     // validation still happen before room admission.
     let (_, answer) =
@@ -56,10 +60,8 @@ async fn handshake_reports_denied_and_busy_before_close() {
     assert_eq!(rejected(&answer), Some(RejectReason::Denied));
 
     // The first viewer's session is unaffected.
-    assert!(matches!(
-        next(&mut first).await,
-        Some(HostMessage::State(_))
-    ));
+    until(|| first.last_state().is_some()).await;
+    assert!(!first.stopped() && !first.closed());
     let both = || vec![VideoCodec::Jpeg, VideoCodec::H264];
     let (second, answer) = authenticate(&client, &invitation, token.clone(), both()).await;
     assert!(matches!(
@@ -69,6 +71,7 @@ async fn handshake_reports_denied_and_busy_before_close() {
             ..
         }
     ));
+    let second = Scripted::start(second);
     until(|| host.status().viewers.len() == 2).await;
     drop(first);
     until(|| host.status().viewers.len() == 1).await;
