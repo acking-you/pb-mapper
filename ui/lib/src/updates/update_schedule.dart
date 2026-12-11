@@ -6,7 +6,8 @@ import 'package:pb_mapper_ui/src/updates/update_controller.dart';
 
 /// The background check: at launch and then about twice a day while the app
 /// keeps running in the tray, unless the user turned it off. A newer release
-/// is announced once; downloading it waits for the user.
+/// is announced once, when it can be installed; downloading it waits for
+/// the user.
 class UpdateSchedule {
   UpdateSchedule({
     required this.updates,
@@ -41,6 +42,15 @@ class UpdateSchedule {
     await updates.check(quiet: true);
     final release = updates.published;
     if (!updates.newer || release == null) return;
+    // A release goes up file by file, its signed manifest last, and that
+    // can take an hour. One seen before then cannot be installed yet: it is
+    // looked at again at the next tick, not announced now and never again.
+    if (!release.files.containsKey(manifestName)) {
+      await prefs.markUpdateCheck(
+        last ?? DateTime.fromMillisecondsSinceEpoch(0),
+      );
+      return;
+    }
     final version = '${release.version}';
     if (prefs.announcedUpdate == version) return;
     await prefs.markUpdateAnnounced(version);
