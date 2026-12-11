@@ -1,6 +1,6 @@
 //! The clip player behind `pb_mapper_desktop_video_test_source_v1`.
 use bytes::Bytes;
-use pb_mapper::desktop::{VideoCodec, VideoSink, VideoUnit};
+use pb_mapper_desktop_viewer::{VideoCodec, VideoSink, VideoUnit};
 use std::{
     path::Path,
     sync::{

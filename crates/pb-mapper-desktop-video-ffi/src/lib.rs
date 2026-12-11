@@ -1,6 +1,7 @@
 //! Desktop video for native consumers. The Windows runner's decoder thread and
-//! the Android feeder (through `desktop_jni.rs`) pull encoded units straight
-//! from a viewer's [`VideoSink`]; video never passes through Dart.
+//! the Android feeder (through `android.rs`) pull encoded units straight
+//! from a viewer's [`VideoSink`]; video never passes through Dart. The app's
+//! library, `pb-mapper-ffi`, exports these functions as its own.
 //!
 //! Ids, never pointers, cross the boundary. Sources and consumers share one
 //! counter and no id is ever reused, so a late call with a stale id finds
@@ -10,7 +11,7 @@
 //! never on tokio, so it must not run on a UI thread.
 //!
 //! The return codes are one space, shared with the JNI functions.
-use pb_mapper::desktop::{
+use pb_mapper_desktop_viewer::{
     AttachError, KeyframeReason, Pull, VideoCodec, VideoConsumer, VideoSink, VideoUnit,
 };
 use std::{
@@ -22,19 +23,19 @@ use std::{
 };
 
 /// A unit was copied into the buffer and its metadata filled.
-pub(crate) const UNIT: i32 = 1;
-pub(crate) const TIMEOUT: i32 = 0;
+pub const UNIT: i32 = 1;
+pub const TIMEOUT: i32 = 0;
 /// The source or consumer is closed or unknown: the consumer must exit.
-pub(crate) const CLOSED: i32 = -1;
+pub const CLOSED: i32 = -1;
 /// `len` holds the size needed; the unit stays queued for a larger buffer.
-pub(crate) const NEED_CAPACITY: i32 = -2;
+pub const NEED_CAPACITY: i32 = -2;
 /// The viewer is paused: suspend stall checks and call again.
-pub(crate) const PAUSED: i32 = -3;
+pub const PAUSED: i32 = -3;
 /// The id names a live source, not one of its attached consumers.
-pub(crate) const NOT_ATTACHED: i32 = -4;
+pub const NOT_ATTACHED: i32 = -4;
 /// A bad argument, or a caught panic.
-pub(crate) const INVALID: i32 = -5;
-pub(crate) const ALREADY_ATTACHED: i32 = -6;
+pub const INVALID: i32 = -5;
+pub const ALREADY_ATTACHED: i32 = -6;
 
 /// The longest `next` waits, whatever the caller asks for.
 const MAX_WAIT: Duration = Duration::from_secs(1);
@@ -140,7 +141,7 @@ impl Registry {
 static REGISTRY: LazyLock<parking_lot::Mutex<Registry>> = LazyLock::new(Default::default);
 
 /// Publishes a sink to native consumers under a new id.
-pub(crate) fn add_source(sink: Arc<VideoSink>) -> u64 {
+pub fn add_source(sink: Arc<VideoSink>) -> u64 {
     let mut registry = REGISTRY.lock();
     let id = registry.id();
     registry.sources.insert(id, sink);
@@ -150,7 +151,7 @@ pub(crate) fn add_source(sink: Arc<VideoSink>) -> u64 {
 /// Retires a source and closes its sink: a `next` blocked on it returns
 /// [`CLOSED`] at once, and so does every later call naming the source or one
 /// of its consumers. Unknown ids are ignored.
-pub(crate) fn remove_source(id: u64) {
+pub fn remove_source(id: u64) {
     let (sink, consumers) = {
         let mut registry = REGISTRY.lock();
         let consumers: Vec<_> = registry
@@ -166,7 +167,7 @@ pub(crate) fn remove_source(id: u64) {
     drop(consumers);
 }
 
-pub(crate) fn attach(source: u64) -> i64 {
+pub fn attach(source: u64) -> i64 {
     let mut registry = REGISTRY.lock();
     let Some(sink) = registry.sources.get(&source).cloned() else {
         return CLOSED.into();
@@ -286,7 +287,7 @@ pub(crate) fn instance_token() -> u64 {
 
 /// Runs an export's body; a panic becomes `fallback` instead of unwinding
 /// into C or the JVM.
-pub(crate) fn guard<T>(fallback: T, body: impl FnOnce() -> T) -> T {
+pub fn guard<T>(fallback: T, body: impl FnOnce() -> T) -> T {
     catch_unwind(AssertUnwindSafe(body)).unwrap_or(fallback)
 }
 
@@ -496,3 +497,18 @@ pub extern "C" fn pb_mapper_desktop_video_test_source_stop_v1(source: u64) {
 
 #[cfg(feature = "desktop-test-source")]
 mod test_source;
+
+// The Android feeder's natives, which the app's library exports.
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(target_os = "android")]
+pub use android::{
+    Java_com_pb_1mapper_ui_DesktopVideoNative_attach,
+    Java_com_pb_1mapper_ui_DesktopVideoNative_detach,
+    Java_com_pb_1mapper_ui_DesktopVideoNative_failed,
+    Java_com_pb_1mapper_ui_DesktopVideoNative_instanceToken,
+    Java_com_pb_1mapper_ui_DesktopVideoNative_keyframe,
+    Java_com_pb_1mapper_ui_DesktopVideoNative_next,
+    Java_com_pb_1mapper_ui_DesktopVideoNative_presented,
+    Java_com_pb_1mapper_ui_DesktopVideoNative_report,
+};

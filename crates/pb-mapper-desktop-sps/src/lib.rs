@@ -8,7 +8,8 @@
 //! `max_num_reorder_frames` 0, and `max_dec_frame_buffering` its reference
 //! frames. [`restrict_reorder`] rewrites an SPS that does not say so, once
 //! per SPS the encoder writes, never per picture. Neutral: an encoder's
-//! Annex B passes through `annexb::ParameterSets`, which calls it.
+//! Annex B passes through `pb-mapper-desktop-codec`'s
+//! `annexb::ParameterSets`, which calls it.
 //!
 //! The parser reads every field of `seq_parameter_set_data` up to the VUI's
 //! `bitstream_restriction_flag` (High profiles' chroma format, bit depths and
@@ -20,12 +21,12 @@
 //! An SPS also says which part of its coded picture a decoder shows: H.264's
 //! `frame_cropping`, H.265's `conformance_window`. [`crop_sets`] has a
 //! keyframe's SPS show only the top left of a picture coded larger, which a
-//! Mac host codes padded to a multiple of 16 (`platform/macos/frame.rs`),
-//! every other bit as the encoder wrote it: once per set of parameter sets
-//! the encoder writes, never per picture. H.265's is read through the
-//! profile, tier and level, its sub-layers', the chroma format and the
-//! picture size to the window, and the rest is copied as the bits it was,
-//! VUI and extensions included.
+//! Mac host codes padded to a multiple of 16 (the host's
+//! `platform/macos/frame.rs`), every other bit as the encoder wrote it: once
+//! per set of parameter sets the encoder writes, never per picture. H.265's
+//! is read through the profile, tier and level, its sub-layers', the chroma
+//! format and the picture size to the window, and the rest is copied as the
+//! bits it was, VUI and extensions included.
 
 mod avc;
 mod bits;
@@ -199,7 +200,3 @@ fn crop_further(
 fn shown_side(coded: u32, before: u32, after: u32) -> Option<u32> {
     coded.checked_sub(before.checked_add(after)?.checked_mul(CHROMA_420_UNIT)?)
 }
-
-/// Encoders' parameter sets, for the tests here and the platforms' own.
-#[doc(hidden)]
-pub mod samples;

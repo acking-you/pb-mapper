@@ -71,7 +71,11 @@ impl Routes {
         )?;
         // Best effort: the safety reading still finds what a drop hides.
         if let Err(error) = socket.set_recv_buffer_size(BUFFER) {
-            tracing::debug!(event = "network_route_buffer_unchanged", %error);
+            tracing::debug!(
+                target: "pb_mapper_client::network::routes",
+                event = "network_route_buffer_unchanged",
+                %error,
+            );
         }
         Self::from_socket(socket)
     }
@@ -205,9 +209,10 @@ pub(super) async fn watch(
             messages = routes.next(&mut buffer) => {
                 let messages = messages?;
                 tracing::trace!(
+                    target: "pb_mapper_client::network::routes",
                     event = "network_route_messages",
                     read = messages.read,
-                    change = messages.change
+                    change = messages.change,
                 );
                 if messages.change {
                     schedule.message(Instant::now());
@@ -218,9 +223,16 @@ pub(super) async fn watch(
         }
         schedule.read(Instant::now());
         let changed = addresses.read().await?;
-        tracing::trace!(event = "network_addresses_read", changed);
+        tracing::trace!(
+            target: "pb_mapper_client::network::routes",
+            event = "network_addresses_read",
+            changed,
+        );
         if changed {
-            tracing::debug!(event = "network_addresses_changed");
+            tracing::debug!(
+                target: "pb_mapper_client::network::routes",
+                event = "network_addresses_changed",
+            );
             raise(changes);
         }
     }

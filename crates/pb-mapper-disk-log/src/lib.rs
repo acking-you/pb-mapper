@@ -1,8 +1,15 @@
-//! Bounded runtime diagnostics, independent of Flutter's live log buffer.
+//! Bounded runtime diagnostics, independent of Flutter's live log buffer: the
+//! pb-mapper app's `tracing` records, kept on disk for an hour in rolling
+//! per-minute files, a few writer slots so that several app processes can
+//! log at once.
 //!
 //! Only the app-directory call and shutdown touch files or wait for the worker.
 //! Producers enqueue capped records; neither a full queue nor slow storage can
 //! backpressure a tunnel. The standard tracing worker drains batches and flushes.
+//! A failure to persist, and the recovery after one, goes to standard error
+//! and to the reporter [`configure`] was given, never back into the log.
+//! Its one event keeps the target it had inside the app's library
+//! (`pb_mapper_ffi::disk_log`).
 
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
@@ -51,6 +58,8 @@ struct DiskLog {
     // Serialize configure/shutdown separately: the producer never takes this
     // lock, even while a directory is being opened or an old worker is drained.
     runtime: Mutex<Option<LogRuntime>>,
+    // Who hears of a failure besides standard error: the app's own log.
+    report: Mutex<Option<fn(&str)>>,
 }
 
 enum Sink {
@@ -452,11 +461,16 @@ fn cleanup(directory: &Path, now: u64, budget: u64, active: Option<u64>) -> io::
 fn report_error(message: &str) {
     // Never feed worker errors back into the same logging queue.
     eprintln!("{message}");
-    crate::logging::send_log(4, message);
+    let report = *LOG.report.lock();
+    if let Some(report) = report {
+        report(message);
+    }
 }
 
+/// The `tracing` writer that persists records once [`configure`] named a
+/// directory, and holds the latest of them until then.
 #[derive(Clone, Copy)]
-pub(crate) struct DiskWriter;
+pub struct DiskWriter;
 
 impl Write for DiskWriter {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -468,10 +482,19 @@ impl Write for DiskWriter {
     }
 }
 
-pub(crate) fn configure(config_directory: &Path) {
+/// Persist runtime logs under `config_directory/logs`, and tell `report` of
+/// every failure to, and recovery after one.
+pub fn configure(config_directory: &Path, report: fn(&str)) {
+    *LOG.report.lock() = Some(report);
     let directory = config_directory.join("logs");
     match LOG.configure(&directory) {
-        Ok(()) => tracing::info!(directory = %directory.display(), "Runtime logs enabled"),
+        Ok(()) => {
+            tracing::info!(
+                target: "pb_mapper_ffi::disk_log",
+                directory = %directory.display(),
+                "Runtime logs enabled",
+            )
+        }
         Err(error) => report_error(&format!(
             "Cannot persist runtime logs in {}: {error}",
             directory.display()
@@ -479,6 +502,8 @@ pub(crate) fn configure(config_directory: &Path) {
     }
 }
 
-pub(crate) fn shutdown() {
+/// Stop persisting: later records are dropped, and the worker has about a
+/// second to write what it holds.
+pub fn shutdown() {
     LOG.shutdown();
 }

@@ -1,9 +1,9 @@
-//! The Android feeder's way into `desktop_video`: the same registry, ids and
+//! The Android feeder's way into this crate: the same registry, ids and
 //! return codes, as the static natives of `DesktopVideoNative`. The design is
 //! pull-only, so there is no `JNI_OnLoad`, no cached `JavaVM` and no Android
 //! context. A JNI failure clears its pending exception and returns `INVALID`,
 //! so Kotlin always sees a code, never a throw.
-use crate::desktop_video::{self as video, INVALID, NEED_CAPACITY, Pulled, UNIT};
+use crate::{INVALID, NEED_CAPACITY, Pulled, UNIT};
 use jni::{
     JNIEnv,
     objects::{JByteBuffer, JClass, JLongArray, JString},
@@ -23,7 +23,7 @@ const _: () = assert!(
 /// Runs a JNI body; a JNI error or a panic becomes `INVALID`, with any
 /// exception it left pending cleared.
 fn call(env: &mut JNIEnv, body: impl FnOnce(&mut JNIEnv) -> jni::errors::Result<jint>) -> jint {
-    let code = video::guard(INVALID, || body(env).unwrap_or(INVALID));
+    let code = crate::guard(INVALID, || body(env).unwrap_or(INVALID));
     if env.exception_check().unwrap_or(true) {
         let _ = env.exception_clear();
     }
@@ -35,7 +35,7 @@ pub extern "system" fn Java_com_pb_1mapper_ui_DesktopVideoNative_instanceToken(
     _env: JNIEnv,
     _class: JClass,
 ) -> jlong {
-    video::instance_token() as jlong
+    crate::instance_token() as jlong
 }
 
 #[unsafe(no_mangle)]
@@ -45,7 +45,7 @@ pub extern "system" fn Java_com_pb_1mapper_ui_DesktopVideoNative_attach(
     source: jlong,
 ) -> jlong {
     match u64::try_from(source) {
-        Ok(source) => video::guard(INVALID.into(), || video::attach(source)),
+        Ok(source) => crate::guard(INVALID.into(), || crate::attach(source)),
         Err(_) => INVALID.into(),
     }
 }
@@ -76,7 +76,7 @@ pub extern "system" fn Java_com_pb_1mapper_ui_DesktopVideoNative_next(
         let address = env.get_direct_buffer_address(&buffer)?;
         // SAFETY: the direct buffer owns `capacity` bytes at `address` while
         // Kotlin holds it.
-        let pulled = unsafe { video::pull_into(consumer, timeout_ms, address, capacity) };
+        let pulled = unsafe { crate::pull_into(consumer, timeout_ms, address, capacity) };
         Ok(match pulled {
             Pulled::Unit(meta_of) => {
                 let values: [jlong; META_LEN as usize] = [
@@ -121,7 +121,7 @@ pub extern "system" fn Java_com_pb_1mapper_ui_DesktopVideoNative_presented(
         u64::try_from(frame_id),
     ) {
         (Ok(consumer), Ok(generation), Ok(frame_id)) => {
-            video::guard(INVALID, || video::presented(consumer, generation, frame_id))
+            crate::guard(INVALID, || crate::presented(consumer, generation, frame_id))
         }
         _ => INVALID,
     }
@@ -135,7 +135,7 @@ pub extern "system" fn Java_com_pb_1mapper_ui_DesktopVideoNative_keyframe(
     reason: jint,
 ) -> jint {
     match (u64::try_from(consumer), u32::try_from(reason)) {
-        (Ok(consumer), Ok(reason)) => video::guard(INVALID, || video::keyframe(consumer, reason)),
+        (Ok(consumer), Ok(reason)) => crate::guard(INVALID, || crate::keyframe(consumer, reason)),
         _ => INVALID,
     }
 }
@@ -154,7 +154,7 @@ pub extern "system" fn Java_com_pb_1mapper_ui_DesktopVideoNative_failed(
             return Ok(INVALID);
         };
         let message: String = env.get_string(&message).map(Into::into).unwrap_or_default();
-        Ok(video::failed(consumer, &message))
+        Ok(crate::failed(consumer, &message))
     })
 }
 
@@ -172,7 +172,7 @@ pub extern "system" fn Java_com_pb_1mapper_ui_DesktopVideoNative_report(
             return Ok(INVALID);
         };
         let decoder: String = env.get_string(&decoder)?.into();
-        Ok(video::report(consumer, &decoder, hardware != 0))
+        Ok(crate::report(consumer, &decoder, hardware != 0))
     })
 }
 
@@ -184,6 +184,6 @@ pub extern "system" fn Java_com_pb_1mapper_ui_DesktopVideoNative_detach(
     consumer: jlong,
 ) {
     if let Ok(consumer) = u64::try_from(consumer) {
-        video::guard((), || video::detach(consumer));
+        crate::guard((), || crate::detach(consumer));
     }
 }

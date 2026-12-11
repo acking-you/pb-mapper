@@ -1,0 +1,29 @@
+[package]
+name = "pb-mapper-desktop-video-ffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "The C ABI and JNI natives through which the pb-mapper app's native decoders pull a remote desktop viewer's video"
+publish = false
+
+[features]
+# `pb_mapper_desktop_video_test_source_v1`: plays a `video_bench --dump` clip
+# into a video source, so native consumers run on a device without a session.
+# A debugging aid; no release script enables it.
+desktop-test-source = ["dep:bytes"]
+
+[dependencies]
+bytes = { workspace = true, optional = true }
+parking_lot.workspace = true
+pb-mapper-desktop-viewer.workspace = true
+
+# The Android feeder's natives (`DesktopVideoNative`).
+[target.'cfg(target_os = "android")'.dependencies]
+jni.workspace = true
+
+[lints]
+workspace = true

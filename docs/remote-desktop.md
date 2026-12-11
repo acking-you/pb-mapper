@@ -3138,7 +3138,7 @@ states the rest as VideoToolbox writes its own: motion vectors may cross
 picture boundaries at the length an absent restriction allows
 (`log2_max_mv_length_*` 15), and
 both size denominators are 0, which states no bound where an absent
-restriction would infer 2 and 1 (`codec/sps.rs`, through
+restriction would infer 2 and 1 (`pb-mapper-desktop-sps`, through
 `annexb::ParameterSets`). It is read once each time the encoder writes a
 different SPS, in its media type or in band, never for a unit that repeats
 it; a unit that carries it gets the rewrite in its place, and a keyframe

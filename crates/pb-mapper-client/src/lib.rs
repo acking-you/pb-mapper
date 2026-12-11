@@ -21,7 +21,6 @@ mod addr;
 mod diagnostics;
 mod direct_policy;
 mod endpoint;
-mod network;
 mod recovery;
 
 #[cfg(feature = "p2p")]
@@ -30,6 +29,9 @@ mod direct;
 mod relay;
 mod udp_timeout;
 mod worker_status;
+
+// Its own crate; here at the path the client always named it by.
+use pb_mapper_network_hints as network;
 
 #[cfg(test)]
 #[cfg(feature = "p2p")]

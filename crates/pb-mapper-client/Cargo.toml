@@ -21,6 +21,7 @@ socket2 = { workspace = true, optional = true }
 tokio-rustls = { workspace = true, optional = true }
 pb-mapper-auth.workspace = true
 pb-mapper-core.workspace = true
+pb-mapper-network-hints.workspace = true
 pb-mapper-protocol.workspace = true
 
 serde_json.workspace = true
@@ -30,16 +31,7 @@ tokio-util = { workspace = true, features = ["rt"] }
 tracing.workspace = true
 uni-stream.workspace = true
 serde.workspace = true
-if-addrs.workspace = true
-
-[target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
-if-watch.workspace = true
-
-# The routing socket that tells of address changes, so the watcher sleeps
-# until one comes instead of polling.
-[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
-libc.workspace = true
-socket2.workspace = true
+if-addrs = { workspace = true, optional = true }
 
 # What each interface is, for LAN-first ranking. It does not build for iOS,
 # where names and address ranges decide, as on Android where it cannot tell.
@@ -52,7 +44,7 @@ pb-mapper-server = { workspace = true, features = ["p2p"] }
 [features]
 port-mapping = ["p2p", "dep:portmapper"]
 relay-quic = ["dep:quinn", "pb-mapper-protocol/relay-quic"]
-p2p = ["dep:quinn", "dep:rcgen", "dep:stun-proto", "dep:ring", "dep:netdev", "dep:socket2", "dep:tokio-rustls", "dep:parking_lot"]
+p2p = ["dep:quinn", "dep:rcgen", "dep:stun-proto", "dep:ring", "dep:netdev", "dep:socket2", "dep:tokio-rustls", "dep:parking_lot", "dep:if-addrs"]
 udp-timeout = ["uni-stream/udp-timeout", "pb-mapper-protocol/udp-timeout"]
 
 [lints]

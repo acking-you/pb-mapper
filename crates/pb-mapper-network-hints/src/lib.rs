@@ -1,4 +1,15 @@
-//! Process-shared network hints. A hint never declares a tunnel healthy.
+//! Process-shared network hints: a generation that rises when this machine's
+//! interface addresses change, which pb-mapper's tunnels wait on to set up
+//! again, discover their addresses again or refresh a router mapping. One
+//! watcher serves every tunnel and runtime in the process
+//! ([`NetworkHints::shared`]). A hint never declares a tunnel healthy.
+//!
+//! Linux and Windows are told of address changes (`if-watch`); macOS and
+//! iOS read the kernel's routing socket to know when to look; elsewhere, and
+//! where that socket cannot be read, the addresses are polled.
+//!
+//! Its events keep the target they had inside `pb-mapper-client`
+//! (`pb_mapper_client::network`), so log filters that named it still match.
 
 use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::watch;
@@ -12,7 +23,8 @@ use tokio_util::task::AbortOnDropHandle;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod routes;
 
-pub(crate) struct NetworkHints {
+/// The hints, and the watcher that raises them.
+pub struct NetworkHints {
     changes: watch::Sender<u64>,
     task: Mutex<Option<AbortOnDropHandle<()>>>,
     /// When [`Self::notify`] last raised a hint. On the process clock, not
@@ -31,7 +43,8 @@ impl NetworkHints {
         })
     }
 
-    pub(crate) fn shared() -> Arc<Self> {
+    /// The process's hints: the same for every caller while any holds them.
+    pub fn shared() -> Arc<Self> {
         static SHARED: Mutex<Weak<NetworkHints>> = Mutex::new(Weak::new());
         let mut slot = SHARED.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(shared) = slot.upgrade() {
@@ -42,7 +55,9 @@ impl NetworkHints {
         shared
     }
 
-    pub(crate) fn start(&self) {
+    /// Watch the addresses on the current tokio runtime, unless a watcher
+    /// still runs. It stops when these hints drop.
+    pub fn start(&self) {
         let mut slot = self.task.lock().unwrap_or_else(|e| e.into_inner());
         if slot.as_ref().is_some_and(|task| !task.is_finished()) {
             return;
@@ -50,18 +65,26 @@ impl NetworkHints {
         let changes = self.changes.clone();
         *slot = Some(AbortOnDropHandle::new(tokio::spawn(async move {
             if let Err(error) = watch_changes(changes).await {
-                tracing::debug!(event = "network_hints_unavailable", %error, "protocol probes remain active");
+                tracing::debug!(
+                    target: "pb_mapper_client::network",
+                    event = "network_hints_unavailable",
+                    %error,
+                    "protocol probes remain active",
+                );
             }
         })));
     }
 
-    pub(crate) fn subscribe(&self) -> watch::Receiver<u64> {
+    /// A receiver that sees the generation rise.
+    pub fn subscribe(&self) -> watch::Receiver<u64> {
         self.changes.subscribe()
     }
-    pub(crate) fn generation(&self) -> u64 {
+    /// The generation now.
+    pub fn generation(&self) -> u64 {
         *self.changes.borrow()
     }
-    pub(crate) fn notify(&self) {
+    /// Raise a hint as an address change would, at most once every 250 ms.
+    pub fn notify(&self) {
         let mut last = self
             .last_manual_hint
             .lock()
@@ -97,7 +120,10 @@ async fn watch_changes(changes: watch::Sender<u64>) -> std::io::Result<()> {
                     None => std::future::pending().await,
                 }
             } => {
-                tracing::debug!(event = "network_address_burst_ended");
+                tracing::debug!(
+                    target: "pb_mapper_client::network",
+                    event = "network_address_burst_ended",
+                );
                 hint();
                 debounce.raised(Instant::now());
                 continue;
@@ -111,7 +137,11 @@ async fn watch_changes(changes: watch::Sender<u64>) -> std::io::Result<()> {
             continue;
         }
         if debounce.changed(Instant::now()) {
-            tracing::debug!(event = "network_address_changed", %address);
+            tracing::debug!(
+                target: "pb_mapper_client::network",
+                event = "network_address_changed",
+                %address,
+            );
             hint();
         }
     }
@@ -184,9 +214,10 @@ async fn watch_changes(changes: watch::Sender<u64>) -> std::io::Result<()> {
             Err(error) => error,
         };
         tracing::debug!(
+            target: "pb_mapper_client::network",
             event = "network_route_socket_unavailable",
             %error,
-            "polling interface addresses instead"
+            "polling interface addresses instead",
         );
     }
     poll(&changes, &mut addresses).await

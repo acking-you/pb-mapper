@@ -15,8 +15,9 @@ internal interface VideoSourceApi {
 }
 
 /**
- * The JNI exports of `pb_mapper_ffi` (desktop_jni.rs). Dart dlopen()s the
- * same soname first; `instanceToken` proves both reach one library instance.
+ * The JNI exports of `pb_mapper_ffi` (the `pb-mapper-desktop-video-ffi`
+ * crate's android.rs). Dart dlopen()s the same soname first; `instanceToken`
+ * proves both reach one library instance.
  *
  * Every constant is `const`, so reading one never runs `init` and never loads
  * the library: the JVM tests use them without it.

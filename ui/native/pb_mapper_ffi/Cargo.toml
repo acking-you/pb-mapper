@@ -15,7 +15,7 @@ workspace = true
 # `pb_mapper_desktop_video_test_source_v1`: plays a `video_bench --dump` clip
 # into a video source, so native consumers run on a device without a session.
 # A debugging aid; no release script enables it.
-desktop-test-source = ["dep:bytes"]
+desktop-test-source = ["pb-mapper-desktop-video-ffi/desktop-test-source"]
 # `PhoneProbe`'s natives (pb-mapper-phone-probe): a viewer and an agent
 # against this phone, played inside the app, for the emulator job's
 # end-to-end test. Only that job builds with it; no release script does.
@@ -26,8 +26,6 @@ serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-tracing-appender.workspace = true
-rolling-file.workspace = true
 tokio.workspace = true
 clap.workspace = true
 better_mimalloc_rs.workspace = true
@@ -42,6 +40,8 @@ pb-mapper = { workspace = true, features = ["desktop", "p2p", "relay-quic"] }
 # mapping comes per target, below.
 pb-mapper-client = { workspace = true, features = ["p2p", "relay-quic"] }
 pb-mapper-core = { workspace = true, features = ["system-awake"] }
+pb-mapper-desktop-video-ffi.workspace = true
+pb-mapper-disk-log.workspace = true
 pb-mapper-galaxy.workspace = true
 pb-mapper-server = { workspace = true, features = ["p2p", "relay-quic"] }
 uni-stream.workspace = true
@@ -51,7 +51,6 @@ parking_lot.workspace = true
 ring.workspace = true
 # The remembered computers' vault key, as Dart passes it.
 base64.workspace = true
-bytes = { workspace = true, optional = true }
 
 # Port mapping (PCP, NAT-PMP, UPnP) asks netwatch and netdev for the gateway,
 # and netdev does not build for iOS: an iOS app maps no port, as a build
@@ -62,7 +61,6 @@ pb-mapper = { workspace = true, features = ["port-mapping"] }
 pb-mapper-client = { workspace = true, features = ["port-mapping"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
-jni.workspace = true
 # What the app's Android services attach to: the screen share the desktop
 # host rests on, and the accessibility service that plays a controller's
 # input and serves agents. Their natives are pb-mapper-android-jni's.

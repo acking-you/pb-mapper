@@ -56,14 +56,22 @@ pb-mapper/
 │   ├── pb-mapper-protocol/ # Message framing, v2 secure sessions, forwarding
 │   ├── pb-mapper-server/   # Central relay server, plus the task manager
 │   ├── pb-mapper-client/   # Both tunnel ends: `register` and `connect`
+│   ├── pb-mapper-network-hints/ # Process-wide hints that the addresses
+│   │                            # changed, which tunnels wait on
 │   ├── pb-mapper-desktop/  # Remote desktop facade: re-exports the crates below
 │   ├── pb-mapper-desktop-proto/     # What host and viewer say; no I/O
-│   ├── pb-mapper-desktop-codec/     # Annex B, SPS, encoder rules, scaling
+│   ├── pb-mapper-desktop-codec/     # Annex B, encoder rules, scaling
+│   ├── pb-mapper-desktop-sps/       # H.264/H.265 SPS: read, rewritten,
+│   │                                # cropped
 │   ├── pb-mapper-desktop-qos/       # Receipt credit and the QoS controller
 │   ├── pb-mapper-desktop-transport/ # Records over TLS, certificate pinning
 │   ├── pb-mapper-desktop-host/      # The host; platforms behind platform/
 │   │                                # (Windows, macOS, Android)
 │   ├── pb-mapper-desktop-viewer/    # The viewer and its supervisor
+│   ├── pb-mapper-desktop-video-ffi/ # The app's native video hand-off: C
+│   │                                # exports and JNI natives the FFI
+│   │                                # re-exports
+│   ├── pb-mapper-disk-log/          # The app's runtime log on disk
 │   ├── pb-mapper-android-bridge/    # Pull-only queues the app's Android
 │   │                                # services drain; no OS API, no JNI
 │   ├── pb-mapper-android-jni/       # Those queues as the services' JNI
@@ -113,7 +121,7 @@ pb-mapper-cli          pb-mapper-ffi
       │                      │
       └────┬─────────────────┤
            ▼                 ▼
-    pb-mapper-server   pb-mapper-client   (peers: no reference either way)
+    pb-mapper-server   pb-mapper-client ──▶ pb-mapper-network-hints
            └──────┬──────────┘
                   ▼
           pb-mapper-protocol
@@ -123,11 +131,15 @@ pb-mapper-cli          pb-mapper-ffi
             pb-mapper-core
 ```
 
+The server and the client are peers, with no reference either way.
+
 The remote desktop sits above `pb-mapper-client` and reaches the FFI through
 the SDK facade:
 
 ```
 pb-mapper-ffi ─▶ pb-mapper (feature desktop) ─▶ pb-mapper-desktop
+pb-mapper-ffi ─▶ pb-mapper-desktop-video-ffi ─▶ pb-mapper-desktop-viewer
+pb-mapper-ffi ─▶ pb-mapper-disk-log ─▶ pb-mapper-core
 pb-mapper-ffi ─▶ pb-mapper-android-jni ─▶ pb-mapper-android-bridge (Android)
 pb-mapper-ffi ─▶ pb-mapper-phone-probe (Android, feature phone-probe)
 pb-mapper-desktop ─▶ pb-mapper-desktop-host, pb-mapper-desktop-viewer
@@ -135,6 +147,7 @@ pb-mapper-desktop-host ─▶ pb-mapper-desktop-{codec,qos,transport}, pb-mapper
                           pb-mapper-android-bridge (Android)
 pb-mapper-desktop-viewer ─▶ pb-mapper-desktop-{qos,transport}, pb-mapper-client
 pb-mapper-desktop-{codec,qos,transport} ─▶ pb-mapper-desktop-proto
+pb-mapper-desktop-codec ─▶ pb-mapper-desktop-sps ─▶ pb-mapper-desktop-proto
 ```
 
 `pb-mapper` is the published SDK facade over `pb-mapper-client`. Its optional
@@ -334,9 +347,8 @@ Nothing in the SDK crates knows it exists.
   - `relay.rs`, `relay/quic.rs`, `endpoint.rs`: The relay carrier and its
     pooled QUIC connections; relay resolution and bounded setup admission.
     `addr.rs` resolves a tunnel endpoint to every address it names,
-    `network.rs` holds the process-wide network hints (on macOS and iOS
-    `network/routes.rs` reads the kernel's routing socket to learn when
-    addresses change), `udp_timeout.rs`
+    `network` is `pb-mapper-network-hints` (below) at the path the crate
+    has always named it by, `udp_timeout.rs`
     orders uni-stream's process-wide UDP session timeout before any UDP
     stream reads it, and `recovery.rs` the short, bounded setup attempts
   - `test_relay.rs`: This crate's own loopback relay
@@ -387,8 +399,17 @@ Nothing in the SDK crates knows it exists.
     relay round trip, the live link), all read from one state; each session
     holds a `SessionGuard` whose `ByteMeter` the forwarding fills
 
+- **`pb-mapper-network-hints/`**: `NetworkHints`, the process-wide
+  generation that rises when the interface addresses change, which the
+  relay endpoint, direct discovery and the gateway port mapping wait on to
+  set up, discover or map again; one watcher for every tunnel and runtime.
+  Linux and Windows hear of changes through `if-watch`; on macOS and iOS
+  `routes.rs` reads the kernel's routing socket to learn when to read the
+  addresses; elsewhere, or without that socket, they are read every 2 s.
+  A hint never declares a tunnel healthy
+
 - **The remote desktop** (`pb-mapper-desktop*/`): Endpoint-owned, reached as
-  `pb_mapper::desktop`; how it works is in `docs/remote-desktop.md`. Seven
+  `pb_mapper::desktop`; how it works is in `docs/remote-desktop.md`. Eight
   crates, whose graph is under Project Structure; each path below is under
   its crate's `src/`
   - **`pb-mapper-desktop-proto/`**: What both ends say to each other, with
@@ -420,10 +441,8 @@ Nothing in the SDK crates knows it exists.
     platforms share, pure and tested on every platform
     - Neutral Annex B scanning and keyframe detection (`annexb.rs`, which
       keeps the parameter sets and sends an H.264 SPS rewritten when it
-      leaves picture reordering open), the H.264 SPS reader and writer that
-      rewrite uses, which also crops an H.264 or H.265 SPS to the top left of
-      a padded picture for the macOS encoder (`sps.rs`; `sps/avc.rs` and
-      `sps/hevc.rs` each codec's SPS, `sps/bits.rs` the RBSP's bits),
+      leaves picture reordering open), `sps`, which is
+      `pb-mapper-desktop-sps` at the path it always had,
       length-prefixed (AVCC/HVCC) samples to Annex B (`avcc.rs`, for
       VideoToolbox), and the encoder rules both platforms share
       (`pipeline.rs`: late output, first-submit and output waits, liveness,
@@ -439,6 +458,10 @@ Nothing in the SDK crates knows it exists.
       display's picture upright, the size a turned display is captured at
       given its mode, the region of the capture each turn keeps, and whether
       the encoded size is a crop of an odd edge or a scaling
+  - **`pb-mapper-desktop-sps/`**: The H.264 SPS reader and writer that
+    the codec's rewrite uses, which also crops an H.264 or H.265 SPS to the
+    top left of a padded picture for the macOS encoder (`lib.rs`; `avc.rs`
+    and `hevc.rs` each codec's SPS, `bits.rs` the RBSP's bits); pure
   - **`pb-mapper-desktop-qos/`**: `credit.rs` (receipt credit), the
     delay-based QoS controller at the crate root (`presets.rs`,
     `receipts.rs`, `probes.rs`, `tick.rs`), `receipt_rate.rs` (the
@@ -1242,8 +1265,10 @@ The design and its rules are in `docs/ui-design.md`.
     and the host stopped, and the window told, when Android ends the share;
     on Android `desktop/host.rs` starts every host under the screen's
     identity and remembers no grant
-  - `desktop_video.rs`: Video goes from the viewer's `VideoSink` straight to
-    its consumer. That is the native decoder: the runner's decoder thread
+  - `pb-mapper-desktop-video-ffi` (a crate of its own, whose C exports and,
+    on Android, JNI natives the FFI re-exports as its own; `lib.rs`): Video
+    goes from the viewer's `VideoSink` straight to its consumer. That is
+    the native decoder: the runner's decoder thread
     (`windows/runner/desktop_video.cpp` with Media Foundation;
     `darwin/DesktopVideo.swift`, which the macOS and iOS runners both
     compile, with VideoToolbox; `linux/runner/desktop_video.cc` with the
@@ -1265,11 +1290,11 @@ The design and its rules are in `docs/ui-design.md`.
     closed. The return codes are one space (`PbVideo` in Dart). Only `next`
     blocks, never on a UI thread. `pb_mapper_desktop_instance_token_v1`
     proves a native consumer loaded the library Dart loaded. The
-    `desktop-test-source` feature adds a clip player
-    (`desktop_video/test_source.rs`) for device runs; no release enables it
-  - `desktop_jni.rs` (Android): The same exports as the static natives of
-    `DesktopVideoNative.kt`, through which `VideoFeeder.kt` feeds
-    `MediaCodec`. A JNI failure returns a code, never a throw
+    `desktop-test-source` feature adds a clip player (`test_source.rs`)
+    for device runs; no release enables it. `android.rs` has the same
+    exports as the static natives of `DesktopVideoNative.kt`, through
+    which `VideoFeeder.kt` feeds `MediaCodec`. A JNI failure returns a
+    code, never a throw
   - `pb-mapper-android-jni` (a crate of its own, built and linted
     everywhere, whose natives the FFI re-exports on Android):
     `pb-mapper-android-bridge` as the static natives of `PhoneNative.kt`,
@@ -1279,7 +1304,7 @@ The design and its rules are in `docs/ui-design.md`.
     input, played by `PhoneInput.kt`, with `PhoneTyping.kt` for text and
     keys) and the screen-share service's capture and encoder
     (`ScreenCapture.kt` and its `CaptureLoop.kt`, `ScreenGl.kt`,
-    `ScreenEncoder.kt`). Pull-only, as `desktop_jni.rs` is: no `JNI_OnLoad`,
+    `ScreenEncoder.kt`). Pull-only, as the video natives are: no `JNI_OnLoad`,
     no cached `JavaVM`, and Rust never calls into Java. What is hot crosses
     as primitives (a command or an input op as a code with its numbers in a
     caller-owned array, an encoded unit copied once out of the codec's
@@ -1316,6 +1341,13 @@ The design and its rules are in `docs/ui-design.md`.
     computer-use backend with the wire's JSON. `PhoneProbe.kt` and
     `ProbeActivity.kt` (the screen that test shares and works) are in the
     app's debug source set alone (`ui/android/app/src/debug/`)
+  - `pb-mapper-disk-log` (a crate of its own): the runtime log on disk,
+    which `logging.rs` writes every `tracing` record to once
+    `pb_mapper_set_app_dir` names the config directory: rolling per-minute
+    files under its `logs`, in one of four writer slots so that several
+    app processes can log at once, kept for an hour and bounded in size.
+    Producers never wait for the disk; a failure to persist goes to
+    standard error and to Dart's live log, never back into the file
   - `desktop_computers.rs`: Remembered computers, the `computers_*` ops of
     `pb_mapper_desktop_call_json`. One vault per profile, resting on the
     system's own sealer where a computer has one: current-user DPAPI on

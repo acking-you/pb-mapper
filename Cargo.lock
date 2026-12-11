@@ -3158,12 +3158,11 @@ name = "pb-mapper-client"
 version = "0.18.0"
 dependencies = [
  "if-addrs",
- "if-watch",
- "libc",
  "netdev",
  "parking_lot",
  "pb-mapper-auth",
  "pb-mapper-core",
+ "pb-mapper-network-hints",
  "pb-mapper-protocol",
  "pb-mapper-server",
  "portmapper-plus",
@@ -3434,6 +3433,7 @@ name = "pb-mapper-desktop-codec"
 version = "0.18.0"
 dependencies = [
  "pb-mapper-desktop-proto",
+ "pb-mapper-desktop-sps",
 ]
 
 [[package]]
@@ -3505,6 +3505,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pb-mapper-desktop-sps"
+version = "0.18.0"
+dependencies = [
+ "pb-mapper-desktop-proto",
+]
+
+[[package]]
 name = "pb-mapper-desktop-transport"
 version = "0.18.0"
 dependencies = [
@@ -3519,6 +3526,16 @@ dependencies = [
  "subtle",
  "tokio",
  "tokio-rustls",
+]
+
+[[package]]
+name = "pb-mapper-desktop-video-ffi"
+version = "0.18.0"
+dependencies = [
+ "bytes",
+ "jni 0.21.1",
+ "parking_lot",
+ "pb-mapper-desktop-viewer",
 ]
 
 [[package]]
@@ -3543,15 +3560,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "pb-mapper-disk-log"
+version = "0.18.0"
+dependencies = [
+ "parking_lot",
+ "pb-mapper-core",
+ "rolling-file",
+ "tracing",
+ "tracing-appender",
+]
+
+[[package]]
 name = "pb-mapper-ffi"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "better_mimalloc_rs",
- "bytes",
  "clap",
  "dirs",
- "jni 0.21.1",
  "objc2-core-foundation",
  "parking_lot",
  "pb-mapper",
@@ -3564,18 +3590,18 @@ dependencies = [
  "pb-mapper-computer-host",
  "pb-mapper-computer-proto",
  "pb-mapper-core",
+ "pb-mapper-desktop-video-ffi",
+ "pb-mapper-disk-log",
  "pb-mapper-galaxy",
  "pb-mapper-phone-probe",
  "pb-mapper-server",
  "pb-mapper-testkit",
  "ring",
- "rolling-file",
  "serde",
  "serde_json",
  "tokio",
  "tokio-util",
  "tracing",
- "tracing-appender",
  "tracing-subscriber",
  "uni-stream",
 ]
@@ -3583,6 +3609,19 @@ dependencies = [
 [[package]]
 name = "pb-mapper-galaxy"
 version = "0.18.0"
+
+[[package]]
+name = "pb-mapper-network-hints"
+version = "0.18.0"
+dependencies = [
+ "if-addrs",
+ "if-watch",
+ "libc",
+ "socket2 0.6.1",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
 
 [[package]]
 name = "pb-mapper-node"
