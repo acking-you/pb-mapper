@@ -223,10 +223,18 @@ each time sharing starts, and the host runs only while that consent lasts.
 - Android may cut a sleeping phone's connection while it restricts the app in
   the background; while the screen is shared the card offers to let the app
   run unrestricted.
-- Sharing goes on behind other apps and with the screen off. Swiping
-  pb-mapper away from Recents stops it.
-- A dark screen lights when a viewer connects, and the screen stays lit
-  while someone watches. On Android 15 and later Android lights it only
+- Sharing goes on behind other apps. Swiping pb-mapper away from Recents
+  stops it.
+- While the phone is shared its screen stays on, viewer or none: it does
+  not time out. Newer Android ends a screen share when the phone locks
+  (from Android 15 QPR1; on most phones, from Android 16), and then only
+  its owner, phone in hand, can share again; and a sleeping screen shows a
+  viewer nothing on any version. The power button still turns the screen
+  off. Where Android goes on sharing a dark or locked phone, a viewer
+  lights it again; where it ends the share at the lock, the phone is left
+  a notification, **Screen sharing ended**, that opens the app.
+- A dark screen lights when a viewer connects, whether it is sent video or
+  pictures. On Android 15 and later Android lights it only
   while the accessibility service is on, or once the app is allowed under
   Settings → Apps → Special app access → Turn screen on; a screen that
   stays dark shows the viewer black. A window an app marks secure shows
@@ -1928,10 +1936,24 @@ view-only on
 Android 15 or later, with neither, stays dark until its owner lights it. A
 screen that stays dark composes nothing: the viewer is shown black, and a
 still of it is black, rather than the missing picture being taken for a
-failure. While an encoder is open and not paused, a dim screen wake lock
-keeps the screen lit, taken anew every 15 s as pictures are submitted and
-held 60 s at most without one, so a service that died does not leave it on.
-A pause lets it sleep on its own timeout, and a resume lights it again. The
+failure. While the screen is shared it is kept on (`ScreenAwake.kt`),
+viewer or none, by three means at once, since none works everywhere: a dim
+screen wake lock, which some vendors' Android does not keep for an app that
+is not in front; `FLAG_KEEP_SCREEN_ON` on the app's own window, while that
+is in front; and the same flag on a window of the accessibility service's,
+one pixel that draws nothing and takes no touch, while that service is on.
+The service says so again every 15 s and each saying lasts 60 s, so a
+service that died does not leave the screen on. It used to be kept on only
+while an encoder was open, by the wake lock alone, which left a shared
+phone to time out with nobody watching, and under a viewer that is sent
+pictures instead of video (an agent through the remote desktop), which
+opens no encoder. The first real phone showed what that costs: once its
+screen had timed out it could not be shared again without picking it up.
+From Android 15 QPR1 on (Android 16 on most phones), Android ends a screen
+share when the phone locks, and calls the projection's `onStop`: the
+consent is over, and nothing but the owner, at the phone, makes a new one.
+`ScreenShareService` then leaves a notification that says so and opens the
+app. The
 lock screen is shared and worked like any
 other screen where Android leaves the projection running; a window an app
 marks secure (`FLAG_SECURE`) is black in the picture, by Android's doing. An

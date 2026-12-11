@@ -329,6 +329,25 @@ impl Driver {
         )
     }
 
+    /// What an agent is told of a native failure. A service that is only
+    /// implied by a desktop's invitation, and answers under another
+    /// certificate or token, is not that desktop's: the invitation is not
+    /// at fault, and a new one of the same kind would change nothing. A
+    /// phone's agents always answer to an invitation of their own.
+    fn failure(&self, error: CallError) -> Failure {
+        let other = matches!(
+            error,
+            CallError::IdentityChanged | CallError::Denied(DenyReason::Token)
+        );
+        if self.implied && other {
+            return Failure::new(
+                FailureKind::PermissionDenied,
+                "the remote-desktop invitation does not open this computer's service for agents (a phone's never does): add the invitation from its AI agents panel to use it directly",
+            );
+        }
+        error.into_failure()
+    }
+
     /// Whether the desktop may do what the native path failed with. A
     /// request that may have reached the host before its connection broke
     /// is done again only when doing it twice changes nothing (`repeatable`):
@@ -386,9 +405,9 @@ impl Driver {
                     && desktop
                     && Self::falls_back(&error, repeatable, self.implied) =>
             {
-                Ok(Err(error.into_failure().to_string()))
+                Ok(Err(self.failure(error).to_string()))
             }
-            Err(error) => Err(error.into_failure()),
+            Err(error) => Err(self.failure(error)),
         }
     }
 
@@ -557,7 +576,7 @@ impl Driver {
                     Err(error)
                         if self.has_desktop() && Self::falls_back(&error, false, self.implied) =>
                     {
-                        let failure = error.into_failure();
+                        let failure = self.failure(error);
                         Err(Failure::new(
                             failure.kind,
                             format!(
@@ -566,7 +585,7 @@ impl Driver {
                             ),
                         ))
                     }
-                    Err(error) => Err(error.into_failure()),
+                    Err(error) => Err(self.failure(error)),
                 }
             }
             Source::Desktop { shown } => {
@@ -783,7 +802,7 @@ impl Driver {
                         Some(format!("{reason}; clicked the field and typed instead"));
                     return Ok(report);
                 }
-                Err(error) => return Err(error.into_failure()),
+                Err(error) => return Err(self.failure(error)),
             }
         }
         self.type_plain(text).await
@@ -804,7 +823,7 @@ impl Driver {
             .native::<UiTree>(Request::UiTree(request), &[], GUI_WAIT)
             .await
             .map_err(|error| {
-                let failure = error.into_failure();
+                let failure = self.failure(error);
                 Failure::new(
                     failure.kind,
                     format!(
@@ -867,7 +886,7 @@ impl Driver {
                 report.fallback = Some(failure.to_string());
                 Ok(report)
             }
-            Err(error) => Err(error.into_failure()),
+            Err(error) => Err(self.failure(error)),
         }
     }
 

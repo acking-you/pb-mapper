@@ -6,4 +6,6 @@
     <string name="screen_share_title">正在共享这台手机的屏幕</string>
     <string name="screen_share_text">你在 pb-mapper 中邀请的人可以看到它。</string>
     <string name="screen_share_stop">停止共享</string>
+    <string name="screen_share_ended_title">屏幕共享已结束</string>
+    <string name="screen_share_ended_text">手机锁屏后，Android 会结束屏幕共享。点按打开 pb-mapper 重新共享。</string>
 </resources>

@@ -1293,8 +1293,10 @@ The design and its rules are in `docs/ui-design.md`.
     Android 11 by the manifest's `@bool/phone_services`. `PhoneScreen.kt`
     lights a dark screen (a wake lock, and `WakeActivity.kt`, an activity
     that turns the screen on and finishes, which Android 15 and later still
-    honour while the accessibility service is bound) and keeps it lit while
-    watched, `EncoderPlan.kt` orders the encoders tried (hardware first,
+    honour while the accessibility service is bound), `ScreenAwake.kt`
+    keeps a shared screen on (a wake lock, the app's own window, and a
+    one-pixel window of the accessibility service's), `EncoderPlan.kt`
+    orders the encoders tried (hardware first,
     each with its hints and then plain, H.265 on hardware only, the
     software encoder only up to 1280 on the longer side), `PhoneText.kt`
     edits a field's text

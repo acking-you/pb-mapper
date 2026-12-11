@@ -5,10 +5,14 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.InputMethod
 import android.annotation.TargetApi
 import android.content.Intent
+import android.graphics.PixelFormat
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
+import android.view.Gravity
+import android.view.View
 import android.view.ViewConfiguration
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.inputmethod.EditorInfo
 import org.json.JSONObject
@@ -24,7 +28,9 @@ import org.json.JSONObject
  *   windows and their trees) while the app serves agents.
  *
  * It reads nothing on its own and listens to no events: it acts only on what
- * a host the owner started asks of it.
+ * a host the owner started asks of it. While the phone's screen is shared it
+ * also holds the screen on, with a window of one pixel that shows nothing
+ * ([ScreenAwake]): a wake lock alone is not kept by every vendor's Android.
  *
  * Enabled from Android 11 (`takeScreenshot`); the manifest turns it off
  * below.
@@ -36,6 +42,38 @@ class PhoneAccessibilityService : AccessibilityService() {
 
     /** When Android last started input on a field, for typing right after a tap. */
     private val starts = InputStarts()
+
+    /** The window that holds the screen on, while it is to stay on. */
+    private var awakeWindow: View? = null
+
+    private val awake = ScreenAwake.Holder { on ->
+        val manager = getSystemService(WindowManager::class.java)
+        val shown = awakeWindow
+        if (on && shown == null) {
+            // One pixel in a corner, drawing nothing, taking no touch and
+            // no focus: it is there for its flag alone.
+            val params = WindowManager.LayoutParams(
+                1,
+                1,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+                PixelFormat.TRANSLUCENT,
+            ).apply { gravity = Gravity.TOP or Gravity.START }
+            val view = View(this)
+            try {
+                manager.addView(view, params)
+                awakeWindow = view
+            } catch (refused: RuntimeException) {
+                // The wake lock and the app's own window are the other ways.
+                Log.w(TAG, "no window to hold the screen on", refused)
+            }
+        } else if (!on && shown != null) {
+            awakeWindow = null
+            runCatching { manager.removeView(shown) }
+        }
+    }
 
     /**
      * The service's keyboard side (Android 13 and later), which tells when
@@ -63,6 +101,7 @@ class PhoneAccessibilityService : AccessibilityService() {
             }
         }
         stop()
+        ScreenAwake.attach(awake)
         try {
             start()
             connected = true
@@ -116,6 +155,7 @@ class PhoneAccessibilityService : AccessibilityService() {
 
     private fun stop() {
         connected = false
+        ScreenAwake.detach(awake)
         calls?.close()
         calls = null
         input?.close()

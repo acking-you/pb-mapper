@@ -9,4 +9,6 @@
     <string name="screen_share_title">Sharing this phone\'s screen</string>
     <string name="screen_share_text">Someone you invited in pb-mapper can see it.</string>
     <string name="screen_share_stop">Stop sharing</string>
+    <string name="screen_share_ended_title">Screen sharing ended</string>
+    <string name="screen_share_ended_text">Android ends a screen share when the phone locks. Tap to open pb-mapper and share again.</string>
 </resources>
