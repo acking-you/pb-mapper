@@ -201,9 +201,8 @@ internal class ScreenCapture(
         this.width = width
         this.height = height
         openEpoch.set(epoch)
-        // A viewer arrived: a dark screen is lit, and stays lit while watched.
+        // A viewer arrived: a dark screen is lit.
         screen.wake()
-        screen.keepLit(true)
         api.opened(session, epoch, built.name, built.hardware)
         announceDark(epoch)
     }
@@ -227,10 +226,9 @@ internal class ScreenCapture(
     override fun close() = closeEncoder()
 
     /**
-     * The encoder goes, the display is mirrored no more, and the screen may
-     * sleep. Every step is taken whatever became of the one before: a GL
-     * that failed must not keep the codec, nor the screen lit. The first
-     * failure is the one thrown.
+     * The encoder goes, and the display is mirrored no more. Every step is
+     * taken whatever became of the one before: a GL that failed must not
+     * keep the codec. The first failure is the one thrown.
      */
     private fun closeEncoder() {
         openEpoch.set(0)
@@ -238,7 +236,6 @@ internal class ScreenCapture(
             runCatching { unmirror() },
             runCatching { window?.let(gl::release) }.also { window = null },
             runCatching { encoder?.release() }.also { encoder = null },
-            runCatching { screen.keepLit(false) },
         )
         steps.firstNotNullOfOrNull { it.exceptionOrNull() }?.let { throw it }
     }
@@ -256,11 +253,9 @@ internal class ScreenCapture(
         try {
             if (paused) {
                 unmirror()
-                screen.keepLit(false)
             } else {
                 mirror(width, height)
                 screen.wake()
-                screen.keepLit(true)
                 announceDark(epoch)
             }
         } catch (failure: Exception) {
@@ -281,7 +276,6 @@ internal class ScreenCapture(
             } else {
                 gl.present(window, matrix, width, height, ptsUs * 1000)
             }
-            screen.keepLit(true)
         } catch (failure: Exception) {
             api.failed(session, epoch, PhoneNative.FAILED_CAPTURE, failure.message ?: "the picture was not drawn")
         }
@@ -289,6 +283,10 @@ internal class ScreenCapture(
 
     override fun still(id: Long, x: Int, y: Int, cropWidth: Int, cropHeight: Int, width: Int, height: Int, quality: Int) {
         try {
+            // Whoever asks for a picture is shown the screen: a dark one is
+            // lit, as for a viewer that is sent video, and a later picture
+            // shows it.
+            screen.wakeForPicture()
             val display = geometry()
             // With no encoder open the display is not mirrored: mirror it for
             // this one picture, at its own size, and stop mirroring whatever

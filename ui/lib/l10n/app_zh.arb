@@ -476,7 +476,7 @@
   "phoneOpenAccessibility": "打开无障碍设置",
   "phoneAppInfo": "应用信息",
   "phoneSharePermissionMissing": "共享开始前 Android 已停止共享屏幕。请重新共享，并在 Android 询问时允许。",
-  "phoneStopNote": "下次共享时 Android 会再次询问，邀请保持不变",
+  "phoneStopNote": "共享期间屏幕保持常亮。下次共享时 Android 会再次询问，邀请保持不变",
   "phoneOtherRelay": "这台手机正经由 {relay} 共享，而不是“设置”中现在的中继或凭据。停止共享后重新共享即可切换。",
   "phoneQrCaption": "用另一台手机扫描，添加这台手机",
   "phoneBatteryHint": "这台手机休眠时，Android 可能会断开连接。允许 pb-mapper 在后台不受限制地运行，才能保持可连接。",

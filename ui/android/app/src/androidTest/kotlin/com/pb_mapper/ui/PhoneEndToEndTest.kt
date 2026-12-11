@@ -14,6 +14,7 @@ import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Display
 import android.view.MotionEvent
+import android.view.WindowManager
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.util.concurrent.CountDownLatch
@@ -342,8 +343,50 @@ class PhoneEndToEndTest {
         assertTrue("the screen is lit for a viewer", PhoneScreen(context).awake(15_000))
     }
 
+    /**
+     * A shared phone stays awake with nobody watching it: its screen does
+     * not time out, which would lock the phone and, on newer Android, end
+     * the share. Once nothing is shared the screen sleeps as it did.
+     */
+    @Test
+    fun aSharedPhoneStaysAwake() {
+        val shown = checkNotNull(activity)
+        val timeout = setting("system", "screen_off_timeout", "$SCREEN_TIMEOUT_MS")
+        // An emulator is always charging, and may be set to stay on then.
+        val stayOn = setting("global", "stay_on_while_plugged_in", "0")
+        try {
+            share()
+            // The probe's window holds the screen on for the other tests:
+            // here the share alone may.
+            instrumentation.runOnMainSync {
+                shown.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+            // Nothing is to happen for longer than the timeout: there is no
+            // event to wait for.
+            Thread.sleep(SCREEN_TIMEOUT_MS + 6_000)
+            assertTrue("the shared screen stayed on", power.isInteractive)
+
+            ScreenShareService.stop(context)
+            await("screen share to stop", 10_000) { !ScreenShareService.sharing }
+            await("screen to sleep once nothing is shared", SCREEN_TIMEOUT_MS + 20_000) { !power.isInteractive }
+        } finally {
+            setting("system", "screen_off_timeout", timeout)
+            setting("global", "stay_on_while_plugged_in", stayOn)
+        }
+    }
+
+    /** Set a setting to [value] (deleted when null): what it was. */
+    private fun setting(namespace: String, key: String, value: String?): String? {
+        val was = shell("settings get $namespace $key").trim().takeUnless { it.isEmpty() || it == "null" }
+        if (value == null) shell("settings delete $namespace $key") else shell("settings put $namespace $key $value")
+        return was
+    }
+
     private companion object {
         const val TYPED = "pb-mapper 42"
         const val TAG = "PbMapperTest"
+
+        /** The shortest screen timeout Android takes. */
+        const val SCREEN_TIMEOUT_MS = 10_000L
     }
 }

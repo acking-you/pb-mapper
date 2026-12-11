@@ -2,6 +2,7 @@ package com.pb_mapper.ui
 
 import android.annotation.TargetApi
 import android.app.Activity
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -31,10 +32,15 @@ import android.view.Display
  * It lives exactly as long as a host shares the screen. The host starts
  * after the service attaches; when the host stops, Rust detaches the session
  * and the service stops itself; when the owner or Android ends the consent
- * (the status bar's chip, the notification, the screen locking on newer
- * Android), the service stops and Rust stops the host. Swiping the app away
- * from Recents ends it too: the window that showed the share, and could
- * stop it, is gone.
+ * (the status bar's chip, the notification, the phone locking on Android 15
+ * QPR1 and later), the service stops and Rust stops the host. Swiping the
+ * app away from Recents ends it too: the window that showed the share, and
+ * could stop it, is gone.
+ *
+ * While it shares, the screen stays on ([ScreenAwake]): a screen that timed
+ * out would lock the phone, which ends the share where Android ends it at
+ * the lock, and shows a viewer nothing anywhere. A share Android ended at
+ * the lock leaves a notification that says so.
  */
 @TargetApi(Build.VERSION_CODES.R)
 class ScreenShareService : Service() {
@@ -45,7 +51,21 @@ class ScreenShareService : Service() {
 
     private val consent = object : MediaProjection.Callback() {
         /** The owner or Android ended it. */
-        override fun onStop() = stopSharing()
+        override fun onStop() {
+            // Android ends a share when the phone locks (15 QPR1 and later).
+            // Its owner did not stop it, and is told why it is over.
+            val locked = getSystemService(KeyguardManager::class.java).isKeyguardLocked
+            stopSharing()
+            if (locked) notifyEndedAtLock()
+        }
+    }
+
+    /** Says again, while the screen is shared, that it is to stay on. */
+    private val awake = object : Runnable {
+        override fun run() {
+            ScreenAwake.keep(this@ScreenShareService)
+            main.postDelayed(this, ScreenAwake.RENEW_MS)
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -114,6 +134,8 @@ class ScreenShareService : Service() {
                 onEnded = { main.post { stopSharing() } },
             ).also { it.start() }
             sharing = true
+            getSystemService(NotificationManager::class.java).cancel(ENDED_ID)
+            awake.run()
         } catch (failure: Throwable) {
             Log.e(TAG, "the screen share did not start", failure)
             stopSharing()
@@ -125,6 +147,8 @@ class ScreenShareService : Service() {
         if (stopped) return
         stopped = true
         sharing = false
+        main.removeCallbacks(awake)
+        ScreenAwake.release()
         // A start still waiting hears that nothing is shared.
         answer(false)
         capture?.stop()
@@ -152,18 +176,43 @@ class ScreenShareService : Service() {
         super.onDestroy()
     }
 
-    private fun notification(): Notification {
+    /** The app, opened from a notification. */
+    private fun opensApp(): PendingIntent = PendingIntent.getActivity(
+        this,
+        0,
+        Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    private fun channel(): NotificationManager {
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL, getString(R.string.screen_share_channel), NotificationManager.IMPORTANCE_LOW),
         )
+        return manager
+    }
+
+    /**
+     * The phone locked and Android ended the share with it: what is left
+     * says so, and opens the app, where the owner shares again. Nothing
+     * where the app may not notify.
+     */
+    private fun notifyEndedAtLock() {
+        val ended = Notification.Builder(this, CHANNEL)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(getString(R.string.screen_share_ended_title))
+            .setContentText(getString(R.string.screen_share_ended_text))
+            .setStyle(Notification.BigTextStyle().bigText(getString(R.string.screen_share_ended_text)))
+            .setContentIntent(opensApp())
+            .setAutoCancel(true)
+            .build()
+        runCatching { channel().notify(ENDED_ID, ended) }
+    }
+
+    private fun notification(): Notification {
+        channel()
         val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        val open = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            flags,
-        )
+        val open = opensApp()
         val stop = PendingIntent.getService(
             this,
             1,
@@ -189,6 +238,7 @@ class ScreenShareService : Service() {
         private const val EXTRA_DATA = "data"
         private const val CHANNEL = "screen_share"
         private const val NOTIFICATION_ID = 7666
+        private const val ENDED_ID = 7667
 
         /** How long a start waits for the service to attach before it hears no. */
         private const val START_WAIT_MS = 15_000L

@@ -1,6 +1,8 @@
 package com.pb_mapper.ui
 
 import android.content.Intent
+import android.os.Bundle
+import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 
@@ -8,6 +10,25 @@ class MainActivity : FlutterActivity() {
     private var updates: UpdateInstaller? = null
     private var desktopVideo: DesktopVideo? = null
     private var phone: PhoneChannel? = null
+
+    /** The app's window holds the screen on while the phone's screen is shared. */
+    private val awake = ScreenAwake.Holder { on ->
+        if (on) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        ScreenAwake.attach(awake)
+    }
+
+    override fun onDestroy() {
+        ScreenAwake.detach(awake)
+        super.onDestroy()
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)

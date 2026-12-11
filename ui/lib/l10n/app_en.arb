@@ -550,7 +550,7 @@
   "phoneOpenAccessibility": "Open Accessibility",
   "phoneAppInfo": "App info",
   "phoneSharePermissionMissing": "Android stopped sharing the screen before it started. Share again, and allow it when Android asks.",
-  "phoneStopNote": "Android asks again the next time you share; the invitation stays the same",
+  "phoneStopNote": "The screen stays on while this phone is shared. Android asks again the next time you share; the invitation stays the same",
   "phoneOtherRelay": "This phone is shared through {relay}, not the relay or credential now in Settings. Stop sharing and share again to move it.",
   "@phoneOtherRelay": {"placeholders": {"relay": {"type": "String"}}},
   "phoneQrCaption": "Scan with another phone to add this phone",
