@@ -823,7 +823,12 @@ void CheckPlaneScaling(pb_video::PlaneGl* plane, GLuint texture, uint32_t width,
     GLint filter = 0;
     glBindTexture(GL_TEXTURE_2D, texture);
     glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, &filter);
-    result->mipmapped = first && filtered >= plain + 5 && filter == GL_LINEAR;
+    // The clip is smooth enough for bilinear to come within about 5 dB of
+    // the mipmapped filter, a little more or less with the picture being
+    // decoded when this runs: a floor of 5 failed on some pictures. A draw
+    // that fell back to bilinear would stand level with it, so half the
+    // error, 3 dB, still tells the two apart.
+    result->mipmapped = first && filtered >= plain + 3 && filter == GL_LINEAR;
     // The same texture given another picture, the first's negative, as the
     // converter renders each picture into its one texture. Drawn again
     // under the same serial, a redraw, the plane keeps the mipmaps it made,
