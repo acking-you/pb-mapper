@@ -24,8 +24,9 @@ download alone; tunnels, the relay and the remote desktop never use it.
 proxy** connects directly even when they are, and **Custom** takes an HTTP
 proxy as `host:port` or `http://user:password@host:port` (a port is required;
 SOCKS is not supported). The address, password included, is kept in the app's
-settings on this device, and the Settings row shows it with the password
-masked; choosing another mode forgets it. A change applies to the next
+settings on this device. Settings shows it with the password masked, in the
+row and in the dialog, where a mask left in place keeps the saved password;
+choosing another mode forgets it. A change applies to the next
 request.
 
 An update can be cancelled at every step up to the hand-off, not only while

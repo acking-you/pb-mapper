@@ -91,6 +91,9 @@ class UpdateProxy {
   bool get valid => mode != UpdateProxyMode.custom || parse(address) != null;
 
   /// The custom proxy without its password, for showing.
+  /// What stands for a password wherever an address is shown.
+  static const String mask = '••••';
+
   String get display {
     final uri = parse(address);
     if (uri == null) {
@@ -103,11 +106,11 @@ class UpdateProxy {
       final prefix = scheme < 0 || scheme > at
           ? ''
           : text.substring(0, scheme + 3);
-      return '$prefix••••@${text.substring(at + 1)}';
+      return '$prefix$mask@${text.substring(at + 1)}';
     }
     final host = uri.host.contains(':') ? '[${uri.host}]' : uri.host;
     final user = switch (_credentials(uri)) {
-      (final name, _) => '$name:••••@',
+      (final name, _) => '$name:$mask@',
       null => '',
     };
     return 'http://$user$host:${uri.port}';

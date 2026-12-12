@@ -53,9 +53,24 @@ class UpdateProxyDialog extends StatefulWidget {
 
 class _UpdateProxyDialogState extends State<UpdateProxyDialog> {
   late UpdateProxyMode _mode = widget.prefs.updateProxy.mode;
+
+  /// The saved address, shown with its password masked: the field starts as
+  /// the Settings row reads, and a mask left in it stands for that password.
+  late final String _saved = widget.prefs.customUpdateProxy;
   late final TextEditingController _address = TextEditingController(
-    text: widget.prefs.customUpdateProxy,
+    text: _saved.isEmpty ? '' : UpdateProxy.custom(_saved).display,
   );
+
+  /// The address as typed, with the saved password in place of its mask.
+  String get _typed {
+    final text = _address.text.trim();
+    final saved = UpdateProxy.parse(_saved);
+    if (saved == null || !text.contains(UpdateProxy.mask)) return text;
+    final info = saved.userInfo;
+    final colon = info.indexOf(':');
+    if (colon < 0) return text;
+    return text.replaceFirst(UpdateProxy.mask, info.substring(colon + 1));
+  }
 
   /// Whether the address has been left once, or a save tried: until then a
   /// half-typed address is not called wrong.
@@ -70,7 +85,7 @@ class _UpdateProxyDialogState extends State<UpdateProxyDialog> {
   UpdateProxy get _choice => switch (_mode) {
     UpdateProxyMode.environment => const UpdateProxy.environment(),
     UpdateProxyMode.direct => const UpdateProxy.direct(),
-    UpdateProxyMode.custom => UpdateProxy.custom(_address.text.trim()),
+    UpdateProxyMode.custom => UpdateProxy.custom(_typed),
   };
 
   void _save() {
