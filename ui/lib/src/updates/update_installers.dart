@@ -200,6 +200,8 @@ Future<ProcessResult> _run(
       process.stdout.transform(decoder()).join(),
       process.stderr.transform(decoder()).join(),
     ]);
+    // Awaited below; until then a failure is not an uncaught error.
+    output.ignore();
     // A detached process has no exit code to wait on: its output ends when
     // it does, and the caller judges success from that output.
     final code = mode == ProcessStartMode.detachedWithStdio

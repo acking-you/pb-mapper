@@ -234,8 +234,8 @@ class UpdateDialog extends StatelessWidget {
               ? null
               : () {
                   final checking = updates.stage == UpdateStage.checking;
-                  updates.cancel();
-                  if (checking) close();
+                  // A check that ended as Cancel was pressed shows its result.
+                  if (updates.cancel() && checking) close();
                 },
           child: Text(updates.cancelling ? l10n.updateCancelling : l10n.cancel),
         ),

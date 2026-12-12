@@ -208,14 +208,14 @@ class UpdateController extends ChangeNotifier {
       final installed = _installed ??= await loadInstalled();
       final host = _host ??= await loadHost();
       final release = await source.newest(cancel: operation);
-      if (_disposed) return true;
+      if (_disposed) return false;
       _published = release;
       if (release == null || !(release.version > installed)) {
         _set(UpdateStage.upToDate);
         return true;
       }
       final manifest = await source.manifest(release, cancel: operation);
-      if (_disposed) return true;
+      if (_disposed) return false;
       _plan = planUpdate(manifest, host);
       _set(_plan == null ? UpdateStage.noPackage : UpdateStage.available);
     } on UpdateCancelled {
@@ -558,9 +558,12 @@ class UpdateController extends ChangeNotifier {
   /// checking the download is ended. A check goes back to what was shown
   /// before it, an update to offering the same release, with what it had
   /// downloaded or staged removed.
-  void cancel() {
-    if (!busy) return;
-    if ((_operation?.cancel() ?? false) && !_disposed) notifyListeners();
+  /// Returns whether the operation was still cancellable and now stops.
+  bool cancel() {
+    if (!busy) return false;
+    final stopped = _operation?.cancel() ?? false;
+    if (stopped && !_disposed) notifyListeners();
+    return stopped;
   }
 
   @override
