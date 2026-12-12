@@ -174,9 +174,9 @@ class UpdateController extends ChangeNotifier {
   /// Ask GitHub for the newest release and, when it is newer than this app,
   /// read its signed manifest. A [quiet] check that fails leaves no trace
   /// beyond the log: nobody asked for it, so whatever the last check found
-  /// stays on offer.
-  Future<void> check({bool quiet = false}) async {
-    if (busy || _disposed) return;
+  /// stays on offer. False when it did not run or was cancelled.
+  Future<bool> check({bool quiet = false}) async {
+    if (busy || _disposed) return false;
     final previousFile = _verifiedFile;
     _verifiedFile = null;
     final stage = _stage;
@@ -208,24 +208,25 @@ class UpdateController extends ChangeNotifier {
       final installed = _installed ??= await loadInstalled();
       final host = _host ??= await loadHost();
       final release = await source.newest(cancel: operation);
-      if (_disposed) return;
+      if (_disposed) return true;
       _published = release;
       if (release == null || !(release.version > installed)) {
         _set(UpdateStage.upToDate);
-        return;
+        return true;
       }
       final manifest = await source.manifest(release, cancel: operation);
-      if (_disposed) return;
+      if (_disposed) return true;
       _plan = planUpdate(manifest, host);
       _set(_plan == null ? UpdateStage.noPackage : UpdateStage.available);
     } on UpdateCancelled {
       // Back to whatever was on show before, as if it had not been asked.
-      if (_disposed) return;
+      if (_disposed) return false;
       _verifiedFile = previousFile;
       _published = published;
       _plan = plan;
       _failure = failure;
       _set(stage == UpdateStage.checking ? UpdateStage.idle : stage);
+      return false;
     } on UpdateException catch (failure) {
       if (!quiet) {
         _fail(failure);
@@ -246,6 +247,7 @@ class UpdateController extends ChangeNotifier {
     } finally {
       if (!identical(_verifiedFile, previousFile)) dropPrevious();
     }
+    return true;
   }
 
   /// The user confirmed: fetch the file, check it, and put it in place.
@@ -323,9 +325,10 @@ class UpdateController extends ChangeNotifier {
     } on UpdateCancelled {
       _received = 0;
       _bytesPerSecond = 0;
-      if (reused && !_disposed) {
+      if (reused) {
         // A Retry of a file kept from before, which Android's installer may
         // still be reading: back to where it was, file and all.
+        if (_disposed) return;
         _failure = failure;
         _set(stage);
         return;

@@ -39,7 +39,13 @@ class UpdateSchedule {
     final now = _now();
     if (last != null && now.difference(last) < every) return;
     await prefs.markUpdateCheck(now);
-    await updates.check(quiet: true);
+    if (!await updates.check(quiet: true)) {
+      // Cancelled from the dialog: due again at the next tick.
+      await prefs.markUpdateCheck(
+        last ?? DateTime.fromMillisecondsSinceEpoch(0),
+      );
+      return;
+    }
     final release = updates.published;
     if (!updates.newer || release == null) return;
     // A release goes up file by file, its signed manifest last, and that

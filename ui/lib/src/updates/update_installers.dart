@@ -185,6 +185,9 @@ Future<ProcessResult> _run(
     environment: environment,
     mode: mode,
   );
+  // Nothing is ever written to it, and PowerShell with `-Command` waits for
+  // its input to end before it exits.
+  process.stdin.close().ignore();
   final release = cancel?.onCancel(process.kill);
   try {
     // In the console's code page on Windows, as Process.run reads it, and
@@ -257,11 +260,13 @@ Future<void> _copyFile(File source, String path, UpdateCancel? cancel) async {
     await source.copy(path);
     return;
   }
-  final sink = File(path).openWrite();
+  // Each write awaited, so reading never runs ahead of a slow disk and a
+  // cancel stops at the next chunk.
+  final sink = await File(path).open(mode: FileMode.write);
   try {
     await for (final chunk in source.openRead()) {
       cancel.check();
-      sink.add(chunk);
+      await sink.writeFrom(chunk);
     }
   } finally {
     await sink.close();

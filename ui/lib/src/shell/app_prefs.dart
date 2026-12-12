@@ -64,8 +64,14 @@ class AppPrefs extends ChangeNotifier {
           ? null
           : DateTime.fromMillisecondsSinceEpoch(last);
       announcedUpdate = prefs.getString(_announcedUpdateKey);
-      customUpdateProxy = prefs.getString(_updateProxyAddressKey) ?? '';
-      updateProxy = switch (prefs.getString(_updateProxyModeKey)) {
+      final proxyMode = prefs.getString(_updateProxyModeKey);
+      if (proxyMode == 'custom') {
+        customUpdateProxy = prefs.getString(_updateProxyAddressKey) ?? '';
+      } else {
+        // Left by a switch away from custom that was cut short.
+        await prefs.remove(_updateProxyAddressKey);
+      }
+      updateProxy = switch (proxyMode) {
         'direct' => const UpdateProxy.direct(),
         // Without its address (a write cut short) there is nothing to use.
         'custom' when customUpdateProxy.trim().isNotEmpty => UpdateProxy.custom(
