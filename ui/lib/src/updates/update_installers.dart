@@ -187,12 +187,15 @@ Future<ProcessResult> _run(
   );
   final release = cancel?.onCancel(process.kill);
   try {
-    // Lenient, as Process.run is: a console in another code page must not
-    // turn a tool's message into a FormatException.
-    const decoder = Utf8Decoder(allowMalformed: true);
+    // In the console's code page on Windows, as Process.run reads it, and
+    // as lenient UTF-8 elsewhere, so a tool's message never becomes a
+    // FormatException.
+    Converter<List<int>, String> decoder() => Platform.isWindows
+        ? systemEncoding.decoder
+        : const Utf8Decoder(allowMalformed: true);
     final output = Future.wait([
-      process.stdout.transform(decoder).join(),
-      process.stderr.transform(decoder).join(),
+      process.stdout.transform(decoder()).join(),
+      process.stderr.transform(decoder()).join(),
     ]);
     // A detached process has no exit code to wait on: its output ends when
     // it does, and the caller judges success from that output.

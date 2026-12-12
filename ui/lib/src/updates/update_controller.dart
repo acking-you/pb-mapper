@@ -263,6 +263,8 @@ class UpdateController extends ChangeNotifier {
       );
       return;
     }
+    final stage = _stage;
+    final failure = _failure;
     _failure = null;
     final operation = _begin();
     _received = 0;
@@ -270,10 +272,12 @@ class UpdateController extends ChangeNotifier {
     _set(UpdateStage.downloading);
     final started = DateTime.now();
     File? file;
+    var reused = false;
     try {
       final cached = _verifiedFile;
       if (cached != null && await cached.exists()) {
         file = cached;
+        reused = true;
         _set(UpdateStage.verifying);
         // The permission screen may have been open for a while. Recheck the
         // local bytes before each hand-off, without downloading again.
@@ -317,12 +321,19 @@ class UpdateController extends ChangeNotifier {
       }
       await _apply(plan, file, operation);
     } on UpdateCancelled {
-      // The download goes with its folder, staging and all: kept, it would
-      // outlive the app in the temporary folder once the app quits.
-      _verifiedFile = null;
-      await _discard(file);
       _received = 0;
       _bytesPerSecond = 0;
+      if (reused && !_disposed) {
+        // A Retry of a file kept from before, which Android's installer may
+        // still be reading: back to where it was, file and all.
+        _failure = failure;
+        _set(stage);
+        return;
+      }
+      // A new download goes with its folder, staging and all: kept, it
+      // would outlive the app in the temporary folder once the app quits.
+      _verifiedFile = null;
+      await _discard(file);
       if (!_disposed) _set(UpdateStage.available);
     } on UpdateException catch (failure) {
       if (_verifiedFile == null || failure.kind == UpdateFailure.checksum) {

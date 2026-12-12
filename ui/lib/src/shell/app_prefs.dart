@@ -44,8 +44,8 @@ class AppPrefs extends ChangeNotifier {
   /// The proxy update checks and downloads go through, and nothing else.
   UpdateProxy updateProxy = const UpdateProxy.environment();
 
-  /// The custom proxy last saved, kept while another choice is in use so
-  /// that switching back does not mean typing it again.
+  /// The custom proxy's address while it is in use, and empty otherwise:
+  /// choosing another mode forgets it, since it may hold a password.
   String customUpdateProxy = '';
 
   Future<void> load() async {
@@ -151,13 +151,15 @@ class AppPrefs extends ChangeNotifier {
     if (!persist) return;
     try {
       final prefs = await SharedPreferences.getInstance();
-      // The address first, so the mode never names an address not saved.
+      // Ordered so the mode saved never names an address that is not: the
+      // address before custom, and after any other mode.
       if (custom) {
         await prefs.setString(_updateProxyAddressKey, value.address);
+        await prefs.setString(_updateProxyModeKey, value.mode.name);
       } else {
+        await prefs.setString(_updateProxyModeKey, value.mode.name);
         await prefs.remove(_updateProxyAddressKey);
       }
-      await prefs.setString(_updateProxyModeKey, value.mode.name);
     } catch (_) {}
   }
 }
