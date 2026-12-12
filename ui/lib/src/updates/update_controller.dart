@@ -179,11 +179,15 @@ class UpdateController extends ChangeNotifier {
     if (busy || _disposed) return;
     final previousFile = _verifiedFile;
     _verifiedFile = null;
-    // A file handed to Android must remain readable by its installer.
-    if (_stage != UpdateStage.installerOpened) {
-      unawaited(_discard(previousFile));
-    }
     final stage = _stage;
+    // Kept until the check ends, so a cancelled check leaves it as it was. A
+    // file handed to Android must remain readable by its installer.
+    void dropPrevious() {
+      if (stage != UpdateStage.installerOpened) {
+        unawaited(_discard(previousFile));
+      }
+    }
+
     final published = _published;
     final plan = _plan;
     final failure = _failure;
@@ -215,6 +219,7 @@ class UpdateController extends ChangeNotifier {
     } on UpdateCancelled {
       // Back to whatever was on show before, as if it had not been asked.
       if (_disposed) return;
+      _verifiedFile = previousFile;
       _published = published;
       _plan = plan;
       _failure = failure;
@@ -236,6 +241,8 @@ class UpdateController extends ChangeNotifier {
       } else {
         _fail(UpdateException(UpdateFailure.network, '$error'));
       }
+    } finally {
+      if (!identical(_verifiedFile, previousFile)) dropPrevious();
     }
   }
 
@@ -356,6 +363,7 @@ class UpdateController extends ChangeNotifier {
         plan.method == UpdateMethod.replacePortable ||
         plan.method == UpdateMethod.systemInstaller;
     if (replacesSelf && !replaceSelf) {
+      operation.commit();
       _verifiedFile = null;
       await _discard(file);
       _set(UpdateStage.verifiedOnly);
@@ -381,6 +389,7 @@ class UpdateController extends ChangeNotifier {
           // Not ours to replace (a read-only volume or an Applications folder
           // owned by another account): save and open the verified disk image.
           debugPrint('Could not replace the macOS bundle: $error');
+          operation.commit();
           _savedPath = await installer.saveToDownloads(file, plan.asset.name);
           await _discard(file);
           _set(UpdateStage.saved);
@@ -416,6 +425,7 @@ class UpdateController extends ChangeNotifier {
           // Not ours to replace (a read-only or root-owned folder): hand
           // the new AppImage to the user instead.
           debugPrint('Could not replace the AppImage: $error');
+          operation.commit();
           _savedPath = await installer.saveToDownloads(file, plan.asset.name);
           await _discard(file);
           _set(UpdateStage.saved);
@@ -432,6 +442,7 @@ class UpdateController extends ChangeNotifier {
           // Not ours to replace (a read-only or root-owned folder): save the
           // verified archive to Downloads instead.
           debugPrint('Could not replace the portable directory: $error');
+          operation.commit();
           _savedPath = await installer.saveToDownloads(file, plan.asset.name);
           await _discard(file);
           _set(UpdateStage.saved);

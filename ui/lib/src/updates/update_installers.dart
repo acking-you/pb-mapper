@@ -189,7 +189,11 @@ Future<ProcessResult> _run(
   try {
     final stdout = utf8.decodeStream(process.stdout);
     final stderr = utf8.decodeStream(process.stderr);
-    final code = await process.exitCode;
+    // A detached process has no exit code to wait on: its output ends when
+    // it does, and the caller judges success from that output.
+    final code = mode == ProcessStartMode.detachedWithStdio
+        ? 0
+        : await process.exitCode;
     final result = ProcessResult(process.pid, code, await stdout, await stderr);
     cancel?.check();
     return result;
@@ -297,8 +301,10 @@ abstract final class MacBundleUpdate {
     final mount = Directory('${work.path}/mount');
     await mount.create(recursive: true);
     try {
-      // Inside the try: an attach killed by a cancel may have mounted the
-      // image already, and the detach below must still run.
+      // Not killed by a cancel: hdiutil's helper may finish the mount after
+      // its client is gone, after the detach below, leaving the image
+      // mounted in the work folder. A local image mounts in moments, and
+      // the cancel takes effect once it has, with the detach in order.
       await _runChecked('/usr/bin/hdiutil', [
         'attach',
         '-nobrowse',
@@ -307,7 +313,8 @@ abstract final class MacBundleUpdate {
         '-mountpoint',
         mount.path,
         image.path,
-      ], cancel: cancel);
+      ]);
+      cancel?.check();
       final apps = mount
           .listSync(followLinks: false)
           .whereType<Directory>()
@@ -658,7 +665,9 @@ abstract final class PortableArchiveUpdate {
       final ProcessResult unpack;
       try {
         // `detachedWithStdio` uses `DETACHED_PROCESS` so a GUI parent never
-        // flashes a console window while extracting.
+        // flashes a console window while extracting. Such a process has no
+        // exit code, so the script says it finished by printing
+        // [_unpacked] once the archive is out.
         unpack = await _run(
           'powershell.exe',
           [
@@ -667,7 +676,8 @@ abstract final class PortableArchiveUpdate {
             '-Command',
             r"$ErrorActionPreference = 'Stop'; "
                 r'Add-Type -AssemblyName System.IO.Compression.FileSystem; '
-                r'[System.IO.Compression.ZipFile]::ExtractToDirectory($env:PB_ZIP, $env:PB_DST)',
+                r'[System.IO.Compression.ZipFile]::ExtractToDirectory($env:PB_ZIP, $env:PB_DST); '
+                "[Console]::Out.Write('$_unpacked')",
           ],
           environment: {'PB_ZIP': archive.path, 'PB_DST': destination.path},
           mode: ProcessStartMode.detachedWithStdio,
@@ -680,12 +690,10 @@ abstract final class PortableArchiveUpdate {
         );
       }
       final stderr = '${unpack.stderr}'.trim();
-      if (unpack.exitCode != 0) {
+      if ('${unpack.stdout}'.trim() != _unpacked) {
         throw UpdateException(
           UpdateFailure.verification,
-          stderr.isEmpty
-              ? 'Could not unpack archive (exit code ${unpack.exitCode})'
-              : stderr,
+          stderr.isEmpty ? 'Could not unpack archive' : stderr,
         );
       }
       return;
@@ -709,6 +717,9 @@ abstract final class PortableArchiveUpdate {
       destination.path,
     ], cancel: cancel);
   }
+
+  /// What the Windows unpacking script prints once it has finished.
+  static const String _unpacked = 'pb-mapper-unpacked';
 
   static const String _pythonUnzip = '''
 import os, pathlib, sys, zipfile

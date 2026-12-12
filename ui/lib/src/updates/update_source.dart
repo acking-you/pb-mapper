@@ -121,6 +121,8 @@ class IoUpdateHttp implements UpdateHttp {
       cancel?.check();
       return body.takeBytes();
     } on UpdateException {
+      // A cancel can end the body early without an error, leaving it short.
+      if (cancel?.cancelled ?? false) throw const UpdateCancelled();
       rethrow;
     } on UpdateCancelled {
       rethrow;
@@ -170,6 +172,7 @@ class IoUpdateHttp implements UpdateHttp {
         await file.writeFrom(chunk);
         onProgress(received);
       }
+      cancel?.check();
       if (received != size) {
         throw UpdateException(
           UpdateFailure.checksum,
@@ -183,6 +186,8 @@ class IoUpdateHttp implements UpdateHttp {
       await written.close();
       return '${digest.value}';
     } on UpdateException {
+      // A cancel can end the body early without an error, leaving it short.
+      if (cancel?.cancelled ?? false) throw const UpdateCancelled();
       rethrow;
     } on UpdateCancelled {
       rethrow;

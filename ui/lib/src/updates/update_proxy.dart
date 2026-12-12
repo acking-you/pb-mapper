@@ -93,7 +93,18 @@ class UpdateProxy {
   /// The custom proxy without its password, for showing.
   String get display {
     final uri = parse(address);
-    if (uri == null) return address.trim();
+    if (uri == null) {
+      // Not an address it can read, so whatever precedes an '@' may be a
+      // password: mask it rather than show it.
+      final text = address.trim();
+      final at = text.lastIndexOf('@');
+      if (at < 0) return text;
+      final scheme = text.indexOf('://');
+      final prefix = scheme < 0 || scheme > at
+          ? ''
+          : text.substring(0, scheme + 3);
+      return '$prefix••••@${text.substring(at + 1)}';
+    }
     final host = uri.host.contains(':') ? '[${uri.host}]' : uri.host;
     final user = switch (_credentials(uri)) {
       (final name, _) => '$name:••••@',
