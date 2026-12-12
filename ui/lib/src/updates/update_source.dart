@@ -87,7 +87,12 @@ class IoUpdateHttp implements UpdateHttp {
       request.close().timeout(const Duration(seconds: 30)),
     );
     if (response.statusCode != HttpStatus.ok) {
-      await response.drain<void>().catchError((_) {});
+      await race(
+        response
+            .drain<void>()
+            .timeout(const Duration(seconds: 30))
+            .catchError((_) {}),
+      );
       throw UpdateException(
         UpdateFailure.network,
         'HTTP ${response.statusCode} from $url',

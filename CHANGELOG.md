@@ -5,7 +5,8 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 - Updates: the app's updater can use a proxy of its own, set in **Settings → About → Update proxy**: follow `HTTPS_PROXY`/`HTTP_PROXY` (the default, as before), connect directly, or use a custom HTTP proxy (`host:port` or `http://user:password@host:port`; SOCKS is not supported). It carries only the update check and download. An update can now be cancelled at any step before the hand-off to the installer, not only during the download: the release check, the SHA-256 check, and the platform's checks and staging (checking the mounted DMG's bundle, unpacking a portable ZIP, staging an AppImage) stop and leave no half-written file behind; once the installer is started or the swap is handed off, Cancel is no longer offered. The download keeps its progress bar with size and speed. Choosing another mode forgets a custom proxy's address and password.
-- Updates: a Windows portable copy no longer fails to unpack its update. Unpacking the new version's ZIP waited for an exit code that PowerShell, started detached so no console window flashes, never reports, so the update failed at that step.
+- Updates: a Windows portable copy no longer fails to unpack its update. Unpacking the new version's ZIP waited for an exit code that PowerShell, started detached so no console window flashes, never reports, so the update failed at that step. When the portable folder cannot be written to, the update is saved to Downloads again instead of failing with an install error.
+- Updates: a check no longer hangs when GitHub or a proxy answers with an error and then stops sending; it gives up after 30 seconds, as reading an answer already did, and a stuck background check no longer stops every later one until the app restarts.
 
 ## [0.18.2] - 2026-12-12
 

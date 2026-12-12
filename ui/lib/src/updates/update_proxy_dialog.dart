@@ -62,14 +62,28 @@ class _UpdateProxyDialogState extends State<UpdateProxyDialog> {
   );
 
   /// The address as typed, with the saved password in place of its mask.
+  /// The password goes back only to the saved proxy and user: once either is
+  /// changed the mask stands for nothing, and the password is asked again.
   String get _typed {
     final text = _address.text.trim();
+    if (!text.contains(UpdateProxy.mask)) return text;
     final saved = UpdateProxy.parse(_saved);
-    if (saved == null || !text.contains(UpdateProxy.mask)) return text;
-    final info = saved.userInfo;
+    final info = saved?.userInfo ?? '';
     final colon = info.indexOf(':');
-    if (colon < 0) return text;
-    return text.replaceFirst(UpdateProxy.mask, info.substring(colon + 1));
+    if (saved != null && colon >= 0) {
+      final restored = text.replaceFirst(
+        UpdateProxy.mask,
+        info.substring(colon + 1),
+      );
+      final again = UpdateProxy.parse(restored);
+      if (again != null &&
+          again.host == saved.host &&
+          again.port == saved.port &&
+          again.userInfo == saved.userInfo) {
+        return restored;
+      }
+    }
+    return text.replaceAll(UpdateProxy.mask, '');
   }
 
   /// Whether the address has been left once, or a save tried: until then a

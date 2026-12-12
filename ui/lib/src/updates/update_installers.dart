@@ -802,7 +802,10 @@ with zipfile.ZipFile(src) as zf:
       cancel: cancel,
     );
     if (!await canReplace(target, exe, layout: kind)) {
-      await _delete(staged.parent);
+      // The unpacked folder only: [staged] is its child when the archive has
+      // one top-level folder and the folder itself otherwise, where its
+      // parent would be the work folder that holds [archive].
+      await _delete(Directory('${archive.parent.path}${sep}extracted'));
       throw FileSystemException(
         'Portable directory is not writable',
         target.path,
