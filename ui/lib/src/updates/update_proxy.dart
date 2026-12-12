@@ -90,10 +90,11 @@ class UpdateProxy {
   /// Whether this can be used as it stands.
   bool get valid => mode != UpdateProxyMode.custom || parse(address) != null;
 
-  /// The custom proxy without its password, for showing.
   /// What stands for a password wherever an address is shown.
   static const String mask = '••••';
 
+  /// The custom proxy without its password, for showing. The user name
+  /// stays encoded as it was typed, so the dialog can save it back as is.
   String get display {
     final uri = parse(address);
     if (uri == null) {
@@ -109,10 +110,9 @@ class UpdateProxy {
       return '$prefix$mask@${text.substring(at + 1)}';
     }
     final host = uri.host.contains(':') ? '[${uri.host}]' : uri.host;
-    final user = switch (_credentials(uri)) {
-      (final name, _) => '$name:$mask@',
-      null => '',
-    };
+    final user = _credentials(uri) == null
+        ? ''
+        : '${uri.userInfo.substring(0, uri.userInfo.indexOf(':'))}:$mask@';
     return 'http://$user$host:${uri.port}';
   }
 
