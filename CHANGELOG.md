@@ -2,6 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+- Updates: the app's updater can use a proxy of its own, set in **Settings → About → Update proxy**: follow `HTTPS_PROXY`/`HTTP_PROXY` (the default, as before), connect directly, or use a custom HTTP proxy (`host:port` or `http://user:password@host:port`; SOCKS is not supported). It carries only the update check and download. An update can now be cancelled at any step before the hand-off to the installer, not only during the download: the release check, the SHA-256 check, and the platform's checks and staging (mounting the DMG and checking the bundle, unpacking a portable ZIP) stop at once and leave no half-written file behind; once the installer is started or the swap is handed off, Cancel is no longer offered. The download keeps its progress bar with size and speed.
+
 ## [0.18.2] - 2026-12-12
 
 - Completes the app's 0.18.1 release. Only its Linux and macOS packages were published: the Windows packages, the Android APKs and the signed update manifest were not, so the app could see 0.18.1 but not install it. GitHub's Windows runners lost `unzip` when Git for Windows stopped shipping it, the Windows build's Flutter setup extracts the SDK with it, and the APKs and the manifest are published only once every platform has built. The Windows build now installs `unzip` where the runner has none. The CLI, the Docker images, the crates and the npm packages are 0.18.1's under the new number.

@@ -40,6 +40,7 @@ import 'package:pb_mapper_ui/src/theme/app_theme.dart';
 import 'package:pb_mapper_ui/src/theme/glass.dart';
 import 'package:pb_mapper_ui/src/updates/update_controller.dart';
 import 'package:pb_mapper_ui/src/updates/update_schedule.dart';
+import 'package:pb_mapper_ui/src/updates/update_source.dart';
 import 'package:toastification/toastification.dart' show ToastificationWrapper;
 import 'package:window_manager/window_manager.dart';
 
@@ -126,7 +127,13 @@ class _PbMapperAppState extends State<PbMapperApp> with WindowListener {
   );
   final SharingChrome _sharing = SharingChrome();
   late final UpdateController _updates =
-      widget.updates ?? UpdateController(quit: _quitFromTray);
+      widget.updates ??
+      UpdateController(
+        quit: _quitFromTray,
+        source: UpdateSource(
+          http: IoUpdateHttp(proxy: () => _prefs.updateProxy),
+        ),
+      );
   UpdateSchedule? _updateSchedule;
   final GalaxyView _galaxy = GalaxyView();
   AppLifecycleListener? _lifecycle;

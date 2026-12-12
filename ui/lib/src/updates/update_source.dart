@@ -11,49 +11,81 @@ import 'package:crypto/crypto.dart';
 import 'package:ffi/ffi.dart';
 import 'package:pb_mapper_ui/src/ffi/pb_mapper_ffi.dart';
 import 'package:pb_mapper_ui/src/updates/release.dart';
+import 'package:pb_mapper_ui/src/updates/update_cancel.dart';
+import 'package:pb_mapper_ui/src/updates/update_proxy.dart';
 
-/// The user cancelled a download.
-class UpdateCancelled implements Exception {
-  const UpdateCancelled();
-}
+export 'package:pb_mapper_ui/src/updates/update_cancel.dart';
+export 'package:pb_mapper_ui/src/updates/update_proxy.dart';
 
 /// The network, behind an interface so tests need none.
 abstract interface class UpdateHttp {
-  /// The body at [url], refusing one larger than [limit] bytes.
-  Future<List<int>> get(Uri url, {int limit = 1 << 20});
+  /// The body at [url], refusing one larger than [limit] bytes. Fails with
+  /// [UpdateCancelled] as soon as [cancel] is cancelled.
+  Future<List<int>> get(Uri url, {int limit = 1 << 20, UpdateCancel? cancel});
 
   /// Stream [url] into [target] and return the SHA-256 (lower-case hex) of
   /// what was written, once all of it is. Fails with [UpdateFailure.checksum]
   /// the moment more than [size] bytes arrive, or when fewer than [size] did,
-  /// and with [UpdateFailure.install] when the file could not be written.
+  /// with [UpdateFailure.install] when the file could not be written, and
+  /// with [UpdateCancelled] as soon as [cancel] is cancelled, connecting or
+  /// mid-transfer.
   Future<String> download(
     Uri url,
     File target, {
     required int size,
     required void Function(int received) onProgress,
+    UpdateCancel? cancel,
   });
-
-  /// Stop a [download] in flight; it fails with [UpdateCancelled].
-  void cancel();
 }
 
 /// [UpdateHttp] over `dart:io`, which follows GitHub's redirects to its
-/// download host on its own.
+/// download host on its own, through the update proxy [proxy] names at the
+/// moment each request starts.
 class IoUpdateHttp implements UpdateHttp {
-  HttpClient? _active;
-  bool _cancelled = false;
+  IoUpdateHttp({this.proxy});
 
-  HttpClient _client() => HttpClient()
-    ..connectionTimeout = const Duration(seconds: 15)
-    ..userAgent = 'pb-mapper-updater';
+  /// The update proxy; the environment's when null.
+  final UpdateProxy Function()? proxy;
 
-  Future<HttpClientResponse> _open(HttpClient client, Uri url) async {
-    final request = await client.getUrl(url);
+  HttpClient _client() {
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 15)
+      ..userAgent = 'pb-mapper-updater';
+    final setting = proxy?.call() ?? const UpdateProxy.environment();
+    try {
+      setting.applyTo(client);
+    } on ArgumentError {
+      client.close(force: true);
+      throw UpdateException(
+        UpdateFailure.network,
+        'The update proxy ${setting.display} is not an HTTP proxy address',
+      );
+    }
+    return client;
+  }
+
+  /// [client] is closed the moment [cancel] is, which ends any read on it;
+  /// the returned function stops that once the request is over.
+  static void Function() _closeOnCancel(
+    HttpClient client,
+    UpdateCancel? cancel,
+  ) => cancel?.onCancel(() => client.close(force: true)) ?? () {};
+
+  Future<HttpClientResponse> _open(
+    HttpClient client,
+    Uri url,
+    UpdateCancel? cancel,
+  ) async {
+    Future<T> race<T>(Future<T> future) =>
+        cancel == null ? future : cancel.race(future);
+    final request = await race(client.getUrl(url));
     request.headers.set(
       HttpHeaders.acceptHeader,
       url.host == 'api.github.com' ? 'application/vnd.github+json' : '*/*',
     );
-    final response = await request.close().timeout(const Duration(seconds: 30));
+    final response = await race(
+      request.close().timeout(const Duration(seconds: 30)),
+    );
     if (response.statusCode != HttpStatus.ok) {
       await response.drain<void>().catchError((_) {});
       throw UpdateException(
@@ -65,12 +97,19 @@ class IoUpdateHttp implements UpdateHttp {
   }
 
   @override
-  Future<List<int>> get(Uri url, {int limit = 1 << 20}) async {
+  Future<List<int>> get(
+    Uri url, {
+    int limit = 1 << 20,
+    UpdateCancel? cancel,
+  }) async {
+    cancel?.check();
     final client = _client();
+    final release = _closeOnCancel(client, cancel);
     try {
-      final response = await _open(client, url);
+      final response = await _open(client, url, cancel);
       final body = BytesBuilder(copy: false);
       await for (final chunk in response.timeout(const Duration(seconds: 30))) {
+        cancel?.check();
         body.add(chunk);
         if (body.length > limit) {
           throw UpdateException(
@@ -79,12 +118,18 @@ class IoUpdateHttp implements UpdateHttp {
           );
         }
       }
+      cancel?.check();
       return body.takeBytes();
     } on UpdateException {
       rethrow;
+    } on UpdateCancelled {
+      rethrow;
     } catch (error) {
+      // A cancel closes the connection under the read, which fails it.
+      if (cancel?.cancelled ?? false) throw const UpdateCancelled();
       throw UpdateException(UpdateFailure.network, '$error');
     } finally {
+      release();
       client.close(force: true);
     }
   }
@@ -95,9 +140,11 @@ class IoUpdateHttp implements UpdateHttp {
     File target, {
     required int size,
     required void Function(int received) onProgress,
+    UpdateCancel? cancel,
   }) async {
-    _cancelled = false;
-    final client = _active = _client();
+    cancel?.check();
+    final client = _client();
+    final release = _closeOnCancel(client, cancel);
     final digest = _DigestSink();
     final hasher = sha256.startChunkedConversion(digest);
     var received = 0;
@@ -109,9 +156,9 @@ class IoUpdateHttp implements UpdateHttp {
       // space) fails the download here, not the install later with a
       // truncated file.
       file = await target.open(mode: FileMode.write);
-      final response = await _open(client, url);
+      final response = await _open(client, url, cancel);
       await for (final chunk in response.timeout(const Duration(seconds: 60))) {
-        if (_cancelled) throw const UpdateCancelled();
+        cancel?.check();
         received += chunk.length;
         if (received > size) {
           throw const UpdateException(
@@ -142,20 +189,14 @@ class IoUpdateHttp implements UpdateHttp {
     } on FileSystemException catch (error) {
       throw UpdateException(UpdateFailure.install, '$error');
     } catch (error) {
-      if (_cancelled) throw const UpdateCancelled();
+      if (cancel?.cancelled ?? false) throw const UpdateCancelled();
       throw UpdateException(UpdateFailure.network, '$error');
     } finally {
-      _active = null;
+      release();
       // Only on the way out of a failure, which is the one reported.
       await file?.close().catchError((_) {});
       client.close(force: true);
     }
-  }
-
-  @override
-  void cancel() {
-    _cancelled = true;
-    _active?.close(force: true);
   }
 }
 
@@ -253,8 +294,8 @@ class UpdateSource {
   );
 
   /// The newest published UI release, or null when there is none.
-  Future<PublishedRelease?> newest() async {
-    final body = await http.get(releasesUrl, limit: 8 << 20);
+  Future<PublishedRelease?> newest({UpdateCancel? cancel}) async {
+    final body = await http.get(releasesUrl, limit: 8 << 20, cancel: cancel);
     final Object? listing;
     try {
       listing = jsonDecode(utf8.decode(body));
@@ -272,14 +313,21 @@ class UpdateSource {
 
   /// [release]'s manifest, once its signature is shown to be the release
   /// key's and it is shown to describe [release] itself.
-  Future<ReleaseManifest> manifest(PublishedRelease release) async {
+  Future<ReleaseManifest> manifest(
+    PublishedRelease release, {
+    UpdateCancel? cancel,
+  }) async {
     final manifestUrl = release.files[manifestName];
     final signatureUrl = release.files[signatureName];
     if (manifestUrl == null || signatureUrl == null) {
       throw const UpdateException(UpdateFailure.unsigned);
     }
-    final manifest = await http.get(manifestUrl);
-    final signatureFile = await http.get(signatureUrl, limit: 4096);
+    final manifest = await http.get(manifestUrl, cancel: cancel);
+    final signatureFile = await http.get(
+      signatureUrl,
+      limit: 4096,
+      cancel: cancel,
+    );
     final List<int> signature;
     try {
       signature = base64Decode(utf8.decode(signatureFile).trim());

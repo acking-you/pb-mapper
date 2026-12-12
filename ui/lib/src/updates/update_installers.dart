@@ -16,6 +16,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:pb_mapper_ui/src/updates/release.dart';
+import 'package:pb_mapper_ui/src/updates/update_cancel.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 /// The platform effects of an update, behind an interface so the flow can be
@@ -27,10 +28,15 @@ abstract interface class UpdateInstaller {
   /// Throws a [FileSystemException] when the running bundle's location cannot
   /// be replaced by this user, leaving [diskImage] in place so the caller can
   /// save and open it instead.
+  ///
+  /// Until it commits [cancel], just before the swap helper starts, a cancel
+  /// stops it with [UpdateCancelled] and nothing staged left beside the app.
+  /// The same holds for [replaceAppImage] and [replacePortable].
   Future<void> replaceMacBundle(
     File diskImage, {
     required Version version,
     String? bundleId,
+    UpdateCancel? cancel,
   });
 
   /// Start [installer], which waits for this process to quit before it
@@ -43,14 +49,18 @@ abstract interface class UpdateInstaller {
 
   /// Put [download] in place of the AppImage at [appImage] and open it once
   /// this process has exited. The caller quits right after.
-  Future<void> replaceAppImage(File download, String appImage);
+  Future<void> replaceAppImage(
+    File download,
+    String appImage, {
+    UpdateCancel? cancel,
+  });
 
   /// Unpack [archive] into a staging folder, check that it holds a complete
   /// portable bundle, and arrange for it to replace the running portable
   /// folder and reopen once this process exits. Throws a [FileSystemException]
   /// when the running folder cannot be replaced by this user, leaving
   /// [archive] in place so the caller can save it to Downloads instead.
-  Future<void> replacePortable(File archive);
+  Future<void> replacePortable(File archive, {UpdateCancel? cancel});
 
   /// Move [download] into Downloads as [name] and show it; returns where it
   /// went.
@@ -69,20 +79,28 @@ class PlatformUpdateInstaller implements UpdateInstaller {
     File diskImage, {
     required Version version,
     String? bundleId,
-  }) =>
-      MacBundleUpdate.replace(diskImage, version: version, bundleId: bundleId);
+    UpdateCancel? cancel,
+  }) => MacBundleUpdate.replace(
+    diskImage,
+    version: version,
+    bundleId: bundleId,
+    cancel: cancel,
+  );
 
   @override
   Future<void> startInstaller(File installer) =>
       WindowsInstallerUpdate.start(installer, pid);
 
   @override
-  Future<void> replaceAppImage(File download, String appImage) =>
-      AppImageUpdate.replace(download, appImage, pid);
+  Future<void> replaceAppImage(
+    File download,
+    String appImage, {
+    UpdateCancel? cancel,
+  }) => AppImageUpdate.replace(download, appImage, pid, cancel: cancel);
 
   @override
-  Future<void> replacePortable(File archive) =>
-      PortableArchiveUpdate.replace(archive);
+  Future<void> replacePortable(File archive, {UpdateCancel? cancel}) =>
+      PortableArchiveUpdate.replace(archive, cancel: cancel);
 
   @override
   Future<String> saveToDownloads(File download, String name) async {
@@ -148,14 +166,47 @@ Future<void> _delete(FileSystemEntity entity) async {
   }
 }
 
+/// [Process.run], except that a cancel of [cancel] kills the process and
+/// fails with [UpdateCancelled] instead of waiting for it.
+Future<ProcessResult> _run(
+  String executable,
+  List<String> arguments, {
+  UpdateCancel? cancel,
+  Map<String, String>? environment,
+  ProcessStartMode mode = ProcessStartMode.normal,
+}) async {
+  if (cancel == null && mode == ProcessStartMode.normal) {
+    return Process.run(executable, arguments, environment: environment);
+  }
+  cancel?.check();
+  final process = await Process.start(
+    executable,
+    arguments,
+    environment: environment,
+    mode: mode,
+  );
+  final release = cancel?.onCancel(process.kill);
+  try {
+    final stdout = utf8.decodeStream(process.stdout);
+    final stderr = utf8.decodeStream(process.stderr);
+    final code = await process.exitCode;
+    final result = ProcessResult(process.pid, code, await stdout, await stderr);
+    cancel?.check();
+    return result;
+  } finally {
+    release?.call();
+  }
+}
+
 Future<ProcessResult> _runChecked(
   String executable,
   List<String> arguments, {
   UpdateFailure failure = UpdateFailure.verification,
+  UpdateCancel? cancel,
 }) async {
   final ProcessResult result;
   try {
-    result = await Process.run(executable, arguments);
+    result = await _run(executable, arguments, cancel: cancel);
   } on ProcessException catch (error) {
     throw UpdateException(failure, '$executable: ${error.message}');
   }
@@ -185,13 +236,18 @@ bool _probeDirectoryWritable(Directory directory) {
   }
 }
 
-Future<void> _copyDirectory(Directory source, Directory destination) async {
+Future<void> _copyDirectory(
+  Directory source,
+  Directory destination, {
+  UpdateCancel? cancel,
+}) async {
   await destination.create(recursive: true);
   await for (final entry in source.list(followLinks: false)) {
+    cancel?.check();
     final name = entry.uri.pathSegments.where((s) => s.isNotEmpty).last;
     final targetPath = '${destination.path}${Platform.pathSeparator}$name';
     if (entry is Directory) {
-      await _copyDirectory(entry, Directory(targetPath));
+      await _copyDirectory(entry, Directory(targetPath), cancel: cancel);
     } else if (entry is File) {
       await entry.copy(targetPath);
     }
@@ -236,19 +292,22 @@ abstract final class MacBundleUpdate {
     Directory work, {
     required Version version,
     String? bundleId,
+    UpdateCancel? cancel,
   }) async {
     final mount = Directory('${work.path}/mount');
     await mount.create(recursive: true);
-    await _runChecked('/usr/bin/hdiutil', [
-      'attach',
-      '-nobrowse',
-      '-readonly',
-      '-noautoopen',
-      '-mountpoint',
-      mount.path,
-      image.path,
-    ]);
     try {
+      // Inside the try: an attach killed by a cancel may have mounted the
+      // image already, and the detach below must still run.
+      await _runChecked('/usr/bin/hdiutil', [
+        'attach',
+        '-nobrowse',
+        '-readonly',
+        '-noautoopen',
+        '-mountpoint',
+        mount.path,
+        image.path,
+      ], cancel: cancel);
       final apps = mount
           .listSync(followLinks: false)
           .whereType<Directory>()
@@ -265,16 +324,19 @@ abstract final class MacBundleUpdate {
           .last;
       final staged = Directory('${work.path}/$name');
       await _delete(staged);
-      await _runChecked('/usr/bin/ditto', [
-        apps.single.path,
-        staged.path,
-      ], failure: UpdateFailure.install);
+      await _runChecked(
+        '/usr/bin/ditto',
+        [apps.single.path, staged.path],
+        failure: UpdateFailure.install,
+        cancel: cancel,
+      );
       await verifyBundle(
         staged,
         version: version,
         bundleId: (bundleId == null || bundleId.isEmpty)
             ? defaultBundleId
             : bundleId,
+        cancel: cancel,
       );
       return staged;
     } finally {
@@ -288,18 +350,19 @@ abstract final class MacBundleUpdate {
     Directory app, {
     required Version version,
     String bundleId = defaultBundleId,
+    UpdateCancel? cancel,
   }) async {
     await _runChecked('/usr/bin/codesign', [
       '--verify',
       '--deep',
       '--strict',
       app.path,
-    ]);
+    ], cancel: cancel);
     final details = await _runChecked('/usr/bin/codesign', [
       '-dv',
       '--verbose=4',
       app.path,
-    ]);
+    ], cancel: cancel);
     final signature = '${details.stdout}\n${details.stderr}';
     if (!signature.contains('TeamIdentifier=$teamId') ||
         !signature.contains('Authority=Developer ID Application:')) {
@@ -313,26 +376,26 @@ abstract final class MacBundleUpdate {
       '--type',
       'execute',
       app.path,
-    ]);
+    ], cancel: cancel);
     final plist = '${app.path}/Contents/Info.plist';
     final id = await _runChecked('/usr/bin/plutil', [
       '-extract',
       'CFBundleIdentifier',
       'raw',
       plist,
-    ]);
+    ], cancel: cancel);
     final shortVersion = await _runChecked('/usr/bin/plutil', [
       '-extract',
       'CFBundleShortVersionString',
       'raw',
       plist,
-    ]);
+    ], cancel: cancel);
     final executable = await _runChecked('/usr/bin/plutil', [
       '-extract',
       'CFBundleExecutable',
       'raw',
       plist,
-    ]);
+    ], cancel: cancel);
     final actualId = '${id.stdout}'.trim();
     final actualVersion = Version.tryParse('${shortVersion.stdout}'.trim());
     final exeName = '${executable.stdout}'.trim();
@@ -365,6 +428,7 @@ abstract final class MacBundleUpdate {
     Directory? bundle,
     int? processId,
     bool reopen = true,
+    UpdateCancel? cancel,
   }) async {
     final target = bundle ?? currentBundle();
     final ownerPid = processId ?? pid;
@@ -373,6 +437,7 @@ abstract final class MacBundleUpdate {
       diskImage.parent,
       version: version,
       bundleId: bundleId,
+      cancel: cancel,
     );
     if (!await canReplace(target)) {
       await _delete(staged);
@@ -394,10 +459,10 @@ abstract final class MacBundleUpdate {
       } on FileSystemException {
         // Cross-volume staging (e.g. an app kept on an external drive): copy
         // with ditto so permissions, symlinks and extended attributes survive.
-        final copy = await Process.run('/usr/bin/ditto', [
+        final copy = await _run('/usr/bin/ditto', [
           staged.path,
           beside.path,
-        ]);
+        ], cancel: cancel);
         if (copy.exitCode != 0) {
           throw FileSystemException(
             'ditto failed: ${copy.stderr}'.trim(),
@@ -406,6 +471,9 @@ abstract final class MacBundleUpdate {
         }
         await _delete(staged);
       }
+      // The last moment to stop: from here the helper swaps the bundle once
+      // the app quits.
+      cancel?.commit();
     } catch (_) {
       await _delete(staged);
       await _delete(beside);
@@ -512,13 +580,15 @@ abstract final class PortableArchiveUpdate {
     File archive,
     Directory work, {
     PortableLayout? layout,
+    UpdateCancel? cancel,
   }) async {
     final kind = layout ?? _defaultLayout();
     final sep = Platform.pathSeparator;
     final extracted = Directory('${work.path}${sep}extracted');
     await _delete(extracted);
     await extracted.create(recursive: true);
-    await _extractZip(archive, extracted);
+    await _extractZip(archive, extracted, cancel: cancel);
+    cancel?.check();
 
     for (final entry in extracted.listSync(
       recursive: true,
@@ -568,22 +638,28 @@ abstract final class PortableArchiveUpdate {
           );
         }
         if (!Platform.isWindows) {
-          await _runChecked('chmod', [
-            '755',
-            uiBinary.path,
-          ], failure: UpdateFailure.install);
+          await _runChecked(
+            'chmod',
+            ['755', uiBinary.path],
+            failure: UpdateFailure.install,
+            cancel: cancel,
+          );
         }
     }
     return root;
   }
 
-  static Future<void> _extractZip(File archive, Directory destination) async {
+  static Future<void> _extractZip(
+    File archive,
+    Directory destination, {
+    UpdateCancel? cancel,
+  }) async {
     if (Platform.isWindows) {
-      // `detachedWithStdio` uses `DETACHED_PROCESS` so a GUI parent never
-      // flashes a console window while extracting.
-      final Process proc;
+      final ProcessResult unpack;
       try {
-        proc = await Process.start(
+        // `detachedWithStdio` uses `DETACHED_PROCESS` so a GUI parent never
+        // flashes a console window while extracting.
+        unpack = await _run(
           'powershell.exe',
           [
             '-NoProfile',
@@ -595,6 +671,7 @@ abstract final class PortableArchiveUpdate {
           ],
           environment: {'PB_ZIP': archive.path, 'PB_DST': destination.path},
           mode: ProcessStartMode.detachedWithStdio,
+          cancel: cancel,
         );
       } on ProcessException catch (error) {
         throw UpdateException(
@@ -602,16 +679,12 @@ abstract final class PortableArchiveUpdate {
           'Could not unpack archive: ${error.message}',
         );
       }
-      final stdoutFuture = utf8.decodeStream(proc.stdout);
-      final stderrFuture = utf8.decodeStream(proc.stderr);
-      final code = await proc.exitCode;
-      await stdoutFuture;
-      final stderr = (await stderrFuture).trim();
-      if (code != 0) {
+      final stderr = '${unpack.stderr}'.trim();
+      if (unpack.exitCode != 0) {
         throw UpdateException(
           UpdateFailure.verification,
           stderr.isEmpty
-              ? 'Could not unpack archive (exit code $code)'
+              ? 'Could not unpack archive (exit code ${unpack.exitCode})'
               : stderr,
         );
       }
@@ -619,12 +692,12 @@ abstract final class PortableArchiveUpdate {
     }
 
     try {
-      final unzip = await Process.run('unzip', [
+      final unzip = await _run('unzip', [
         '-q',
         archive.path,
         '-d',
         destination.path,
-      ]);
+      ], cancel: cancel);
       if (unzip.exitCode == 0) return;
     } on ProcessException {
       // Fall through to Python's standard-library zip extractor.
@@ -634,7 +707,7 @@ abstract final class PortableArchiveUpdate {
       _pythonUnzip,
       archive.path,
       destination.path,
-    ]);
+    ], cancel: cancel);
   }
 
   static const String _pythonUnzip = '''
@@ -666,13 +739,19 @@ with zipfile.ZipFile(src) as zf:
     int? processId,
     PortableLayout? layout,
     bool reopen = true,
+    UpdateCancel? cancel,
   }) async {
     final kind = layout ?? _defaultLayout();
     final exe = executable ?? File(Platform.resolvedExecutable);
     final target = exe.parent;
     final ownerPid = processId ?? pid;
     final sep = Platform.pathSeparator;
-    final staged = await stage(archive, archive.parent, layout: kind);
+    final staged = await stage(
+      archive,
+      archive.parent,
+      layout: kind,
+      cancel: cancel,
+    );
     if (!await canReplace(target, exe, layout: kind)) {
       await _delete(staged.parent);
       throw FileSystemException(
@@ -701,9 +780,12 @@ with zipfile.ZipFile(src) as zf:
       try {
         await staged.rename(inPlace.path);
       } on FileSystemException {
-        await _copyDirectory(staged, inPlace);
+        await _copyDirectory(staged, inPlace, cancel: cancel);
         await _delete(staged);
       }
+      // The last moment to stop: from here the helper copies the new files
+      // over the folder once the app quits.
+      cancel?.commit();
     } catch (_) {
       await _delete(staged);
       await _delete(inPlace);
@@ -943,14 +1025,21 @@ abstract final class AppImageUpdate {
   /// for the caller to save elsewhere when this fails with a
   /// [FileSystemException] (a folder the user cannot write to) or to clean
   /// up when it succeeds.
-  static Future<void> replace(File download, String appImage, int pid) async {
+  static Future<void> replace(
+    File download,
+    String appImage,
+    int pid, {
+    UpdateCancel? cancel,
+  }) async {
     final target = File(appImage);
     // Staged beside the target, so the rename that replaces it is atomic.
     final staged = File(
       '${target.parent.path}/.${target.uri.pathSegments.last}.update',
     );
     try {
+      cancel?.check();
       await download.copy(staged.path);
+      cancel?.check();
       // On disk before it takes the AppImage's name: a power loss after the
       // rename must not leave a name pointing at data that never landed.
       final written = await staged.open(mode: FileMode.append);
@@ -968,6 +1057,8 @@ abstract final class AppImageUpdate {
       if (chmod.exitCode != 0) {
         throw FileSystemException('chmod failed: ${chmod.stderr}', staged.path);
       }
+      // The last moment to stop: the rename replaces the AppImage.
+      cancel?.commit();
       await staged.rename(target.path);
     } catch (_) {
       await _delete(staged);

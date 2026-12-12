@@ -2,6 +2,7 @@ import 'dart:ui' show Locale, PlatformDispatcher;
 
 import 'package:flutter/material.dart';
 import 'package:pb_mapper_ui/src/common/locale_controller.dart';
+import 'package:pb_mapper_ui/src/updates/update_proxy.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// The user's choices about the app itself: theme, language, and the page it
@@ -18,6 +19,8 @@ class AppPrefs extends ChangeNotifier {
   static const _autoUpdateKey = 'update_auto_check';
   static const _lastUpdateCheckKey = 'update_last_check_ms';
   static const _announcedUpdateKey = 'update_announced';
+  static const _updateProxyModeKey = 'update_proxy_mode';
+  static const _updateProxyAddressKey = 'update_proxy_address';
 
   ThemeMode themeMode = ThemeMode.system;
 
@@ -38,6 +41,13 @@ class AppPrefs extends ChangeNotifier {
   /// once.
   String? announcedUpdate;
 
+  /// The proxy update checks and downloads go through, and nothing else.
+  UpdateProxy updateProxy = const UpdateProxy.environment();
+
+  /// The custom proxy last saved, kept while another choice is in use so
+  /// that switching back does not mean typing it again.
+  String customUpdateProxy = '';
+
   Future<void> load() async {
     if (!persist) return;
     try {
@@ -54,6 +64,12 @@ class AppPrefs extends ChangeNotifier {
           ? null
           : DateTime.fromMillisecondsSinceEpoch(last);
       announcedUpdate = prefs.getString(_announcedUpdateKey);
+      customUpdateProxy = prefs.getString(_updateProxyAddressKey) ?? '';
+      updateProxy = switch (prefs.getString(_updateProxyModeKey)) {
+        'direct' => const UpdateProxy.direct(),
+        'custom' => UpdateProxy.custom(customUpdateProxy),
+        _ => const UpdateProxy.environment(),
+      };
     } catch (_) {}
     locale = await LocaleController.load();
     notifyListeners();
@@ -118,6 +134,21 @@ class AppPrefs extends ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_announcedUpdateKey, version);
+    } catch (_) {}
+  }
+
+  Future<void> setUpdateProxy(UpdateProxy value) async {
+    if (value == updateProxy) return;
+    updateProxy = value;
+    if (value.mode == UpdateProxyMode.custom) customUpdateProxy = value.address;
+    notifyListeners();
+    if (!persist) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_updateProxyModeKey, value.mode.name);
+      if (value.mode == UpdateProxyMode.custom) {
+        await prefs.setString(_updateProxyAddressKey, value.address);
+      }
     } catch (_) {}
   }
 }

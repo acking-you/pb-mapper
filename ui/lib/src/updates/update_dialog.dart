@@ -221,15 +221,28 @@ class UpdateDialog extends StatelessWidget {
           label: Text(l10n.updateNow),
         ),
       ],
-      UpdateStage.downloading => [
+      // Until the installer or the swap helper takes over, Cancel stops the
+      // work where it is: a check closes the dialog with it, an update goes
+      // back to offering the release.
+      UpdateStage.checking ||
+      UpdateStage.downloading ||
+      UpdateStage.verifying ||
+      UpdateStage.installing when updates.canCancel || updates.cancelling => [
         TextButton(
           key: const Key('update-cancel'),
-          onPressed: updates.cancel,
-          child: Text(l10n.cancel),
+          onPressed: updates.cancelling
+              ? null
+              : () {
+                  final checking = updates.stage == UpdateStage.checking;
+                  updates.cancel();
+                  if (checking) close();
+                },
+          child: Text(updates.cancelling ? l10n.updateCancelling : l10n.cancel),
         ),
       ],
       UpdateStage.idle ||
       UpdateStage.checking ||
+      UpdateStage.downloading ||
       UpdateStage.verifying ||
       UpdateStage.installing => const [],
       UpdateStage.noPackage => [
