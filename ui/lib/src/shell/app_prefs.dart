@@ -2,6 +2,7 @@ import 'dart:ui' show Locale, PlatformDispatcher;
 
 import 'package:flutter/material.dart';
 import 'package:pb_mapper_ui/src/common/locale_controller.dart';
+import 'package:pb_mapper_ui/src/updates/update_proxy.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// The user's choices about the app itself: theme, language, and the page it
@@ -18,6 +19,8 @@ class AppPrefs extends ChangeNotifier {
   static const _autoUpdateKey = 'update_auto_check';
   static const _lastUpdateCheckKey = 'update_last_check_ms';
   static const _announcedUpdateKey = 'update_announced';
+  static const _updateProxyModeKey = 'update_proxy_mode';
+  static const _updateProxyAddressKey = 'update_proxy_address';
 
   ThemeMode themeMode = ThemeMode.system;
 
@@ -38,6 +41,13 @@ class AppPrefs extends ChangeNotifier {
   /// once.
   String? announcedUpdate;
 
+  /// The proxy update checks and downloads go through, and nothing else.
+  UpdateProxy updateProxy = const UpdateProxy.environment();
+
+  /// The custom proxy's address while it is in use, and empty otherwise:
+  /// choosing another mode forgets it, since it may hold a password.
+  String customUpdateProxy = '';
+
   Future<void> load() async {
     if (!persist) return;
     try {
@@ -54,6 +64,21 @@ class AppPrefs extends ChangeNotifier {
           ? null
           : DateTime.fromMillisecondsSinceEpoch(last);
       announcedUpdate = prefs.getString(_announcedUpdateKey);
+      final proxyMode = prefs.getString(_updateProxyModeKey);
+      if (proxyMode == 'custom') {
+        customUpdateProxy = prefs.getString(_updateProxyAddressKey) ?? '';
+      } else {
+        // Left by a switch away from custom that was cut short.
+        await prefs.remove(_updateProxyAddressKey);
+      }
+      updateProxy = switch (proxyMode) {
+        'direct' => const UpdateProxy.direct(),
+        // Without its address (a write cut short) there is nothing to use.
+        'custom' when customUpdateProxy.trim().isNotEmpty => UpdateProxy.custom(
+          customUpdateProxy,
+        ),
+        _ => const UpdateProxy.environment(),
+      };
     } catch (_) {}
     locale = await LocaleController.load();
     notifyListeners();
@@ -118,6 +143,29 @@ class AppPrefs extends ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_announcedUpdateKey, version);
+    } catch (_) {}
+  }
+
+  Future<void> setUpdateProxy(UpdateProxy value) async {
+    if (value == updateProxy) return;
+    updateProxy = value;
+    // A custom address is kept only while it is in use: it may hold a
+    // password, which leaving the custom proxy should not leave behind.
+    final custom = value.mode == UpdateProxyMode.custom;
+    customUpdateProxy = custom ? value.address : '';
+    notifyListeners();
+    if (!persist) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      // Ordered so the mode saved never names an address that is not: the
+      // address before custom, and after any other mode.
+      if (custom) {
+        await prefs.setString(_updateProxyAddressKey, value.address);
+        await prefs.setString(_updateProxyModeKey, value.mode.name);
+      } else {
+        await prefs.setString(_updateProxyModeKey, value.mode.name);
+        await prefs.remove(_updateProxyAddressKey);
+      }
     } catch (_) {}
   }
 }

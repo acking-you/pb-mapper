@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -34,7 +35,11 @@ class _FakeHttp implements UpdateHttp {
   final Map<Uri, List<int>> files = {};
 
   @override
-  Future<List<int>> get(Uri url, {int limit = 1 << 20}) async {
+  Future<List<int>> get(
+    Uri url, {
+    int limit = 1 << 20,
+    UpdateCancel? cancel,
+  }) async {
     final body = bodies[url];
     if (body == null) {
       throw UpdateException(UpdateFailure.network, 'HTTP 404 from $url');
@@ -48,15 +53,13 @@ class _FakeHttp implements UpdateHttp {
     File target, {
     required int size,
     required void Function(int received) onProgress,
+    UpdateCancel? cancel,
   }) async {
     final body = files[url]!;
     await target.writeAsBytes(body);
     onProgress(body.length);
     return sha256.convert(body).toString();
   }
-
-  @override
-  void cancel() {}
 }
 
 class _FakeVerifier implements SignatureVerifier {
@@ -75,7 +78,9 @@ class _FakeInstaller implements UpdateInstaller {
     File diskImage, {
     required Version version,
     String? bundleId,
+    UpdateCancel? cancel,
   }) async {
+    cancel?.commit();
     calls.add(
       'macbundle ${diskImage.uri.pathSegments.last} $version'
       '${bundleId == null ? '' : ' $bundleId'}',
@@ -88,12 +93,18 @@ class _FakeInstaller implements UpdateInstaller {
   }
 
   @override
-  Future<void> replaceAppImage(File download, String appImage) async {
+  Future<void> replaceAppImage(
+    File download,
+    String appImage, {
+    UpdateCancel? cancel,
+  }) async {
+    cancel?.commit();
     calls.add('appimage $appImage');
   }
 
   @override
-  Future<void> replacePortable(File archive) async {
+  Future<void> replacePortable(File archive, {UpdateCancel? cancel}) async {
+    cancel?.commit();
     calls.add('portable ${archive.uri.pathSegments.last}');
   }
 
@@ -237,4 +248,121 @@ void main() {
       expect(await updated.takeOutcome(), isNull);
     });
   });
+
+  group('the network', () {
+    test(
+      'the update proxy carries the requests, with its credentials',
+      () async {
+        // A plain HTTP proxy: absolute-form requests, which it answers itself.
+        final proxy = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => proxy.close(force: true));
+        final seen = <String>[];
+        final auth = <String?>[];
+        proxy.listen((request) async {
+          seen.add('${request.uri}');
+          auth.add(request.headers.value(HttpHeaders.proxyAuthorizationHeader));
+          request.response.add(utf8.encode('through the proxy'));
+          await request.response.close();
+        });
+        final http = IoUpdateHttp(
+          proxy: () => UpdateProxy.custom(
+            'http://updater:p%40ss@127.0.0.1:${proxy.port}',
+          ),
+        );
+        // A name that resolves nowhere: only the proxy can answer it.
+        final url = Uri.parse('http://updates.invalid/releases');
+        expect(utf8.decode(await http.get(url)), 'through the proxy');
+        expect(seen, ['$url']);
+        expect(auth, ['Basic ${base64Encode(utf8.encode('updater:p@ss'))}']);
+      },
+    );
+
+    test(
+      'an update shows its progress and cancels mid-download, leaving nothing',
+      () async {
+        final world = _World();
+        const name = 'pb-mapper-windows-x86_64-setup.exe';
+        final body = world.http.files[_file('v0.9.1-ui', name)]!;
+        // Half the file, then nothing: a download that only a cancel ends.
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+        server.listen((request) async {
+          request.response
+            ..bufferOutput = false
+            ..contentLength = body.length;
+          request.response.add(body.sublist(0, body.length ~/ 2));
+          await request.response.flush();
+        });
+        final local = Uri.parse('http://127.0.0.1:${server.port}/$name');
+        final updates = UpdateController(
+          quit: () async => world.quits++,
+          source: UpdateSource(
+            http: _LocalDownloads(world.http, local),
+            verifier: world.verifier,
+          ),
+          installer: world.installer,
+          record: world.record,
+          loadInstalled: () async => Version.tryParse('0.9.0')!,
+          loadHost: () async => const UpdateHost(
+            os: 'windows',
+            arch: 'x64',
+            windowsInstalled: true,
+          ),
+          workDir: () => world.downloads.createTemp('update-'),
+          replaceSelf: true,
+        );
+        await updates.check();
+        expect(updates.stage, UpdateStage.available);
+
+        final halfway = Completer<void>();
+        updates.addListener(() {
+          if (updates.received > 0 && !halfway.isCompleted) {
+            halfway.complete();
+          }
+        });
+        final started = updates.start();
+        await halfway.future.timeout(const Duration(seconds: 10));
+        expect(updates.stage, UpdateStage.downloading);
+        expect(updates.received, body.length ~/ 2);
+        expect(updates.progress, (body.length ~/ 2) / body.length);
+        expect(updates.canCancel, isTrue);
+
+        updates.cancel();
+        await started.timeout(const Duration(seconds: 10));
+        expect(updates.stage, UpdateStage.available);
+        expect(updates.failure, isNull);
+        expect(world.installer.calls, isEmpty);
+        expect(world.quits, 0);
+        expect(world.downloads.listSync(), isEmpty);
+      },
+    );
+  });
+}
+
+/// Releases from [listing], files from a real server at [url].
+class _LocalDownloads implements UpdateHttp {
+  _LocalDownloads(this.listing, this.url);
+
+  final UpdateHttp listing;
+  final Uri url;
+  final _io = IoUpdateHttp(proxy: () => const UpdateProxy.direct());
+
+  @override
+  Future<List<int>> get(Uri url, {int limit = 1 << 20, UpdateCancel? cancel}) =>
+      listing.get(url, limit: limit, cancel: cancel);
+
+  @override
+  Future<String> download(
+    Uri url,
+    File target, {
+    required int size,
+    required void Function(int received) onProgress,
+    UpdateCancel? cancel,
+  }) => _io.download(
+    this.url,
+    target,
+    size: size,
+    onProgress: onProgress,
+    cancel: cancel,
+  );
 }

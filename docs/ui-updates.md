@@ -15,6 +15,34 @@ The system still asks for installation consent.
 | macOS Intel / Apple Silicon | Download the matching DMG, verify it, mount it quietly, check the `.app` bundle's Developer ID team, Gatekeeper verdict, bundle identifier and version, swap the running `.app` once the app quits, and reopen; save to Downloads and open the disk image if the bundle cannot be written in place. |
 | iOS | Use a properly signed development, TestFlight or App Store distribution. An unsigned IPA is not an installable consumer update. |
 
+### Update proxy and cancelling
+
+**Settings → About → Update proxy** sets the proxy for the update check and
+download alone; tunnels, the relay and the remote desktop never use it.
+**Environment** (the default, and the behaviour before this setting) follows
+`HTTPS_PROXY`/`HTTP_PROXY` and connects directly when neither is set, **No
+proxy** connects directly even when they are, and **Custom** takes an HTTP
+proxy as `host:port` or `http://user:password@host:port` (a port is required;
+SOCKS is not supported). The address, password included, is kept in the app's
+settings on this device. Settings shows it with the password masked, in the
+row and in the dialog, where a mask left in place keeps the saved password;
+choosing another mode forgets it. A change applies to the next
+request.
+
+An update can be cancelled at every step up to the hand-off, not only while
+it downloads: **Cancel** stops the release check (the dialog closes and the
+earlier result stays), the download, the size and SHA-256 check, and the
+platform's own checks and staging (checking the mounted DMG's bundle,
+unpacking a portable ZIP, copying an AppImage beside the old one). It kills
+the tool running at the time and removes the download and whatever was
+staged; a DMG being mounted finishes mounting first, so that it is always
+detached. The hand-off is the point that cannot be taken back (starting
+Setup, the swap of the `.app` or the portable folder once the app quits,
+replacing the AppImage, saving to Downloads, opening Android's installer),
+and from there the dialog no longer offers Cancel. The download shows a
+determinate progress bar with its size and speed; the other steps show an
+indeterminate one.
+
 ### The Windows installer and the update
 
 The installer's script is checked in as

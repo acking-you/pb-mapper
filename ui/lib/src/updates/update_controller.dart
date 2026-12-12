@@ -2,7 +2,8 @@
 ///
 /// A check runs when the user asks, or once a day in the background while
 /// they let it (see `checkInBackground`); nothing is downloaded until they
-/// press Update.
+/// press Update. Either can be cancelled at any moment until the update is
+/// handed to what installs it; see [UpdateController.canCancel].
 library;
 
 import 'dart:async';
@@ -107,7 +108,7 @@ class UpdateController extends ChangeNotifier {
   int _received = 0;
   double _bytesPerSecond = 0;
   bool _disposed = false;
-  bool _cancelled = false;
+  UpdateCancel? _operation;
   File? _verifiedFile;
 
   UpdateStage get stage => _stage;
@@ -142,6 +143,23 @@ class UpdateController extends ChangeNotifier {
       _stage == UpdateStage.verifying ||
       _stage == UpdateStage.installing;
 
+  /// Whether [cancel] would stop what is running: a check, or an update
+  /// that has not yet started its installer or the helper that replaces the
+  /// app. Past that point stopping would leave a broken install.
+  bool get canCancel => busy && (_operation?.cancellable ?? false);
+
+  /// Whether a cancel has been asked for and the work is still unwinding
+  /// (closing its connection, removing what it wrote).
+  bool get cancelling => busy && (_operation?.cancelled ?? false);
+
+  /// A fresh operation for [cancel] to reach. Committing it (the hand-off)
+  /// is news to the dialog, whose Cancel goes away.
+  UpdateCancel _begin() => _operation = UpdateCancel(
+    onCommit: () {
+      if (!_disposed) notifyListeners();
+    },
+  );
+
   void _set(UpdateStage stage) {
     _stage = stage;
     if (!_disposed) notifyListeners();
@@ -156,42 +174,59 @@ class UpdateController extends ChangeNotifier {
   /// Ask GitHub for the newest release and, when it is newer than this app,
   /// read its signed manifest. A [quiet] check that fails leaves no trace
   /// beyond the log: nobody asked for it, so whatever the last check found
-  /// stays on offer.
-  Future<void> check({bool quiet = false}) async {
-    if (busy || _disposed) return;
+  /// stays on offer. False when it did not run or was cancelled.
+  Future<bool> check({bool quiet = false}) async {
+    if (busy || _disposed) return false;
     final previousFile = _verifiedFile;
     _verifiedFile = null;
-    // A file handed to Android must remain readable by its installer.
-    if (_stage != UpdateStage.installerOpened) {
-      unawaited(_discard(previousFile));
-    }
     final stage = _stage;
+    // Kept until the check ends, so a cancelled check leaves it as it was. A
+    // file handed to Android must remain readable by its installer.
+    void dropPrevious() {
+      if (stage != UpdateStage.installerOpened) {
+        unawaited(_discard(previousFile));
+      }
+    }
+
     final published = _published;
     final plan = _plan;
+    final failure = _failure;
+    final operation = _begin();
     _failure = null;
     _plan = null;
     _set(UpdateStage.checking);
-    void restore(Object failure) {
-      debugPrint('Background update check failed: $failure');
+    void restore(Object error) {
+      debugPrint('Background update check failed: $error');
+      _verifiedFile = previousFile;
       _published = published;
       _plan = plan;
+      _failure = failure;
       _set(stage);
     }
 
     try {
       final installed = _installed ??= await loadInstalled();
       final host = _host ??= await loadHost();
-      final release = await source.newest();
-      if (_disposed) return;
+      final release = await source.newest(cancel: operation);
+      if (_disposed) return false;
       _published = release;
       if (release == null || !(release.version > installed)) {
         _set(UpdateStage.upToDate);
-        return;
+        return true;
       }
-      final manifest = await source.manifest(release);
-      if (_disposed) return;
+      final manifest = await source.manifest(release, cancel: operation);
+      if (_disposed) return false;
       _plan = planUpdate(manifest, host);
       _set(_plan == null ? UpdateStage.noPackage : UpdateStage.available);
+    } on UpdateCancelled {
+      // Back to whatever was on show before, as if it had not been asked.
+      if (_disposed) return false;
+      _verifiedFile = previousFile;
+      _published = published;
+      _plan = plan;
+      _failure = failure;
+      _set(stage == UpdateStage.checking ? UpdateStage.idle : stage);
+      return false;
     } on UpdateException catch (failure) {
       if (!quiet) {
         _fail(failure);
@@ -209,7 +244,10 @@ class UpdateController extends ChangeNotifier {
       } else {
         _fail(UpdateException(UpdateFailure.network, '$error'));
       }
+    } finally {
+      if (!identical(_verifiedFile, previousFile)) dropPrevious();
     }
+    return true;
   }
 
   /// The user confirmed: fetch the file, check it, and put it in place.
@@ -227,34 +265,38 @@ class UpdateController extends ChangeNotifier {
       );
       return;
     }
+    final stage = _stage;
+    final failure = _failure;
     _failure = null;
-    _cancelled = false;
+    final operation = _begin();
     _received = 0;
     _bytesPerSecond = 0;
     _set(UpdateStage.downloading);
     final started = DateTime.now();
     File? file;
+    var reused = false;
     try {
       final cached = _verifiedFile;
       if (cached != null && await cached.exists()) {
         file = cached;
+        reused = true;
         _set(UpdateStage.verifying);
         // The permission screen may have been open for a while. Recheck the
         // local bytes before each hand-off, without downloading again.
         if (await cached.length() != plan.asset.size ||
-            '${await sha256.bind(cached.openRead()).first}' !=
-                plan.asset.sha256) {
+            await _hash(cached, operation) != plan.asset.sha256) {
           throw const UpdateException(UpdateFailure.checksum);
         }
       } else {
         _verifiedFile = null;
         final work = await workDir();
         file = File('${work.path}${Platform.pathSeparator}${plan.asset.name}');
-        _ensureActive();
+        _ensureActive(operation);
         final digest = await source.http.download(
           url,
           file,
           size: plan.asset.size,
+          cancel: operation,
           onProgress: (received) {
             _received = received;
             final seconds =
@@ -272,18 +314,30 @@ class UpdateController extends ChangeNotifier {
           );
         }
       }
-      _ensureActive();
+      _ensureActive(operation);
       // Kept for Retry when the installer does not go ahead: Android's
       // confirmation was left, or Windows was not given permission.
       if (plan.method == UpdateMethod.systemInstaller ||
           plan.method == UpdateMethod.installer) {
         _verifiedFile = file;
       }
-      await _apply(plan, file);
+      await _apply(plan, file, operation);
     } on UpdateCancelled {
+      _received = 0;
+      _bytesPerSecond = 0;
+      if (reused) {
+        // A Retry of a file kept from before, which Android's installer may
+        // still be reading: back to where it was, file and all.
+        if (_disposed) return;
+        _failure = failure;
+        _set(stage);
+        return;
+      }
+      // A new download goes with its folder, staging and all: kept, it
+      // would outlive the app in the temporary folder once the app quits.
       _verifiedFile = null;
       await _discard(file);
-      _set(UpdateStage.available);
+      if (!_disposed) _set(UpdateStage.available);
     } on UpdateException catch (failure) {
       if (_verifiedFile == null || failure.kind == UpdateFailure.checksum) {
         _verifiedFile = null;
@@ -297,11 +351,28 @@ class UpdateController extends ChangeNotifier {
     }
   }
 
-  void _ensureActive() {
-    if (_cancelled || _disposed) throw const UpdateCancelled();
+  void _ensureActive(UpdateCancel operation) {
+    operation.check();
+    if (_disposed) throw const UpdateCancelled();
   }
 
-  Future<void> _apply(UpdatePlan plan, File file) async {
+  /// [file]'s SHA-256, read in chunks so a cancel stops it between them.
+  static Future<String> _hash(File file, UpdateCancel operation) async {
+    final digest = _LastDigest();
+    final hasher = sha256.startChunkedConversion(digest);
+    await for (final chunk in file.openRead()) {
+      operation.check();
+      hasher.add(chunk);
+    }
+    hasher.close();
+    return '${digest.value}';
+  }
+
+  Future<void> _apply(
+    UpdatePlan plan,
+    File file,
+    UpdateCancel operation,
+  ) async {
     final replacesSelf =
         plan.method == UpdateMethod.replaceBundle ||
         plan.method == UpdateMethod.installer ||
@@ -309,6 +380,7 @@ class UpdateController extends ChangeNotifier {
         plan.method == UpdateMethod.replacePortable ||
         plan.method == UpdateMethod.systemInstaller;
     if (replacesSelf && !replaceSelf) {
+      operation.commit();
       _verifiedFile = null;
       await _discard(file);
       _set(UpdateStage.verifiedOnly);
@@ -328,11 +400,13 @@ class UpdateController extends ChangeNotifier {
             file,
             version: version,
             bundleId: _host?.bundleId,
+            cancel: operation,
           );
         } on FileSystemException catch (error) {
           // Not ours to replace (a read-only volume or an Applications folder
           // owned by another account): save and open the verified disk image.
           debugPrint('Could not replace the macOS bundle: $error');
+          operation.commit();
           _savedPath = await installer.saveToDownloads(file, plan.asset.name);
           await _discard(file);
           _set(UpdateStage.saved);
@@ -345,7 +419,9 @@ class UpdateController extends ChangeNotifier {
       case UpdateMethod.installer:
         // Noted before the installer starts, so a running installer always
         // has its note; taken back when it ended before installing, which
-        // fails here with the app still open and the download kept.
+        // fails here with the app still open and the download kept. Once
+        // it starts, it runs to its end whatever the app does.
+        operation.commit();
         await _remember(installer: file);
         _set(UpdateStage.installing);
         try {
@@ -361,11 +437,12 @@ class UpdateController extends ChangeNotifier {
           if (appImage == null) {
             throw const FileSystemException('Not running from an AppImage');
           }
-          await installer.replaceAppImage(file, appImage);
+          await installer.replaceAppImage(file, appImage, cancel: operation);
         } on FileSystemException catch (error) {
           // Not ours to replace (a read-only or root-owned folder): hand
           // the new AppImage to the user instead.
           debugPrint('Could not replace the AppImage: $error');
+          operation.commit();
           _savedPath = await installer.saveToDownloads(file, plan.asset.name);
           await _discard(file);
           _set(UpdateStage.saved);
@@ -377,11 +454,12 @@ class UpdateController extends ChangeNotifier {
         await quit();
       case UpdateMethod.replacePortable:
         try {
-          await installer.replacePortable(file);
+          await installer.replacePortable(file, cancel: operation);
         } on FileSystemException catch (error) {
           // Not ours to replace (a read-only or root-owned folder): save the
           // verified archive to Downloads instead.
           debugPrint('Could not replace the portable directory: $error');
+          operation.commit();
           _savedPath = await installer.saveToDownloads(file, plan.asset.name);
           await _discard(file);
           _set(UpdateStage.saved);
@@ -392,10 +470,13 @@ class UpdateController extends ChangeNotifier {
         _set(UpdateStage.installing);
         await quit();
       case UpdateMethod.saveDownload:
+        operation.commit();
         _savedPath = await installer.saveToDownloads(file, plan.asset.name);
         await _discard(file);
         _set(UpdateStage.saved);
       case UpdateMethod.systemInstaller:
+        // Android's installer, once open, is the user's to confirm or leave.
+        operation.commit();
         _set(UpdateStage.installing);
         await installer.installAndroidPackage(file);
         // Handoff is not installation success. Android owns confirmation;
@@ -472,17 +553,23 @@ class UpdateController extends ChangeNotifier {
     } catch (_) {}
   }
 
-  void cancel() {
-    if (_stage == UpdateStage.downloading) {
-      _cancelled = true;
-      source.http.cancel();
-    }
+  /// Stop the check or update in flight, if it can still be stopped
+  /// ([canCancel]): its connection is closed and any process unpacking or
+  /// checking the download is ended. A check goes back to what was shown
+  /// before it, an update to offering the same release, with what it had
+  /// downloaded or staged removed.
+  /// Returns whether the operation was still cancellable and now stops.
+  bool cancel() {
+    if (!busy) return false;
+    final stopped = _operation?.cancel() ?? false;
+    if (stopped && !_disposed) notifyListeners();
+    return stopped;
   }
 
   @override
   void dispose() {
     _disposed = true;
-    source.http.cancel();
+    _operation?.cancel();
     super.dispose();
   }
 
@@ -532,4 +619,14 @@ class UpdateController extends ChangeNotifier {
           : const [],
     );
   }
+}
+
+class _LastDigest implements Sink<Digest> {
+  Digest? value;
+
+  @override
+  void add(Digest data) => value = data;
+
+  @override
+  void close() {}
 }

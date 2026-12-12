@@ -17,6 +17,7 @@ import 'package:pb_mapper_ui/src/theme/glass.dart';
 import 'package:pb_mapper_ui/src/theme/motion.dart';
 import 'package:pb_mapper_ui/src/updates/update_controller.dart';
 import 'package:pb_mapper_ui/src/updates/update_dialog.dart';
+import 'package:pb_mapper_ui/src/updates/update_proxy_dialog.dart';
 import 'package:pb_mapper_ui/src/widgets/brand_mark.dart';
 import 'package:pb_mapper_ui/src/widgets/carrier.dart';
 import 'package:pb_mapper_ui/src/widgets/status.dart';
@@ -1071,6 +1072,7 @@ class _AboutCardState extends State<_AboutCard> {
                           value: prefs.autoCheckUpdates,
                           onChanged: prefs.setAutoCheckUpdates,
                         ),
+                        UpdateProxyTile(prefs: prefs),
                       ],
                     );
                   },
