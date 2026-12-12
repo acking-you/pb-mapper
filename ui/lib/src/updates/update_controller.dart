@@ -195,10 +195,12 @@ class UpdateController extends ChangeNotifier {
     _failure = null;
     _plan = null;
     _set(UpdateStage.checking);
-    void restore(Object failure) {
-      debugPrint('Background update check failed: $failure');
+    void restore(Object error) {
+      debugPrint('Background update check failed: $error');
+      _verifiedFile = previousFile;
       _published = published;
       _plan = plan;
+      _failure = failure;
       _set(stage);
     }
 
@@ -315,9 +317,10 @@ class UpdateController extends ChangeNotifier {
       }
       await _apply(plan, file, operation);
     } on UpdateCancelled {
-      // A verified installer stays for the next Update, which checks it
-      // again; anything else goes with its folder, staging and all.
-      if (_verifiedFile == null) await _discard(file);
+      // The download goes with its folder, staging and all: kept, it would
+      // outlive the app in the temporary folder once the app quits.
+      _verifiedFile = null;
+      await _discard(file);
       _received = 0;
       _bytesPerSecond = 0;
       if (!_disposed) _set(UpdateStage.available);

@@ -24,22 +24,23 @@ download alone; tunnels, the relay and the remote desktop never use it.
 proxy** connects directly even when they are, and **Custom** takes an HTTP
 proxy as `host:port` or `http://user:password@host:port` (a port is required;
 SOCKS is not supported). The address, password included, is kept in the app's
-settings on this device, and the settings page shows it with the password
-masked. A change applies to the next request.
+settings on this device, and the Settings row shows it with the password
+masked; choosing another mode forgets it. A change applies to the next
+request.
 
 An update can be cancelled at every step up to the hand-off, not only while
 it downloads: **Cancel** stops the release check (the dialog closes and the
-earlier result stays), the download (the partial file is deleted), the size
-and SHA-256 check, and the platform's own checks and staging (mounting the
-DMG and checking the bundle, unpacking a portable ZIP), which kill the tool
-they are running and remove what they staged. A verified Windows installer
-or Android APK is kept, so the next Update checks it again instead of
-downloading it. The hand-off is the point that cannot be
-taken back (starting Setup, the swap of the `.app` or the portable folder once
-the app quits, replacing the AppImage, saving to Downloads, opening Android's
-installer), and from there the dialog no longer offers Cancel. The download
-shows a determinate progress bar with its size and speed; the other steps
-show an indeterminate one.
+earlier result stays), the download, the size and SHA-256 check, and the
+platform's own checks and staging (checking the mounted DMG's bundle,
+unpacking a portable ZIP, copying an AppImage beside the old one). It kills
+the tool running at the time and removes the download and whatever was
+staged; a DMG being mounted finishes mounting first, so that it is always
+detached. The hand-off is the point that cannot be taken back (starting
+Setup, the swap of the `.app` or the portable folder once the app quits,
+replacing the AppImage, saving to Downloads, opening Android's installer),
+and from there the dialog no longer offers Cancel. The download shows a
+determinate progress bar with its size and speed; the other steps show an
+indeterminate one.
 
 ### The Windows installer and the update
 

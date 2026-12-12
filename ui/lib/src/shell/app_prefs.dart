@@ -67,7 +67,10 @@ class AppPrefs extends ChangeNotifier {
       customUpdateProxy = prefs.getString(_updateProxyAddressKey) ?? '';
       updateProxy = switch (prefs.getString(_updateProxyModeKey)) {
         'direct' => const UpdateProxy.direct(),
-        'custom' => UpdateProxy.custom(customUpdateProxy),
+        // Without its address (a write cut short) there is nothing to use.
+        'custom' when customUpdateProxy.trim().isNotEmpty => UpdateProxy.custom(
+          customUpdateProxy,
+        ),
         _ => const UpdateProxy.environment(),
       };
     } catch (_) {}
@@ -140,15 +143,21 @@ class AppPrefs extends ChangeNotifier {
   Future<void> setUpdateProxy(UpdateProxy value) async {
     if (value == updateProxy) return;
     updateProxy = value;
-    if (value.mode == UpdateProxyMode.custom) customUpdateProxy = value.address;
+    // A custom address is kept only while it is in use: it may hold a
+    // password, which leaving the custom proxy should not leave behind.
+    final custom = value.mode == UpdateProxyMode.custom;
+    customUpdateProxy = custom ? value.address : '';
     notifyListeners();
     if (!persist) return;
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_updateProxyModeKey, value.mode.name);
-      if (value.mode == UpdateProxyMode.custom) {
+      // The address first, so the mode never names an address not saved.
+      if (custom) {
         await prefs.setString(_updateProxyAddressKey, value.address);
+      } else {
+        await prefs.remove(_updateProxyAddressKey);
       }
+      await prefs.setString(_updateProxyModeKey, value.mode.name);
     } catch (_) {}
   }
 }

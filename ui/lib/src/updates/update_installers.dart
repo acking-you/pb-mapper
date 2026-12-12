@@ -187,14 +187,20 @@ Future<ProcessResult> _run(
   );
   final release = cancel?.onCancel(process.kill);
   try {
-    final stdout = utf8.decodeStream(process.stdout);
-    final stderr = utf8.decodeStream(process.stderr);
+    // Lenient, as Process.run is: a console in another code page must not
+    // turn a tool's message into a FormatException.
+    const decoder = Utf8Decoder(allowMalformed: true);
+    final output = Future.wait([
+      process.stdout.transform(decoder).join(),
+      process.stderr.transform(decoder).join(),
+    ]);
     // A detached process has no exit code to wait on: its output ends when
     // it does, and the caller judges success from that output.
     final code = mode == ProcessStartMode.detachedWithStdio
         ? 0
         : await process.exitCode;
-    final result = ProcessResult(process.pid, code, await stdout, await stderr);
+    final [stdout, stderr] = await output;
+    final result = ProcessResult(process.pid, code, stdout, stderr);
     cancel?.check();
     return result;
   } finally {
@@ -240,6 +246,26 @@ bool _probeDirectoryWritable(Directory directory) {
   }
 }
 
+/// Copy [source] to [path], checking [cancel] between chunks so a large
+/// file stops part way rather than at its end. Unlike [File.copy] the new
+/// file does not take [source]'s mode, so an executable needs a chmod.
+Future<void> _copyFile(File source, String path, UpdateCancel? cancel) async {
+  if (cancel == null) {
+    await source.copy(path);
+    return;
+  }
+  final sink = File(path).openWrite();
+  try {
+    await for (final chunk in source.openRead()) {
+      cancel.check();
+      sink.add(chunk);
+    }
+  } finally {
+    await sink.close();
+  }
+  cancel.check();
+}
+
 Future<void> _copyDirectory(
   Directory source,
   Directory destination, {
@@ -253,6 +279,7 @@ Future<void> _copyDirectory(
     if (entry is Directory) {
       await _copyDirectory(entry, Directory(targetPath), cancel: cancel);
     } else if (entry is File) {
+      // File.copy keeps the mode, which an executable needs.
       await entry.copy(targetPath);
     }
   }
@@ -300,20 +327,20 @@ abstract final class MacBundleUpdate {
   }) async {
     final mount = Directory('${work.path}/mount');
     await mount.create(recursive: true);
+    // Not killed by a cancel: hdiutil's helper may finish the mount after
+    // its client is gone, after the detach below, leaving the image
+    // mounted in the work folder. A local image mounts in moments, and
+    // the cancel takes effect once it has, with the detach in order.
+    await _runChecked('/usr/bin/hdiutil', [
+      'attach',
+      '-nobrowse',
+      '-readonly',
+      '-noautoopen',
+      '-mountpoint',
+      mount.path,
+      image.path,
+    ]);
     try {
-      // Not killed by a cancel: hdiutil's helper may finish the mount after
-      // its client is gone, after the detach below, leaving the image
-      // mounted in the work folder. A local image mounts in moments, and
-      // the cancel takes effect once it has, with the detach in order.
-      await _runChecked('/usr/bin/hdiutil', [
-        'attach',
-        '-nobrowse',
-        '-readonly',
-        '-noautoopen',
-        '-mountpoint',
-        mount.path,
-        image.path,
-      ]);
       cancel?.check();
       final apps = mount
           .listSync(followLinks: false)
@@ -481,12 +508,13 @@ abstract final class MacBundleUpdate {
       // The last moment to stop: from here the helper swaps the bundle once
       // the app quits.
       cancel?.commit();
+      // Only starts the helper, so a failure here leaves nothing running.
+      await handOff(beside, target, ownerPid, reopen: reopen);
     } catch (_) {
       await _delete(staged);
       await _delete(beside);
       rethrow;
     }
-    await handOff(beside, target, ownerPid, reopen: reopen);
   }
 
   /// Start a detached helper that waits for [processId] to exit, swaps
@@ -797,12 +825,13 @@ with zipfile.ZipFile(src) as zf:
       // The last moment to stop: from here the helper copies the new files
       // over the folder once the app quits.
       cancel?.commit();
+      // Only starts the helper, so a failure here leaves nothing running.
+      await handOff(inPlace, target, exe, ownerPid, reopen: reopen);
     } catch (_) {
       await _delete(staged);
       await _delete(inPlace);
       rethrow;
     }
-    await handOff(inPlace, target, exe, ownerPid, reopen: reopen);
   }
 
   /// Start a detached helper that waits for [processId] to exit, copies
@@ -1049,7 +1078,7 @@ abstract final class AppImageUpdate {
     );
     try {
       cancel?.check();
-      await download.copy(staged.path);
+      await _copyFile(download, staged.path, cancel);
       cancel?.check();
       // On disk before it takes the AppImage's name: a power loss after the
       // rename must not leave a name pointing at data that never landed.
