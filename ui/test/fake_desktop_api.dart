@@ -261,6 +261,7 @@ class FakeDesktopApi with FakeComputerUse implements DesktopApiClient {
     bool remember = false,
     bool autoStart = false,
     bool background = false,
+    bool paired = false,
   }) async {
     _log('host_start', {
       'service': service,
@@ -271,6 +272,7 @@ class FakeDesktopApi with FakeComputerUse implements DesktopApiClient {
       'remember': remember,
       'auto_start': autoStart,
       'background': background,
+      if (paired) 'paired': true,
     });
     if (background) {
       _configureBackground(
@@ -290,7 +292,8 @@ class FakeDesktopApi with FakeComputerUse implements DesktopApiClient {
             'its invitation',
       );
     }
-    _startLocal(service, displayId, allowControl);
+    paired = paired || (remember && trust.saved?.paired == true);
+    _startLocal(service, displayId, allowControl, paired: paired);
     if (remember) {
       trust = DesktopTrust(
         supported: true,
@@ -303,6 +306,7 @@ class FakeDesktopApi with FakeComputerUse implements DesktopApiClient {
           relayOnly: relayOnly,
           privileged: privileged,
           autoStart: autoStart,
+          paired: paired,
           invitation: localInvitation,
         ),
       );
@@ -310,8 +314,14 @@ class FakeDesktopApi with FakeComputerUse implements DesktopApiClient {
     return localInvitation;
   }
 
-  void _startLocal(String service, int displayId, bool allowControl) => _set(
+  void _startLocal(
+    String service,
+    int displayId,
+    bool allowControl, {
+    bool paired = false,
+  }) => _set(
     host: () => DesktopHostStatus(
+      paired: paired,
       controlAllowed: allowControl,
       display: DesktopDisplay(displayId, 'Display $displayId', 1920, 1080),
       service: service,
@@ -339,6 +349,7 @@ class FakeDesktopApi with FakeComputerUse implements DesktopApiClient {
           relayOnly: saved.relayOnly,
           privileged: saved.privileged,
           background: saved.background,
+          paired: saved.paired,
           invitation: saved.invitation,
         ),
       );
@@ -472,7 +483,12 @@ class FakeDesktopApi with FakeComputerUse implements DesktopApiClient {
     if (saved == null) {
       throw const DesktopCallException('IO', 'nothing is remembered');
     }
-    _startLocal(saved.service, saved.displayId, saved.allowControl);
+    _startLocal(
+      saved.service,
+      saved.displayId,
+      saved.allowControl,
+      paired: saved.paired,
+    );
     return localInvitation;
   }
 

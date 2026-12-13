@@ -40,14 +40,20 @@ impl Saved {
                 && old.options.settings.service == options.settings.service
                 && namespace(&old.options).is_ok_and(|old| old == key_id)
         });
+        // A new scope needs a new secret. Preserve the same owner's choice
+        // to keep ordinary links view-only, even on a legacy import.
+        let paired =
+            previous.is_some_and(|old| old.owner_sid == owner_sid && old.identity.is_paired());
         let identity = if same_identity {
             previous
                 .ok_or_else(|| error("Missing previous background identity"))?
                 .identity
                 .clone()
-        } else if let Some(identity) = imported {
+        } else if let Some(identity) = imported.filter(|id| !paired || id.is_paired()) {
             identity.acceptor()?;
             identity
+        } else if paired {
+            HostIdentity::generate_paired()?
         } else {
             HostIdentity::generate()?
         };

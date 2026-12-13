@@ -39,7 +39,13 @@ fn state(saved: Saved) -> Supervisor {
 
 #[test]
 fn machine_storage_protects_grants_and_preserves_namespace_identity() {
-    let original = Saved::prepare(options(), "owner-one", None, None).unwrap();
+    let original = Saved::prepare(
+        options(),
+        "owner-one",
+        None,
+        Some(crate::HostIdentity::generate_paired().unwrap()),
+    )
+    .unwrap();
     let original_secret = original.identity.encode_secret().unwrap();
     let plaintext = serde_json::to_vec(&original).unwrap();
     let cipher = protect(&plaintext, true).unwrap();
@@ -61,6 +67,7 @@ fn machine_storage_protects_grants_and_preserves_namespace_identity() {
     another_namespace.credential =
         pb_mapper_core::checksum::encode_temporary_credential(9, &[7; 32]);
     let replaced = Saved::prepare(another_namespace, "owner-one", Some(&original), None).unwrap();
+    assert!(replaced.identity.is_paired());
     assert_ne!(replaced.identity.encode_secret().unwrap(), original_secret);
     let changed_owner = Saved::prepare(options(), "owner-two", Some(&original), None).unwrap();
     assert_ne!(

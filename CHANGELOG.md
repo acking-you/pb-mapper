@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Keep separate roles when moving a share to another relay or switching from the Windows service to the app. Issue new invitations after the move. Ordinary links still grant viewing only.
+
 - Install the standalone local gateway with `cargo install pb-mapper-computer-cli --locked` and run `pb-mapper-computer gateway`.
 
 - Render transparent pointer overlays locally with the Rust or Node SDK. Choose whether to show your own pointer, labels, coordinates and action hints. Full-display pictures include the display ID.

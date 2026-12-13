@@ -16,8 +16,8 @@ import 'package:pb_mapper_ui/src/theme/app_icons.dart';
 import 'package:pb_mapper_ui/src/theme/app_theme.dart';
 import 'package:pb_mapper_ui/src/widgets/surfaces.dart';
 
-/// Adds a computer for agents by its invitation: an agent's `pbc1`, or a
-/// remote desktop's `pbd1`, which is read first so the computer it names
+/// Adds a computer with a native `pbc1`, scoped agent `pba1` or desktop
+/// `pbd1` invitation. The last two are read first so the computer's name
 /// shows before anything is added. The panel opens over the app's scope, so
 /// it is handed the stores.
 Future<void> showAddAgentComputer(BuildContext context) {
@@ -104,7 +104,7 @@ class _AddAgentComputerPanelState extends State<AddAgentComputerPanel> {
     });
   }
 
-  /// An agent's invitation is taken as it is; anything else is asked of
+  /// A native invitation is taken as it is. Other formats are checked by
   /// Rust, which reads a remote desktop's and names a setup string.
   Future<void> _recognise(String text) async {
     final serial = ++_serial;
@@ -130,10 +130,11 @@ class _AddAgentComputerPanelState extends State<AddAgentComputerPanel> {
     }
     try {
       final info = await widget.desktop.inspectInvitation(invitation);
-      if (info.format == DesktopInvitationFormat.owner) {
-        throw const DesktopCallException('ACCESS_DENIED');
-      }
       if (!mounted || serial != _serial) return;
+      if (info.format == DesktopInvitationFormat.owner) {
+        setState(() => _error = l10n.agentsAddOwner);
+        return;
+      }
       _field.clear();
       setState(() {
         _kind = _Kind.desktop;
@@ -242,6 +243,9 @@ class _AddAgentComputerPanelState extends State<AddAgentComputerPanel> {
                 Text(
                   switch (kind) {
                     _Kind.computer => l10n.agentsAddKindComputer,
+                    _Kind.desktop
+                        when info?.format == DesktopInvitationFormat.agent =>
+                      l10n.agentsAddKindPaired(info!.service),
                     _Kind.desktop => l10n.agentsAddKindDesktop(
                       info?.service ?? '',
                     ),

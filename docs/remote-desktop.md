@@ -578,14 +578,18 @@ invitations**. Confirming replaces the old identity and disconnects current
 sessions. The usual `pbd1.` invitation then allows viewing only. Give a
 trusted person an owner invitation (`pbo1.`) through the computer's sharing
 card. Give the controller an agent invitation (`pba1.`) through the same
-card. Only the serving computer can issue them. An owner opens the invitation
-in the desktop viewer. An agent adds its invitation in Computer Use. Each is
+card. An owner opens the invitation in the desktop viewer. An agent adds its invitation in Computer Use. Each is
 a bearer secret, so send it privately. The host stores only digests of
 temporary grants in memory. They expire after one hour and never survive
 a sharing restart, making the host view-only, or ending all sessions.
 There are at most four owner grants. Each agent invitation reserves one
 place until it is revoked, expires or the host stops. Give each agent a
 different invitation even when they run on the same computer.
+
+Switching from Windows background sharing to sharing in the app, or moving
+the share to a new relay or namespace, replaces the invitations and keeps
+the separate roles. Issue fresh owner and agent invitations. The new
+ordinary invitation still allows viewing only.
 
 Open **Operators and limits** in the local sharing or AI agents panel.
 The total defaults to 4 (range 1–8), with separate ceilings of 4 people

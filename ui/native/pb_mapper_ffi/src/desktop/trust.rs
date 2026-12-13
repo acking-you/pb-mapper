@@ -53,6 +53,28 @@ pub(super) struct Saved {
     display_device: Option<String>,
 }
 impl Saved {
+    /// A scope change rotates the credentials while keeping ordinary
+    /// invitations view-only once the owner has chosen separate grants.
+    /// Without a reusable identity or a policy to keep, let the target
+    /// platform create its own fresh identity.
+    pub fn for_service(
+        scope: &Scope,
+        service: &str,
+        previous: Option<&Self>,
+        require_paired: bool,
+    ) -> Result<Option<HostIdentity>, CtlError> {
+        if let Some(saved) = previous.filter(|saved| {
+            saved.matches(scope)
+                && saved.settings.service == service
+                && (!require_paired || saved.identity().is_paired())
+        }) {
+            Ok(Some(saved.identity().clone()))
+        } else if require_paired || previous.is_some_and(|s| s.identity().is_paired()) {
+            HostIdentity::generate_paired().map(Some).map_err(err)
+        } else {
+            Ok(None)
+        }
+    }
     #[cfg(windows)]
     pub fn for_background(
         scope: &Scope,
@@ -67,10 +89,8 @@ impl Saved {
         }
         let identity = if let Some(identity) = live_identity {
             identity.clone()
-        } else if let Some(saved) =
-            previous.filter(|saved| saved.matches(scope) && saved.settings.service == service)
-        {
-            saved.identity().clone()
+        } else if let Some(identity) = Self::for_service(scope, &service, previous, false)? {
+            identity
         } else {
             HostIdentity::generate().map_err(err)?
         };
@@ -114,7 +134,7 @@ impl Saved {
         json!({"relay": self.scope.relay, "service": self.settings.service, "display_id": self.settings.display_id,
             "allow_control": self.settings.allow_control, "relay_only": self.settings.relay_only,
             "privileged": self.settings.privileged, "auto_start": self.settings.auto_start,
-            "background": self.settings.background, "invitation": invitation})
+            "background": self.settings.background, "paired": self.identity.is_paired(), "invitation": invitation})
     }
 }
 impl From<Remembered<Settings>> for Saved {
@@ -315,7 +335,7 @@ mod tests {
             relay: "relay:7666".into(),
             namespace: 1,
         };
-        let identity = HostIdentity::generate().unwrap();
+        let identity = HostIdentity::generate_paired().unwrap();
         let pending = Saved::for_background(
             &scope,
             "desktop:handoff".into(),
@@ -369,6 +389,7 @@ mod tests {
             None,
         )
         .unwrap();
+        assert!(different.identity().is_paired());
         assert_ne!(
             different.identity().encode_secret().unwrap(),
             identity.encode_secret().unwrap()
