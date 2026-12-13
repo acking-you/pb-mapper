@@ -30,15 +30,7 @@ use pb_mapper_protocol::{
     direct::*,
     forward::{ByteMeter, StreamForward},
 };
-use std::{
-    io,
-    net::SocketAddr,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
-};
+use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
     sync::{Mutex, OnceCell},
     time::Instant,
@@ -91,7 +83,7 @@ pub(crate) struct Consumer {
     /// `Some` when `pauses` are the client's: whether this consumer's
     /// fallback said the path will not punch, which pauses direct once the
     /// relay carries the connection.
-    unpunchable: Option<AtomicBool>,
+    unpunchable: Option<parking_lot::Mutex<Option<u64>>>,
     policy: crate::direct_policy::DirectPolicy,
 }
 impl Consumer {
@@ -109,9 +101,10 @@ impl Consumer {
         policy: crate::direct_policy::DirectPolicy,
         scope: PauseScope,
     ) -> Arc<Self> {
+        remote.watch_direct();
         let (pauses, unpunchable) = match scope {
             PauseScope::Own => (SharedPauses::default(), None),
-            PauseScope::Client(pauses) => (pauses, Some(AtomicBool::new(false))),
+            PauseScope::Client(pauses) => (pauses, Some(parking_lot::Mutex::new(None))),
         };
         let control = Arc::new(Mutex::new(None::<Arc<Control>>));
         let reports = Arc::new(reports::Latest::default());
@@ -141,10 +134,24 @@ impl Consumer {
             policy,
         })
     }
+    pub(crate) fn generation(&self) -> u64 {
+        #[cfg(test)]
+        if let Some(epoch) = self.network.get().and_then(|network| network.fixed_epoch()) {
+            return epoch;
+        }
+        self.remote.direct_generation()
+    }
+    pub(crate) async fn direct_changed(&self, since: u64) {
+        #[cfg(test)]
+        if let Some(network) = self.network.get().filter(|n| n.fixed_epoch().is_some()) {
+            return network.exits.changed(since).await;
+        }
+        self.remote.direct_changed(since).await;
+    }
     /// The pauses as they stand on the relay's network now.
     fn pauses(&self) -> MutexGuard<'_, Pauses> {
         let mut pauses = self.pauses.lock();
-        pauses.on_network(self.remote.network_generation());
+        pauses.on_network(self.generation());
         pauses
     }
     fn cooldown(&self) -> MappedMutexGuard<'_, Cooldown> {
@@ -156,15 +163,24 @@ impl Consumer {
     /// A setup that asked for TCP took `took`, or the relay: note why TCP
     /// was missed, pausing it when the miss cost the head start, or clear
     /// the pause when TCP carried it.
-    fn tcp_settled(&self, missed: Option<LanTcpMiss>, took: Option<DirectTransport>) {
+    fn tcp_settled(
+        &self,
+        missed: Option<LanTcpMiss>,
+        took: Option<DirectTransport>,
+        generation: u64,
+    ) {
+        let mut tcp = self.tcp_cooldown();
+        if generation != self.generation() {
+            return;
+        }
         match missed {
             Some(miss) => {
                 self.diagnostics.lan_tcp_missed(miss, took);
                 if tcp::Race::costly(miss) {
-                    self.tcp_cooldown().back_off(Instant::now());
+                    tcp.back_off(Instant::now());
                 }
             }
-            None if took == Some(DirectTransport::Tcp) => self.tcp_cooldown().clear(),
+            None if took == Some(DirectTransport::Tcp) => tcp.clear(),
             None => {}
         }
     }
@@ -192,20 +208,27 @@ impl Consumer {
         }
     }
     /// Pause direct after a fallback, and say until when.
-    fn back_off(&self) {
+    fn back_off(&self, generation: u64) {
         let mut cooldown = self.cooldown();
-        cooldown.back_off(Instant::now());
+        if generation != self.generation() {
+            return;
+        }
+        let now = Instant::now();
+        if !cooldown.active(now) {
+            cooldown.origin = self.diagnostics.attempt_id();
+        }
+        cooldown.back_off(now);
         self.diagnostics.direct_cooldown(cooldown.until());
     }
     /// A setup fell back, saying `says` of the path. A listener's own
     /// pauses take every fallback at once; a client's, only one that says
     /// the path will not punch, once the relay carries it.
-    fn fell_back(&self, says: Says) {
+    fn fell_back(&self, says: Says, generation: u64) {
         match &self.unpunchable {
-            None => self.back_off(),
+            None => self.back_off(generation),
             Some(unpunchable) => {
                 if says == Says::Unpunchable {
-                    unpunchable.store(true, Ordering::Relaxed);
+                    *unpunchable.lock() = Some(generation);
                 }
             }
         }
@@ -214,19 +237,19 @@ impl Consumer {
     /// fallback said the path will not punch, pause direct for its client's
     /// next calls to the service.
     pub fn relay_carried(&self) {
-        if self
+        if let Some(generation) = self
             .unpunchable
             .as_ref()
-            .is_some_and(|unpunchable| unpunchable.swap(false, Ordering::Relaxed))
+            .and_then(|slot| slot.lock().take())
         {
-            self.back_off();
+            self.back_off(generation);
         }
     }
     fn clear_cooldown(&self) {
         self.cooldown().clear();
         self.diagnostics.direct_cooldown(None);
     }
-    async fn control(&self, key: &str) -> io::Result<Option<Arc<Control>>> {
+    async fn control(&self, key: &str, generation: u64) -> io::Result<Option<Arc<Control>>> {
         let mut slot = self.control.lock().await;
         if let Some(control) = slot.as_ref().filter(|c| c.alive()) {
             return Ok(Some(control.clone()));
@@ -256,7 +279,7 @@ impl Consumer {
             tracing::debug!(service = %key, "relay does not offer direct");
             *slot = None;
             // Set before the lock is released, so no queued setup repeats the query.
-            self.fell_back(Says::Unpunchable);
+            self.fell_back(Says::Unpunchable, generation);
             return Ok(None);
         };
         if capability.version != DIRECT_VERSION {
@@ -264,7 +287,7 @@ impl Consumer {
                 version = capability.version,
                 "unsupported direct coordination version"
             );
-            self.fell_back(Says::Unpunchable);
+            self.fell_back(Says::Unpunchable, generation);
             return Ok(None);
         }
         let control = Control::connect(&self.remote, self.credential, self.namespace).await?;
@@ -288,15 +311,15 @@ impl Consumer {
         key: &str,
         deadline: Instant,
     ) -> io::Result<Option<Prepared>> {
-        match self.setup(key, deadline).await? {
+        let generation = self.generation();
+        match self.setup(key, deadline, generation).await? {
             Ok(prepared) => Ok(Some(prepared)),
             // A recent fallback says this path will not punch: take the
             // ordinary relay path without spending the connection's setup
             // budget on it. The fallback may have been another connection's,
             // so say until when.
-            Err(Missed::Paused(until)) => {
-                self.diagnostics.direct_cooldown(Some(until));
-                self.diagnostics.cooldown_skip();
+            Err(Missed::Paused(until, origin)) => {
+                self.diagnostics.cooldown_skip(until, origin);
                 Ok(None)
             }
             Err(Missed::Negotiation {
@@ -306,7 +329,7 @@ impl Consumer {
             }) => {
                 tracing::info!(event = "session_path_selected", path = "relay", service = %key, reason = reason.as_str());
                 attempt.fell_back(reason);
-                self.fell_back(says);
+                self.fell_back(says, generation);
                 Ok(None)
             }
             Err(Missed::Unreachable(granted)) => {
@@ -317,7 +340,7 @@ impl Consumer {
                     attempt,
                 } = *granted;
                 attempt.fell_back(FallbackReason::Unreachable);
-                self.fell_back(Says::Unpunchable);
+                self.fell_back(Says::Unpunchable, generation);
                 let relayed = self.relay(key, &control, grant, &mut pending).await?;
                 self.relay_carried();
                 Ok(Some(relayed))
@@ -333,13 +356,14 @@ impl Consumer {
         key: &str,
         deadline: Instant,
     ) -> Result<Prepared, DirectOnly> {
-        let missed = match self.setup(key, deadline).await {
+        let generation = self.generation();
+        let missed = match self.setup(key, deadline, generation).await {
             Ok(Ok(prepared)) => return Ok(prepared),
             Ok(Err(missed)) => missed,
             Err(error) => return Err(DirectOnly::Io(error)),
         };
         let (reason, says) = match missed {
-            Missed::Paused(until) => return Err(DirectOnly::Paused(until)),
+            Missed::Paused(until, _) => return Err(DirectOnly::Paused(until)),
             Missed::Negotiation {
                 reason: FallbackReason::NotOffered,
                 ..
@@ -350,7 +374,7 @@ impl Consumer {
         };
         tracing::info!(event = "direct_only_failed", service = %key, reason = reason.as_str());
         if says == Says::Unpunchable {
-            self.back_off();
+            self.back_off(generation);
         }
         let until = self
             .cooldown()
@@ -364,13 +388,13 @@ impl Consumer {
         self: &Arc<Self>,
         key: &str,
         deadline: Instant,
+        generation: u64,
     ) -> io::Result<Result<Prepared, Missed>> {
-        if let Some(until) = self
-            .cooldown()
-            .until()
-            .filter(|until| Instant::now() < *until)
         {
-            return Ok(Err(Missed::Paused(until)));
+            let cooldown = self.cooldown();
+            if let Some(until) = cooldown.until().filter(|until| Instant::now() < *until) {
+                return Ok(Err(Missed::Paused(until, cooldown.origin)));
+            }
         }
         // Before a grant arrives no endpoint can have committed, so a failed
         // capability/control/discovery attempt can use the ordinary relay path.
@@ -379,7 +403,7 @@ impl Consumer {
         // TCP within a LAN is asked for, unless a recent miss paused it.
         let ask_tcp = self.policy.lan_transport == LanTransport::Tcp
             && !self.tcp_cooldown().active(Instant::now());
-        let negotiation = self.negotiate(key, ask_tcp, &mut attempt, &mut timings);
+        let negotiation = self.negotiate(key, ask_tcp, &mut attempt, &mut timings, generation);
         let negotiated = match tokio::time::timeout_at(
             deadline.min(Instant::now() + NEGOTIATION_BUDGET),
             negotiation,
@@ -447,7 +471,7 @@ impl Consumer {
             failed => {
                 tracing::debug!(reason = ?failed.as_ref().map(|r| r.as_ref().map(|_| ())), "direct attempt failed before commit");
                 lan_missed(&self.diagnostics, &lan, None);
-                self.tcp_settled(tcp_missed, None);
+                self.tcp_settled(tcp_missed, None, generation);
                 network.punching_failed();
                 return Ok(Err(Missed::Unreachable(Box::new(Granted {
                     control,
@@ -487,9 +511,15 @@ impl Consumer {
         if link.kind != LinkKind::Lan {
             lan_missed(&self.diagnostics, &lan, Some(link.kind));
         }
-        self.tcp_settled(tcp_missed, Some(link.transport));
+        self.tcp_settled(tcp_missed, Some(link.transport), generation);
         attempt.established(setup, link.kind);
-        self.clear_cooldown();
+        {
+            let mut cooldown = self.cooldown();
+            if generation == self.generation() {
+                cooldown.clear();
+                self.diagnostics.direct_cooldown(None);
+            }
+        }
         log_path(key, &link);
         Ok(Ok(Prepared {
             path: DataPath::Direct {
@@ -511,9 +541,10 @@ impl Consumer {
         ask_tcp: bool,
         attempt: &mut DirectAttemptGuard,
         timings: &mut SetupTimings,
+        generation: u64,
     ) -> io::Result<Option<Negotiated>> {
         let stage = Instant::now();
-        let Some(control) = self.control(key).await? else {
+        let Some(control) = self.control(key, generation).await? else {
             return Ok(None);
         };
         let network = self
@@ -605,7 +636,7 @@ type Negotiated = (Arc<Control>, Arc<Network>, Discovered, SessionGrant);
 /// what the relay needs to take over.
 enum Missed {
     /// Direct is paused until then, after a recent fallback.
-    Paused(Instant),
+    Paused(Instant, Option<crate::diagnostics::AttemptId>),
     /// No grant: direct was not offered, or negotiating failed or ran past
     /// its budget.
     Negotiation {

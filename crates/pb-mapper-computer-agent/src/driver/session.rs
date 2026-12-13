@@ -11,6 +11,11 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 impl Driver {
+    /// A local read. In particular, this does not renew the idle lease.
+    pub fn session_state(&self) -> pb_mapper_computer_sessions::SessionState {
+        self.sessions.snapshot()
+    }
+
     /// Whether it holds a live connection now: to the computer service, or
     /// a remote desktop session that has not stopped. Making a driver
     /// connects nothing, and one being connected is not connected yet.
@@ -54,6 +59,7 @@ impl Driver {
             link.close().await;
             return Err(let_go());
         };
+        self.sessions.desktop(&link.viewer, true);
         if let Some(stopped) = replaced {
             stopped.close().await;
         }
@@ -116,7 +122,12 @@ impl Driver {
         if let Some(remote) = &self.remote {
             remote.close();
         }
-        let link = self.state().link.take();
+        let link = {
+            let mut state = self.state();
+            state.captures.clear();
+            state.elements.clear();
+            state.link.take()
+        };
         if let Some(link) = link {
             link.close().await;
         }

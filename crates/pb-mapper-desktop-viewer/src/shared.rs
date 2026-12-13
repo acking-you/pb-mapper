@@ -9,6 +9,7 @@ pub(super) struct ViewerStateSlot {
     pub(super) quality: QualityPreset,
     /// The last host `State`.
     pub(super) host: Option<StateRecord>,
+    pub(super) network: ViewerNetwork,
     pub(super) route: Option<Route>,
     /// The direct link under `route`, as of the last path sample.
     pub(super) link: Option<ViewerLink>,
@@ -302,6 +303,7 @@ pub(super) fn current_status(shared: &ViewerShared, sink: &VideoSink) -> ViewerS
         Some(Route::RelayQuic) => ("relay", Some("quic")),
         None => ("", None),
     };
+    stats.network = state.network;
     stats.path = path.into();
     stats.relay_transport = relay_transport.map(Into::into);
     stats.preset = state.quality;

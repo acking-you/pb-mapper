@@ -816,6 +816,14 @@ class DesktopStore {
       restarting: _restarting,
       background: configuredBackground,
       held: configuredBackground && background!.held,
+      backgroundControl:
+          configuredBackground &&
+              background!.enabled &&
+              !background.held &&
+              background.matchesRelay &&
+              host == null
+          ? backgroundHost?.controlAllowed
+          : null,
       controlAllowed:
           host?.controlAllowed ??
           backgroundHost?.controlAllowed ??

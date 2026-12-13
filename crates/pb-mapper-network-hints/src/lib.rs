@@ -23,9 +23,19 @@ use tokio_util::task::AbortOnDropHandle;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod routes;
 
+// The fixed interface source can feed the same comparison on any OS.
+#[doc(hidden)]
+pub mod egress;
+#[cfg(windows)]
+mod windows_routes;
+
 /// The hints, and the watcher that raises them.
 pub struct NetworkHints {
     changes: watch::Sender<u64>,
+    #[cfg(windows)]
+    egress: Arc<egress::Egress>,
+    #[cfg(windows)]
+    routes: Mutex<Option<AbortOnDropHandle<()>>>,
     task: Mutex<Option<AbortOnDropHandle<()>>>,
     /// When [`Self::notify`] last raised a hint. On the process clock, not
     /// tokio's: the shared hints serve every runtime in the process, and a
@@ -38,6 +48,10 @@ impl NetworkHints {
         let (changes, _) = watch::channel(0);
         Arc::new(Self {
             changes,
+            #[cfg(windows)]
+            egress: Arc::default(),
+            #[cfg(windows)]
+            routes: Mutex::new(None),
             task: Mutex::new(None),
             last_manual_hint: Mutex::new(None),
         })
@@ -83,6 +97,53 @@ impl NetworkHints {
     pub fn generation(&self) -> u64 {
         *self.changes.borrow()
     }
+    /// Start observing changes to the effective default exits for direct
+    /// setups. Relay-only consumers do not need a route watcher.
+    pub fn watch_direct(&self) {
+        #[cfg(windows)]
+        {
+            let mut slot = self.routes.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.as_ref().is_some_and(|task| !task.is_finished()) {
+                return;
+            }
+            let egress = self.egress.clone();
+            *slot = Some(AbortOnDropHandle::new(tokio::spawn(async move {
+                if let Err(error) = windows_routes::watch(egress).await {
+                    tracing::debug!(target: "pb_mapper_client::network", %error, "route hints unavailable");
+                }
+            })));
+        }
+    }
+
+    /// The epoch of candidate discovery and punch cooldowns. A route
+    /// change alone never wakes the address subscription, so no relay
+    /// pool, live session or DNS lookup is torn down for it.
+    pub fn direct_generation(&self) -> u64 {
+        let generation = self.generation();
+        #[cfg(windows)]
+        let generation = generation.wrapping_add(self.egress.generation());
+        generation
+    }
+
+    /// Wait for the address set or the effective exit to change since a
+    /// direct attempt. Subscribe first so a change as the attempt finished
+    /// cannot leave the standby sleeping on the old network's cooldown.
+    pub async fn direct_changed(&self, since: u64) {
+        let mut changes = self.subscribe();
+        #[cfg(windows)]
+        let exit = self.egress.generation();
+        if self.direct_generation() != since {
+            return;
+        }
+        #[cfg(windows)]
+        tokio::select! {
+            _ = changes.changed() => {}
+            () = self.egress.changed(exit) => {}
+        }
+        #[cfg(not(windows))]
+        let _ = changes.changed().await;
+    }
+
     /// Raise a hint as an address change would, at most once every 250 ms.
     pub fn notify(&self) {
         let mut last = self
@@ -168,6 +229,14 @@ struct Debounce {
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 impl Debounce {
+    /// A route burst needs only the trailing read. An immediate read
+    /// could see the gap between deleting the old route and adding its replacement.
+    #[cfg(windows)]
+    fn hold(&mut self, now: Instant) {
+        self.last_hint = Some(now);
+        self.held = true;
+    }
+
     /// An address changed at `now`: whether to raise a hint for it now.
     fn changed(&mut self, now: Instant) -> bool {
         if self

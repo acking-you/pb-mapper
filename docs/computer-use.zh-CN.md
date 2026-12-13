@@ -5,6 +5,10 @@
 `pb-mapper-computer` 把这些统一成一个 pb-mapper 服务：沿用 pb-mapper 的 LAN → 直连打洞 → relay
 路径，以及远程桌面已有的证书钉扎与令牌；原生能力失败时自动回退到远程桌面会话。
 
+在应用中，已保存电脑的「仅中继」也适用于 Agent、主动检查和预览，包括原生服务与桌面回退。
+更改选路会关闭这台电脑原有的 Agent 连接并作废旧截图。仅更名不影响连接。
+仅为 Agent 添加的电脑继续沿用全局设置，已有邀请与 `Fleet::replace` 调用仍可使用。
+
 ## 借鉴 cua 的什么
 
 [trycua/cua](https://github.com/trycua/cua) 的 Cua Driver 与 cua-spacesd 是这一设计的参照，
@@ -127,7 +131,17 @@ claude mcp add win-dev \
   -- pb-mapper-computer mcp
 ```
 
-MCP 工具：`computer_status`、`screenshot`、`click`（像素 / 元素 / 文字）、`move_pointer`、`drag`、
+查询已知状态用 `computer_session_state`，它仅读取本机记录，不建连、不占席、不申请控制，也不延长空闲时间。
+`state=idle` 表示 Agent 没有活动连接。真人查看器可单独出现在 `participants`。
+每项的 `source` 区分真人、Agent 桌面和原生连接，`path` 和 `transport` 分别为实际网络路径和传输协议。
+`direct.reason` 记录失败，`direct.skipped` 区分策略、冷却和主备切换，`origin` 指向引发冷却的尝试。
+Windows 默认出口的接口或下一跳改变后，下次直连会重新发现候选并清除旧冷却，已建立的中继保持在线。
+`local_loopback` 仅记录非本地连接的本地端点为回环。局域网 TCP 绑定地址不可用单独记录，不推断 NAT 或代理软件。
+热备单列在 `standby`。只保存最近 64 次观察到的变化，`gap` 表示历史不完整。
+`observed_at` 是 Unix 毫秒时间，`age_ms` 是采样后经过的毫秒数。详情页最多每秒刷新一次。
+`computer_status` 仍会主动访问原生服务，有桌面邀请时还会入房。
+
+MCP 工具：`computer_session_state`、`computer_status`、`screenshot`、`click`（像素 / 元素 / 文字）、`move_pointer`、`drag`、
 `scroll`、`type_text`、`press_keys`（`"primary+s"` 在 macOS 为 Cmd、Windows 为 Ctrl）、`ui_tree`、
 `ui_action`、`find_text`、`list_windows`、`focus_window`、`launch`、`run_command`、`start_job`、
 `job`、`read_file`、`write_file`、`list_dir`、`wait`。动作可带 `screenshot: true`，同一次调用里拿到
@@ -155,7 +169,8 @@ ssh -o ProxyCommand='pb-mapper-computer proxy --port 22' user@win-dev
 | `POST /mcp` | MCP Streamable HTTP：每个 POST 一条 JSON-RPC 消息，JSON 应答（通知回 202）；`initialize` 发 `Mcp-Session-Id`，`DELETE /mcp` 结束会话；没有事件流，`GET /mcp` 回 405。每个工具多一个必填的 `computer`（id 或名字），另有 `list_computers`；按像素的点击、移动、拖拽、滚动必须带 `capture` |
 | `GET /v1/computers`、`GET /v1/tools` | 电脑列表；工具的 schema（不含 `computer`，按像素操作的工具要求 `capture`） |
 | `POST /v1/computers/{id}/tools/{tool}` | 请求体就是该 MCP 工具的参数；成功 `{"ok":true,"result","text","images":[{"mime","data"}]}`，失败 `{"ok":false,"error":{"kind","message"}}`，HTTP 状态随 kind（`invalid_request` 400、`not_found` 404、`stale` 409、`unreachable` 502……） |
-| `POST /v1/computers/{id}/check` | 两条路径各自是否可用 |
+| `GET /v1/computers/{id}/session-state` | 只读会话快照，和 MCP 的 `computer_session_state` 相同 |
+| `POST /v1/computers/{id}/check` | 主动测试原生服务和桌面，可能临时占用查看席位 |
 | `GET /health` | 不需要令牌 |
 
 安全：只监听本机回环地址（127.0.0.1 与 ::1 的同一端口，两者都占住，别的进程无法在 ::1 上冒充它截走
@@ -191,12 +206,14 @@ Android 上只有“让 agent 使用这部手机”，见下一节；iOS 上 sta
 界面上，这些开关不在远程桌面页上：点页面标题栏末端代表本机的圆形按钮，再点绕它展开的 **AI 代理**，
 打开的面板里是下面这几张卡片（iOS 上没有这一项）：
 
-- **让 agent 使用本机**（macOS、Windows）：computer 服务与 App 自己的桌面共享同一身份、证书与令牌，
+- **启用 Agent 原生工具**（macOS、Windows）：computer 服务与 App 自己的桌面共享同一身份、证书与令牌，
   名为 `computer:<name>`，只在 App 以“允许控制”共享桌面时运行，随它启停；改为只看、停止共享或
   交给 Windows 后台服务时随之停止，`blocked` 说明原因。邀请 `pbc1.` 内含桌面的 `pbd1.`。命令与文件
   各自单独开启，默认关闭。因为两者共用令牌，持有这台电脑远程桌面邀请（`pbd1.`）的人同样能连上它的
   computer 服务，开启命令或文件后也同样能用，而且不会显示为远程查看者：只在信任所有持有邀请的人时
-  开启。Windows 上由后台服务共享时，需先撤销后台服务的授权、改由 App 共享（邀请随之更换）。
+  开启。Windows 后台服务共享时，Agent 仍可凭桌面邀请看截图，在允许控制时申请键鼠操控。
+  “仅观看”表示没有输入权限。只有原生工具需要改由 App 共享，这会撤销原邀请并生成新邀请。
+  关闭原生工具开关不影响桌面邀请，有需要请在桌面共享中另行停止共享或撤销授权。
 - **网关**：默认端口 47391，打开时先监听成功再保存；令牌持久化在只有本用户可读的文件里，可重置。
   端口被其他程序占用时回 `ADDRESS_IN_USE`；若不认识占用端口的程序，应同时重置令牌（agent 可能
   已把令牌发给了它）。

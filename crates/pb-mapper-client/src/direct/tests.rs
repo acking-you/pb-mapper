@@ -198,6 +198,7 @@ async fn next<T>(
     }
 }
 
+mod egress;
 mod lan;
 mod pauses;
 mod sessions;

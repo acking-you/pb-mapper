@@ -32,12 +32,13 @@ pub use types::{
 /// The SDK version compiled into this process.
 pub const SDK_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub use crate::diagnostics::{
-    AddressFamily, ByteCount, CandidateCounts, CongestionControl, DirectAttempt, DirectLink,
-    DirectStage, EventsLagged, FallbackReason, InterfaceTier, LanCounts, LanEvidence, LanTcpMiss,
-    LinkKind, LinkSample, LinkStats, LinkVia, PathDiagnostics, PathTraffic, PortMappingDiagnostics,
-    PortMappingProtocol, PortMappingStage, PortMappingStatus, RecoveryFailure, RecoveryPhase,
-    RelayHealth, SessionCounts, SetupTimings, StunOutcome, TunnelDiagnostics, TunnelEvent,
-    TunnelEventKind, TunnelEvents, TunnelMetrics, TunnelMetricsStream,
+    AddressFamily, AttemptId, ByteCount, CandidateCounts, CongestionControl, DirectAttempt,
+    DirectDecision, DirectLink, DirectStage, EventsLagged, FallbackReason, InterfaceTier,
+    LanCounts, LanEvidence, LanTcpMiss, LinkKind, LinkSample, LinkStats, LinkVia, PathDiagnostics,
+    PathSnapshot, PathTraffic, PortMappingDiagnostics, PortMappingProtocol, PortMappingStage,
+    PortMappingStatus, RecoveryFailure, RecoveryPhase, RelayHealth, SessionCounts, SetupTimings,
+    StunOutcome, TunnelDiagnostics, TunnelEvent, TunnelEventKind, TunnelEvents, TunnelMetrics,
+    TunnelMetricsStream,
 };
 pub use pb_mapper_protocol::direct::{
     DirectTransport, LinkSummary, ObservedReport, SessionObservation, SessionPath, SessionState,

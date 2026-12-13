@@ -13,14 +13,17 @@
 //! fleet directly, to test a computer or preview it.
 
 use bytes::Bytes;
-use pb_mapper_client::sdk::{Client, ConnectOptions};
+use pb_mapper_client::sdk::{Client, ConnectOptions, PathPolicy};
 pub use pb_mapper_computer_agent::Tier;
 use pb_mapper_computer_agent::{Driver, Via};
 use pb_mapper_computer_proto::{
     ComputerInvitation, Failure, FailureKind, HostInfo, ImageFormat, ScreenshotRequest,
     service_beside,
 };
+pub use pb_mapper_computer_sessions::SessionState;
+use pb_mapper_computer_sessions::Sessions;
 use pb_mapper_desktop_proto::Invitation;
+use pb_mapper_desktop_viewer::Viewer;
 use serde::Serialize;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -107,16 +110,26 @@ impl Computer {
     /// A driver that tries its computer service, the one its desktop
     /// implies when only that is known, then its remote desktop. An implied
     /// service that refuses is not this desktop's, and the desktop serves.
-    fn driver(&self, relay: &Relay) -> Result<Driver, Failure> {
+    fn driver(
+        &self,
+        relay: &Relay,
+        policy: PathPolicy,
+        sessions: Sessions,
+    ) -> Result<Driver, Failure> {
+        let mut connect = relay.connect;
+        if policy == PathPolicy::RelayOnly {
+            connect.path = policy;
+        }
         let implied = match (&self.computer, &self.desktop) {
             (None, Some(desktop)) => computer_from_desktop(desktop).ok(),
             _ => None,
         };
-        let driver = Driver::new(
+        let driver = Driver::with_sessions(
             relay.client.clone(),
-            relay.connect,
+            connect,
             self.computer.clone().or_else(|| implied.clone()),
             self.desktop.clone(),
+            sessions,
         )?;
         Ok(if implied.is_some() {
             driver.implied()
@@ -266,7 +279,9 @@ struct Relay {
 }
 
 struct Slot {
+    sessions: Sessions,
     computer: Computer,
+    policy: PathPolicy,
     driver: Option<Arc<Driver>>,
 }
 
@@ -358,6 +373,9 @@ impl Fleet {
         let dropped = {
             let mut state = self.state();
             state.relay = Some(Relay { client, connect });
+            for slot in &mut state.slots {
+                slot.sessions = Sessions::default();
+            }
             take_drivers(&mut state.slots)
         };
         close(dropped).await;
@@ -368,6 +386,9 @@ impl Fleet {
         let dropped = {
             let mut state = self.state();
             state.relay = None;
+            for slot in &mut state.slots {
+                slot.sessions = Sessions::default();
+            }
             take_drivers(&mut state.slots)
         };
         close(dropped).await;
@@ -377,10 +398,24 @@ impl Fleet {
     /// before keeps its driver, with its connections and the captures an
     /// agent points into; any other driver is closed.
     pub async fn replace(&self, computers: Vec<Computer>) {
+        self.replace_with_policies(
+            computers
+                .into_iter()
+                .map(|computer| (computer, PathPolicy::Auto)),
+        )
+        .await;
+    }
+
+    /// As [`Self::replace`], with each computer's own path restriction.
+    /// Either the fleet or the computer can require relay-only service.
+    pub async fn replace_with_policies(
+        &self,
+        computers: impl IntoIterator<Item = (Computer, PathPolicy)>,
+    ) {
         let dropped = {
             let mut state = self.state();
             let mut old = std::mem::take(&mut state.slots);
-            for computer in computers {
+            for (computer, policy) in computers {
                 if state
                     .slots
                     .iter()
@@ -389,11 +424,22 @@ impl Fleet {
                     continue;
                 }
                 let reach = computer.reach();
-                let driver = old
+                let previous = old
                     .iter_mut()
-                    .find(|slot| slot.computer.id == computer.id && slot.computer.reach() == reach)
+                    .find(|slot| slot.computer.id == computer.id && slot.computer.reach() == reach);
+                let sessions = previous
+                    .as_ref()
+                    .map(|slot| slot.sessions.clone())
+                    .unwrap_or_default();
+                let driver = previous
+                    .filter(|slot| slot.policy == policy)
                     .and_then(|slot| slot.driver.take());
-                state.slots.push(Slot { computer, driver });
+                state.slots.push(Slot {
+                    sessions,
+                    computer,
+                    policy,
+                    driver,
+                });
             }
             take_drivers(&mut old)
         };
@@ -413,6 +459,41 @@ impl Fleet {
         };
         close(removed.driver.take().into_iter().collect()).await;
         true
+    }
+
+    /// Register an existing human viewer only for the exact same invitation
+    /// on this relay. Repeated refreshes do not register it twice.
+    pub fn observe_viewer(&self, namespace: u64, invitation: &Invitation, viewer: &Arc<Viewer>) {
+        let target = invitation.encode();
+        let state = self.state();
+        if !state
+            .relay
+            .as_ref()
+            .is_some_and(|r| r.client.credential_namespace() == namespace)
+        {
+            return;
+        }
+        for slot in &state.slots {
+            let desktop = slot.computer.desktop.as_ref().map(Invitation::encode);
+            let embedded = slot
+                .computer
+                .computer
+                .as_ref()
+                .and_then(|c| c.desktop.as_deref());
+            if desktop.as_deref().or(embedded) == Some(&target) {
+                slot.sessions.desktop(viewer, false);
+            }
+        }
+    }
+
+    /// No dial, probe, driver creation, control request or lease renewal.
+    pub fn session_state(&self, computer: &str) -> Result<SessionState, Failure> {
+        let sessions = {
+            let state = self.state();
+            let at = position(&state.slots, computer)?;
+            state.slots[at].sessions.clone()
+        };
+        Ok(sessions.snapshot())
     }
 
     pub fn list(&self) -> Vec<Summary> {
@@ -446,7 +527,11 @@ impl Fleet {
         if let Some(driver) = &slot.driver {
             return Ok(Arc::clone(driver));
         }
-        let driver = Arc::new(slot.computer.driver(&relay.ok_or_else(no_relay)?)?);
+        let driver = Arc::new(slot.computer.driver(
+            &relay.ok_or_else(no_relay)?,
+            slot.policy,
+            slot.sessions.clone(),
+        )?);
         slot.driver = Some(Arc::clone(&driver));
         Ok(driver)
     }
@@ -457,12 +542,12 @@ impl Fleet {
         let state = self.state();
         let at = position(&state.slots, computer)?;
         let relay = state.relay.as_ref().ok_or_else(no_relay)?;
-        state
+        let slot = state
             .slots
             .get(at)
-            .ok_or_else(|| Failure::not_found("the computer left the fleet"))?
-            .computer
-            .driver(relay)
+            .ok_or_else(|| Failure::not_found("the computer left the fleet"))?;
+        slot.computer
+            .driver(relay, slot.policy, Sessions::default())
     }
 
     /// Connect to `computer` both ways and say which path works: the
@@ -569,3 +654,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod sessions;

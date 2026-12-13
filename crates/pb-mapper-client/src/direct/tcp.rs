@@ -366,16 +366,21 @@ pub(super) struct Won {
     pub handshake: Duration,
 }
 
+pub(super) fn connect_failure(error: &io::Error) -> LanTcpMiss {
+    match error.kind() {
+        io::ErrorKind::AddrNotAvailable => LanTcpMiss::LocalAddressUnavailable,
+        io::ErrorKind::TimedOut => LanTcpMiss::TimedOut,
+        _ => LanTcpMiss::Refused,
+    }
+}
+
 /// Dial a provider's TCP address and complete TLS with this end's identity,
 /// trusting only `config`'s one certificate.
 async fn dial(addr: SocketAddr, config: Arc<rustls::ClientConfig>) -> Result<Won, LanTcpMiss> {
     let started = Instant::now();
     let stream = TcpStream::connect(addr).await.map_err(|error| {
         tracing::debug!(%error, %addr, "direct TCP connect failed");
-        match error.kind() {
-            io::ErrorKind::TimedOut => LanTcpMiss::TimedOut,
-            _ => LanTcpMiss::Refused,
-        }
+        connect_failure(&error)
     })?;
     let rtt = started.elapsed();
     configure(&stream);
@@ -519,7 +524,9 @@ impl Race {
     pub fn costly(miss: LanTcpMiss) -> bool {
         match miss {
             LanTcpMiss::Refused | LanTcpMiss::TimedOut | LanTcpMiss::Handshake => true,
-            LanTcpMiss::NotOffered | LanTcpMiss::NoSharedLan => false,
+            LanTcpMiss::NotOffered
+            | LanTcpMiss::NoSharedLan
+            | LanTcpMiss::LocalAddressUnavailable => false,
         }
     }
 }

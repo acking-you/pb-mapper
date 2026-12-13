@@ -26,19 +26,28 @@ pub(super) async fn refresh(handle: &PbMapperHandle) -> bool {
     // Unread for now, the added ones are left out until they are.
     let _ = added::load(handle, &mut added, Attempt::WhenDue).await;
     let remembered = crate::desktop_computers::remembered(handle).await;
-    let mut computers: Vec<Computer> = cu.this.lock().clone().into_iter().collect();
+    let automatic = |computer: Computer| (computer, PathPolicy::Auto);
+    let mut computers: Vec<_> = cu.this.lock().clone().into_iter().map(automatic).collect();
     for remembered in remembered {
-        computers.push(Computer {
-            id: remembered.id,
-            name: remembered.name,
-            source: Source::Remembered,
-            computer: None,
-            desktop: Some(remembered.invitation),
-        });
+        let path = if remembered.relay_only {
+            PathPolicy::RelayOnly
+        } else {
+            PathPolicy::Auto
+        };
+        computers.push((
+            Computer {
+                id: remembered.id,
+                name: remembered.name,
+                source: Source::Remembered,
+                computer: None,
+                desktop: Some(remembered.invitation),
+            },
+            path,
+        ));
     }
-    computers.extend(added.listed());
+    computers.extend(added.listed().map(automatic));
     let before = cu.fleet.list();
-    cu.fleet.replace(computers).await;
+    cu.fleet.replace_with_policies(computers).await;
     // A host stopped while this list was being read takes this computer
     // out without waiting for it (`host::withdrawing`): the list must not
     // put back what agents may no longer use.
@@ -46,7 +55,23 @@ pub(super) async fn refresh(handle: &PbMapperHandle) -> bool {
     if withdrawn {
         cu.fleet.remove(super::host::THIS).await;
     }
+    observe_viewer(handle).await;
     cu.fleet.list() != before || added.state() != was
+}
+
+/// A viewer may predate the saved record or the gateway. Its invitation,
+/// relay and namespace must all agree before sharing its path observation.
+pub(crate) async fn observe_viewer(handle: &PbMapperHandle) {
+    let cu = &handle.computer_use;
+    let relay = cu.relay.lock().await;
+    if let Some((connected, viewer)) = handle.desktop.observed_viewer()
+        && relay
+            .as_ref()
+            .is_some_and(|r| r.server_address == connected.relay)
+    {
+        cu.fleet
+            .observe_viewer(connected.namespace, &connected.invitation, &viewer);
+    }
 }
 
 /// The fleet reaches computers through the relay the settings name, LAN

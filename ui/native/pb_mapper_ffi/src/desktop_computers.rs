@@ -768,6 +768,7 @@ pub(crate) struct Remembered {
     pub(crate) id: String,
     pub(crate) name: String,
     pub(crate) invitation: Invitation,
+    pub(crate) relay_only: bool,
 }
 
 /// The remembered computers, for computer use: none where there is no
@@ -789,6 +790,7 @@ pub(crate) async fn remembered(handle: &PbMapperHandle) -> Vec<Remembered> {
                         id: computer.record.id.clone(),
                         name: computer.record.name.clone(),
                         invitation: computer.invitation.clone(),
+                        relay_only: computer.record.relay_only,
                     })
                     .collect()
             })

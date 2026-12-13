@@ -173,6 +173,5 @@ async fn call_in(fleet: &Fleet, name: &str, mut arguments: Value) -> Result<Repl
         }
     };
     shared_capture(name, &arguments)?;
-    let driver = fleet.driver(computer)?;
-    call(&driver, name, arguments).await
+    crate::call_on(fleet, computer, name, arguments).await
 }

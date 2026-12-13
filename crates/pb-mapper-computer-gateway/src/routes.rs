@@ -9,6 +9,7 @@
 //! GET  /v1/tools                                every tool's schema, no computer argument;
 //!                                               pixels require their capture
 //! POST /v1/computers/{id or name}/tools/{tool}  the tool's arguments as a JSON object
+//! GET /v1/computers/{id or name}/session-state  local observations only
 //! POST /v1/computers/{id or name}/check         which path works
 //! ```
 
@@ -208,7 +209,19 @@ pub(crate) async fn answer(shared: &Shared, request: Request<Incoming>) -> Respo
             StatusCode::OK,
             &json!({ "ok": true, "tools": catalogue(Catalogue::Shared) }),
         ),
-        (["v1", "computers"] | ["v1", "tools"], _) => not_allowed("GET"),
+        (["v1", "computers", computer, "session-state"], Method::GET) => {
+            match shared.fleet.session_state(computer) {
+                Ok(state) => {
+                    let mut response = json!(state);
+                    response["ok"] = Value::Bool(true);
+                    json(StatusCode::OK, &response)
+                }
+                Err(failure) => failed(&failure),
+            }
+        }
+        (["v1", "computers"] | ["v1", "tools"] | ["v1", "computers", _, "session-state"], _) => {
+            not_allowed("GET")
+        }
         (["v1", "computers", computer, "tools", tool], Method::POST) => {
             let (computer, tool) = (computer.to_string(), tool.to_string());
             call(shared, &token, request, &computer, &tool).await
@@ -275,11 +288,7 @@ async fn call(
     };
     // Named once its turn has come: the computer as the fleet has it now,
     // not one removed, or reached another way, while the call waited.
-    let driver = match shared.fleet.driver(computer) {
-        Ok(driver) => driver,
-        Err(failure) => return failed(&failure),
-    };
-    match pb_mapper_computer_mcp::call(&driver, tool, arguments).await {
+    match pb_mapper_computer_mcp::call_on(&shared.fleet, computer, tool, arguments).await {
         Ok(reply) => {
             let text = reply.text();
             let images: Vec<Value> = reply

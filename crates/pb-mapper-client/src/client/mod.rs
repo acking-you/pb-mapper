@@ -429,7 +429,7 @@ pub(crate) async fn run_owned_stream(
     let direct = direct.map(|policy| {
         let pauses = memory
             .lock()
-            .pauses(&key, Instant::now(), remote_addr.network_generation());
+            .pauses(&key, Instant::now(), remote_addr.direct_generation());
         crate::direct::Consumer::new(
             remote_addr.clone(),
             credential,

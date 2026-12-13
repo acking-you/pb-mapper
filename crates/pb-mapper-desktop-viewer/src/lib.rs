@@ -47,7 +47,7 @@ pub use error::{ConnectError, DisplaySwitchError, InputError, UnlockError};
 pub use sink::{AttachError, Pull, VideoConsumer, VideoSink, VideoUnit};
 pub use status::{
     DecoderInfo, DecoderState, DesktopView, IntervalStats, NoticeInfo, PresentedInfo, VideoInfo,
-    ViewerLink, ViewerReason, ViewerState, ViewerStats, ViewerStatus,
+    ViewerLink, ViewerNetwork, ViewerReason, ViewerState, ViewerStats, ViewerStatus,
 };
 
 pub use input::cursor::{CursorKind, CursorShape};
@@ -278,6 +278,7 @@ impl Viewer {
                 capabilities: accepted.capabilities,
                 quality: accepted.quality,
                 host: None,
+                network: ViewerNetwork::default(),
                 route: None,
                 link: None,
                 paused: false,
@@ -322,6 +323,13 @@ impl Viewer {
             cancel,
             join: tokio::sync::Mutex::new(Some(join)),
         })
+    }
+
+    /// The existing viewer tick's last path sample. Does not subscribe
+    /// to video, update counters or request a connection.
+    pub fn path_state(&self) -> Option<ViewerNetwork> {
+        let state = self.shared.state.lock();
+        state.stopped.is_none().then_some(state.network)
     }
 
     /// The live connection's tunnel, if any.

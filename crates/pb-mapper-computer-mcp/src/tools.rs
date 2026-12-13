@@ -129,8 +129,13 @@ fn tools() -> Vec<Tool> {
         json!({ "type": "boolean", "description": "Return a screenshot taken after the action" });
     vec![
         tool(
+            "computer_session_state",
+            "Read local path and standby observations only. Never connects, probes, requests control or extends an idle session. An idle computer may still be reachable.",
+            schema(json!({}), &[]),
+        ),
+        tool(
             "computer_status",
-            "Show the remote computer: OS, displays, permissions, what is enabled, and whether the computer service and the remote desktop fallback are reachable.",
+            "Actively contact the computer and join the desktop if configured. Show the remote computer: OS, displays, permissions, what is enabled, and whether the computer service and the remote desktop fallback are reachable.",
             schema(json!({}), &[]),
         ),
         tool(

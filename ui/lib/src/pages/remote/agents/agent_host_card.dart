@@ -74,7 +74,19 @@ class _AgentHostCardState extends State<AgentHostCard> {
         final l10n = context.l10n;
         final scheme = Theme.of(context).colorScheme;
         final host = computerUse.host;
-        final blocked = host.blocked;
+        final view = hostView.value;
+        final control =
+            !host.phone &&
+                !host.running &&
+                view.loaded &&
+                !view.enabling &&
+                !view.restarting &&
+                view.error == null
+            ? view.backgroundControl
+            : null;
+        final blocked = control != null
+            ? ComputerUseBlock.backgroundService
+            : host.blocked;
         final invitation = host.invitation;
         return GroupCard(
           title: host.phone ? l10n.agentsThisPhone : l10n.hostThisComputer,
@@ -87,6 +99,11 @@ class _AgentHostCardState extends State<AgentHostCard> {
             running: host.running,
             failed: host.error != null,
             pending: l10n.agentsStateWaiting,
+            available: switch (control) {
+              true => l10n.agentsDesktopControl,
+              false => l10n.agentsDesktopViewOnly,
+              null => null,
+            },
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -103,9 +120,15 @@ class _AgentHostCardState extends State<AgentHostCard> {
                 busy: computerUse.isBusy(ComputerUseAction.host),
                 onChanged: (on) => unawaited(_set(enabled: on)),
               ),
-              if (host.enabled && !host.running && blocked != null) ...[
+              if ((host.enabled || control != null) &&
+                  !host.running &&
+                  blocked != null) ...[
                 const SizedBox(height: 8),
-                _BlockedNotice(block: blocked),
+                _BlockedNotice(
+                  block: blocked,
+                  control: control,
+                  enabled: host.enabled,
+                ),
               ],
               if (host.enabled && host.accessibility == false) ...[
                 const SizedBox(height: 8),
@@ -289,11 +312,17 @@ class _Invitation extends StatelessWidget {
   }
 }
 
-/// Why agents cannot use this computer now, and the action that lets them:
-/// share it, allow control, or share it from this app rather than the
-/// background service. Each runs on its own button, which spins meanwhile.
+/// Explain native service requirements separately from what an existing
+/// desktop invitation permits. Changing the share is always explicit.
 class _BlockedNotice extends StatefulWidget {
-  const _BlockedNotice({required this.block});
+  const _BlockedNotice({
+    required this.block,
+    required this.control,
+    required this.enabled,
+  });
+
+  final bool? control;
+  final bool enabled;
 
   final ComputerUseBlock block;
 
@@ -415,19 +444,26 @@ class _BlockedNoticeState extends State<_BlockedNotice> {
         ),
       ),
       ComputerUseBlock.backgroundService => (
-        l10n.agentsBlockedBackground,
-        AgentNoticeAction(
-          key: const Key('agents-share-from-app'),
-          label: l10n.agentsShareFromApp,
-          busy: busy,
-          onPressed: () => unawaited(_shareFromApp(desktop)),
-        ),
+        switch (widget.control) {
+          true => l10n.agentsBackgroundControl,
+          false => l10n.agentsBackgroundViewOnly,
+          null => l10n.agentsBlockedBackground,
+        },
+        !widget.enabled || v.held
+            ? null
+            : AgentNoticeAction(
+                key: const Key('agents-share-from-app'),
+                label: l10n.agentsShareFromApp,
+                busy: busy,
+                onPressed: () => unawaited(_shareFromApp(desktop)),
+              ),
       ),
       ComputerUseBlock.other => (l10n.agentsBlockedOther, null),
     };
     return AgentNotice(
       key: const Key('agents-host-blocked'),
-      icon: AppIcons.screenShareOff,
+      informational: widget.control != null,
+      icon: widget.control != null ? AppIcons.info : AppIcons.screenShareOff,
       text: text,
       action: action,
     );

@@ -199,6 +199,29 @@ class QualityPanel extends StatelessWidget {
     };
   }
 
+  static String? _pathDetail(BuildContext context, DesktopStats st) {
+    final l10n = context.l10n;
+    final decision = st.pathDetails;
+    final parts = [
+      if (st.path == 'relay')
+        switch (decision?.reason) {
+          'policy' => l10n.qualityRelayPolicy,
+          'direct_not_offered' => l10n.qualityNoDirect,
+          'direct_negotiation_failed' => l10n.qualityNegotiateFailed,
+          'direct_negotiation_timeout' => l10n.qualityNegotiateTimeout,
+          'direct_timeout_or_unreachable' => l10n.qualityPunchTimeout,
+          'cooldown' => l10n.qualityCooldown,
+          'failover' => l10n.qualityFailover,
+          _ => l10n.qualityUnknownReason,
+        },
+      if (decision?.retryMs case final ms? when ms > 0)
+        l10n.qualityRetryIn((ms + 999) ~/ 1000),
+      if (decision?.standby == 'relay') l10n.qualityRelayStandby,
+      if (decision?.standby == 'direct') l10n.qualityDirectStandby,
+    ];
+    return parts.isEmpty ? null : parts.join(' · ');
+  }
+
   static List<_Row> _network(
     BuildContext context,
     DesktopSessionView s,
@@ -214,7 +237,13 @@ class QualityPanel extends StatelessWidget {
     final (down, up) = (st.speedRxBps, st.speedTxBps);
     final (toward, back) = (st.forwardQueueMs, st.reverseQueueMs);
     return [
-      _Row('path', l10n.qualityPath, _path(context, s, st), mono: false),
+      _Row(
+        'path',
+        l10n.qualityPath,
+        _path(context, s, st),
+        detail: _pathDetail(context, st),
+        mono: false,
+      ),
       if (linkRtt != null)
         _Row(
           'link-rtt',

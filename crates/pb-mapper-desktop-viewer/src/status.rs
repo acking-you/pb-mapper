@@ -183,8 +183,50 @@ pub enum DecoderState {
     Failed,
 }
 
+/// Live and spare carriers have separate identities. The generation
+/// changes only on promotion, even when both legs used the same transport.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ViewerNetwork {
+    pub active: Option<pb_mapper_client::sdk::PathSnapshot>,
+    pub standby: Option<pb_mapper_client::sdk::PathSnapshot>,
+    pub previous: Option<pb_mapper_client::sdk::PathSnapshot>,
+    pub switch_reason: Option<&'static str>,
+    pub generation: u64,
+    #[serde(skip)]
+    pub(crate) sampled: Option<std::time::Instant>,
+}
+
+impl ViewerNetwork {
+    /// When the viewer last sampled the live session.
+    pub fn sampled_at(&self) -> Option<std::time::Instant> {
+        self.sampled
+    }
+    pub(crate) fn sample(
+        &mut self,
+        mut active: Option<pb_mapper_client::sdk::PathSnapshot>,
+        now: std::time::Instant,
+    ) {
+        // The relay standby itself was dialed relay-only. The *session*
+        // got there by switching, not because the user asked for relay.
+        if let Some(path) = &mut active
+            && self.switch_reason.is_some()
+        {
+            if let Some(previous) = self.previous {
+                path.policy = previous.policy;
+            }
+            if path.path == Some("relay") {
+                path.direct.skipped = Some("failover");
+            }
+        }
+        self.active = active;
+        self.sampled = Some(now);
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct ViewerStats {
+    /// Address-free sample of the live path and its warm standby.
+    pub network: ViewerNetwork,
     /// `direct`, `relay`, or empty before the first sample.
     pub path: String,
     /// `tcp` or `quic` on the relay path.

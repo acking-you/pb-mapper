@@ -159,6 +159,10 @@ impl TunnelWorker {
         })
     }
 
+    pub(super) fn track_path(&self, policy: super::PathPolicy) {
+        self.diagnostics.track_path(policy);
+    }
+
     pub(super) fn spawn<F, Fut>(self, start: F) -> LiveTunnel
     where
         F: FnOnce(WorkerContext) -> Fut + Send + 'static,

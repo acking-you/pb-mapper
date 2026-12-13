@@ -139,6 +139,8 @@ pub enum LanTcpMiss {
     NotOffered,
     /// It offered addresses, none on a network of this end's.
     NoSharedLan,
+    /// This machine could not use the selected source address.
+    LocalAddressUnavailable,
     /// Its address refused the connection, or could not be reached.
     Refused,
     /// Nothing answered in time: a firewall dropping it, typically.
@@ -153,6 +155,7 @@ impl LanTcpMiss {
         match self {
             Self::NotOffered => "not_offered",
             Self::NoSharedLan => "no_shared_lan",
+            Self::LocalAddressUnavailable => "local_address_unavailable",
             Self::Refused => "refused",
             Self::TimedOut => "timed_out",
             Self::Handshake => "handshake",

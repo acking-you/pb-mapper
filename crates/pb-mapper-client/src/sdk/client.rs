@@ -380,6 +380,7 @@ impl Client {
         options.port_mapping.check_supported()?;
         let (stream, accepted) = loopback_pair().await.context(IoSnafu)?;
         let worker = TunnelWorker::prepare(&self.inner.endpoint, &key, "127.0.0.1:0").await?;
+        worker.track_path(options.path);
         let credential = self.credential();
         let keep_alive = self.inner.keep_alive;
         let namespace = self.inner.namespace;

@@ -165,6 +165,18 @@ impl RelayEndpoint {
     pub(crate) fn network_generation(&self) -> u64 {
         self.0.network.generation()
     }
+    #[cfg(feature = "p2p")]
+    pub(crate) fn direct_generation(&self) -> u64 {
+        self.0.network.direct_generation()
+    }
+    #[cfg(feature = "p2p")]
+    pub(crate) async fn direct_changed(&self, since: u64) {
+        self.0.network.direct_changed(since).await;
+    }
+    #[cfg(feature = "p2p")]
+    pub(crate) fn watch_direct(&self) {
+        self.0.network.watch_direct();
+    }
     pub(crate) fn data_slots(&self) -> Arc<Semaphore> {
         self.0.data_slots.clone()
     }

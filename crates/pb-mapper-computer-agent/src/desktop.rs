@@ -53,7 +53,7 @@ fn changed() -> Failure {
 
 /// A live desktop session used as the agent's fallback.
 pub struct DesktopLink {
-    viewer: Viewer,
+    pub(crate) viewer: Arc<Viewer>,
     latest: Arc<Mutex<Option<Frame>>>,
 }
 
@@ -135,7 +135,10 @@ impl DesktopLink {
                 }
             })
             .map_err(|e| Failure::failed(format!("cannot start the picture thread: {e}")))?;
-        let link = Self { viewer, latest };
+        let link = Self {
+            viewer: Arc::new(viewer),
+            latest,
+        };
         // Ready once the first picture is in, or the session says why not.
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(5)

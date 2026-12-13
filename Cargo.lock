@@ -3192,6 +3192,7 @@ dependencies = [
  "pb-mapper-computer-mcp",
  "pb-mapper-computer-ocr",
  "pb-mapper-computer-proto",
+ "pb-mapper-computer-sessions",
  "pb-mapper-desktop-host",
  "pb-mapper-desktop-proto",
  "pb-mapper-desktop-transport",
@@ -3254,8 +3255,14 @@ dependencies = [
  "pb-mapper-client",
  "pb-mapper-computer-agent",
  "pb-mapper-computer-proto",
+ "pb-mapper-computer-sessions",
+ "pb-mapper-desktop-host",
  "pb-mapper-desktop-proto",
+ "pb-mapper-desktop-viewer",
+ "pb-mapper-server",
+ "pb-mapper-testkit",
  "serde",
+ "serde_json",
  "tokio",
 ]
 
@@ -3357,6 +3364,17 @@ dependencies = [
  "base64 0.23.1",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "pb-mapper-computer-sessions"
+version = "0.19.0"
+dependencies = [
+ "parking_lot",
+ "pb-mapper-client",
+ "pb-mapper-desktop-viewer",
+ "rand 0.10.2",
+ "serde",
 ]
 
 [[package]]
@@ -3663,6 +3681,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "windows 0.62.2",
 ]
 
 [[package]]

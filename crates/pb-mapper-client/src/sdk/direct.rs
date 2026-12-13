@@ -2,7 +2,10 @@
 //! for a caller that keeps a relayed session and wants a direct one beside
 //! it. Not part of the supported API.
 
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 use std::time::Duration;
 
 use snafu::Snafu;
@@ -14,7 +17,6 @@ use super::worker::TunnelWorker;
 use super::{Client, CongestionControl, ConnectOptions, Error, FallbackReason};
 use crate::diagnostics::Diagnostics;
 use crate::direct::{Consumer, DirectOnly, PauseScope};
-use crate::endpoint::RelayEndpoint;
 use crate::worker_status::WorkerStatus;
 
 /// What one direct-only setup may take, at most: as long as a session's
@@ -63,18 +65,17 @@ pub enum DirectOnlyError {
 pub struct DirectDialer {
     key: Arc<str>,
     pub(crate) consumer: Arc<Consumer>,
-    endpoint: RelayEndpoint,
+    attempted_on: AtomicU64,
 }
 
 impl DirectDialer {
     /// Wait until `until`, or until the network changes, which clears the
     /// pauses: what to wait after [`DirectOnlyError::Paused`] or a failure.
     pub async fn wait(&self, until: std::time::Instant) {
-        let mut wake = self.endpoint.wake();
-        wake.acknowledge();
+        let since = self.attempted_on.load(Ordering::Acquire);
         tokio::select! {
             () = tokio::time::sleep_until(until.into()) => {}
-            () = wake.network_changed() => {}
+            () = self.consumer.direct_changed(since) => {}
         }
     }
 }
@@ -99,7 +100,7 @@ impl Client {
         let pauses = self.inner.direct_memory.lock().pauses(
             &key,
             tokio::time::Instant::now(),
-            endpoint.network_generation(),
+            endpoint.direct_generation(),
         );
         let policy = crate::direct_policy::DirectPolicy {
             port_mapping: if cfg!(feature = "port-mapping") {
@@ -124,8 +125,8 @@ impl Client {
         );
         Ok(DirectDialer {
             key,
+            attempted_on: AtomicU64::new(consumer.generation()),
             consumer,
-            endpoint,
         })
     }
 
@@ -139,6 +140,9 @@ impl Client {
         &self,
         dialer: &DirectDialer,
     ) -> Result<(TcpStream, Connection), DirectOnlyError> {
+        dialer
+            .attempted_on
+            .store(dialer.consumer.generation(), Ordering::Release);
         let started = tokio::time::Instant::now();
         let deadline = started + SETUP_BUDGET;
         let timed_out = || DirectOnlyError::TimedOut {
@@ -173,6 +177,7 @@ impl Client {
         let worker = TunnelWorker::prepare(&self.inner.endpoint, &dialer.key, "127.0.0.1:0")
             .await
             .map_err(|source| DirectOnlyError::Tunnel { source })?;
+        worker.track_path(super::PathPolicy::Auto);
         // Noted in its diagnostics as any direct-first tunnel's are.
         let _ = worker.direct_policy(
             true,

@@ -530,7 +530,7 @@ fn silence(shared: &Shared) -> Duration {
 /// The standby takes the session: everything the old host session was told
 /// or owes means nothing to its own, which hears first the `Resume` that
 /// promotes it, then the viewer's choices it has yet to hear.
-fn switch(shared: &Shared, leg: &Leg, accepted: &Accepted) {
+fn switch(shared: &Shared, leg: &Leg, accepted: &Accepted, cause: Cause) {
     let now = Instant::now();
     let viewer = &shared.shared;
     let cap = shared.sink.switch();
@@ -543,10 +543,19 @@ fn switch(shared: &Shared, leg: &Leg, accepted: &Accepted) {
     {
         let mut state = viewer.state.lock();
         state.capabilities.clone_from(&accepted.capabilities);
-        if let Some(route) = leg.route() {
-            state.route = Some(route);
-        }
+        state.network.previous = state.network.active.take();
+        state.network.standby = None;
+        state.network.generation += 1;
+        state.network.switch_reason = Some(cause.as_str());
+        state.route = None;
         state.link = None;
+        if let Some(connection) = &leg.connection {
+            let (metrics, sample) = connection.path_sample();
+            let (route, link) = super::session::route(&metrics);
+            state.route = Some(route);
+            state.link = link;
+            state.network.sample(sample, now);
+        }
         if state.quality != accepted.quality {
             viewer.outbound.quality(state.quality);
         }
@@ -689,6 +698,12 @@ pub(super) async fn drive<S: AsyncRead + AsyncWrite + Send + 'static>(
                     route = kind.as_str(),
                     outcome = "opened",
                 );
+                let spare = opened
+                    .leg
+                    .connection
+                    .as_ref()
+                    .and_then(|conn| conn.path_sample().1);
+                session.shared.state.lock().network.standby = spare;
                 coordinator.stage = Stage::Ready { kind, opened };
                 // A committed direct standby beside a relayed session takes
                 // its place at once: direct comes first.
@@ -707,6 +722,7 @@ pub(super) async fn drive<S: AsyncRead + AsyncWrite + Send + 'static>(
                 continue;
             }
             Step::Standby(Event::Ended(ended)) => {
+                session.shared.state.lock().network.standby = None;
                 let Stage::Ready { kind, .. } =
                     std::mem::replace(&mut coordinator.stage, Stage::Idle)
                 else {
@@ -779,8 +795,11 @@ pub(super) async fn drive<S: AsyncRead + AsyncWrite + Send + 'static>(
                 let _ = tokio::time::timeout(RETIRE_GRACE, run).await;
             }));
         }
-        switch(&session, &leg, &accepted);
-        *connection.lock() = leg.connection.clone();
+        {
+            let mut current = connection.lock();
+            switch(&session, &leg, &accepted, cause);
+            *current = leg.connection.clone();
+        }
         match kind {
             Kind::Relay => coordinator.relay_retry.reset(),
             Kind::Direct => coordinator.direct_retry.reset(),
