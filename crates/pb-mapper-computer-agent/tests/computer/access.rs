@@ -74,9 +74,9 @@ async fn a_paired_owner_can_take_over_both_services_in_a_full_room() {
         (
             Some(picture.capture),
             Source::Desktop,
-            800.0,
+            815.0,
             450.0,
-            (960, 540),
+            (978, 540),
         ),
         (None, Source::Native, 10.0, 4.0, (1020, 8)),
     ] {

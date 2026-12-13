@@ -29,7 +29,7 @@ test.skipIf(!example)(
       const shot = await sdk.call(id, "screenshot", { via: "desktop" });
       expect(shot.images[0].mime).toBe("image/jpeg");
       const other = new ComputerClient({ token, port: Number(port) });
-      const args = { x: 40, y: 50, capture: shot.result.capture, action_id: "pointer", screenshot: true };
+      const args = { x: 842, y: 490, capture: shot.result.capture, action_id: "pointer", screenshot: true };
       await expect(other.call(id, "click", args)).rejects.toMatchObject({
         receipt: { status: "stale_capture" },
       });
@@ -47,7 +47,7 @@ test.skipIf(!example)(
       expect(two.me).not.toBe(one.me);
       expect(two.roster.operators.map((member) => member.participant)).toContain(one.me);
       expect(two.roster.operators.find((member) => member.participant === one.me)?.position)
-        .toMatchObject({ x: 40, y: 50 });
+        .toMatchObject({ x: 842, y: 490 });
       // The second agent can render the first agent over the captured display.
       const overlay = renderOperatorOverlay(two, shot.result, { showSelf: false });
       expect(overlay).toContain('data-participant="' + one.me + '"');

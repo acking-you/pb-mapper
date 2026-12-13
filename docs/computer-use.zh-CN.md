@@ -276,8 +276,9 @@ Agent 须重新取图。选择「交给 Agent 独立操作」会结束共同操�
 主机的屏幕空间：macOS 为全局点（主屏左上为原点，y 向下），Windows 为虚拟桌面物理像素（GUI 线程
 设为 per-monitor DPI aware）。每张截图带 `origin`（图左上角在屏幕空间的位置）和 `scale`（每个屏幕
 单位多少图像像素），像素 `(x, y)` 换算为 `origin + (x, y) / scale`，两个系统同一个公式。Retina
-屏按 1568 宽截图时 `scale` 约为 1。远程桌面的图按显示器比例换算（`DesktopView::display_point`），
-图片尺寸取自 JPEG 头（帧元数据是显示器尺寸，不是图片尺寸）。远程桌面的截图绑定拍它时的显示器（编号、
+屏按 1568 宽截图时 `scale` 约为 1。整屏截图使用 `DesktopView::display_pixel(x, y, width, height)` 映射到显示器。
+先乘显示器尺寸，再除以图片尺寸并向下取整，避免单精度比例使点击偏移一个像素。
+图片尺寸取自 JPEG 头。已有归一化坐标时仍可用 `DesktopView::display_point`。远程桌面的截图绑定拍它时的显示器（编号、
 位置、尺寸）与桌面（普通或安全桌面）：之后换了显示器、分辨率，或进入 UAC、锁屏，用它的像素操作会以
 `stale` 拒绝，重新截图即可。
 
