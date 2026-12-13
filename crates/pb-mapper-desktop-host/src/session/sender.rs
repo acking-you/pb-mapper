@@ -83,6 +83,9 @@ pub(super) struct Sender<'a, W> {
     engine: EngineState,
     cursor: watch::Receiver<Option<CursorReport>>,
     peer_cursors: watch::Receiver<PeerCursorSnapshot>,
+    activity: watch::Receiver<(u64, Option<pb_mapper_desktop_proto::activity::Sample>)>,
+    last_activity: Option<u64>,
+    next_activity: Instant,
     /// The engine state last written as `State`.
     written: Option<StateRecord>,
     notice_serial: u64,
@@ -111,6 +114,9 @@ impl<'a, W: AsyncWrite + Unpin> Sender<'a, W> {
             engine,
             cursor: session.shared.cursor.subscribe(),
             peer_cursors: session.shared.peer_cursors.subscribe(),
+            activity: session.shared.policy.activity.subscribe(),
+            last_activity: None,
+            next_activity: now,
             written: None,
             notice_serial: 0,
             cursor_serial: 0,
@@ -195,6 +201,12 @@ impl<'a, W: AsyncWrite + Unpin> Sender<'a, W> {
         }
         // Paused: no cursor and no video, while probes, state and stats go on.
         if !self.session.shared.targets.paused.load(Ordering::Acquire) {
+            if self.session.shared.activity {
+                self.write_activity(now).await?;
+                if self.next_activity > now {
+                    wake_at = wake_at.min(self.next_activity);
+                }
+            }
             self.cursor().await?;
             if self.session.peer_cursors {
                 self.write_peer_cursors().await?;
@@ -219,6 +231,8 @@ impl<'a, W: AsyncWrite + Unpin> Sender<'a, W> {
             () = session.credit_changed.notified() => {}
             _ = self.state.changed() => {}
             _ = self.cursor.changed(), if !paused => {}
+            _ = self.activity.changed(), if !paused && session.shared.activity
+                && Instant::now() >= self.next_activity => {}
             _ = self.peer_cursors.wait_for(|snapshot| {
                 snapshot
                     .entries
@@ -296,6 +310,35 @@ impl<'a, W: AsyncWrite + Unpin> Sender<'a, W> {
             sent.message = CONTROL_DENIED.into();
         }
         self.send(&HostMessage::State(sent), None).await
+    }
+
+    // One coalesced marker per 33 ms during activity, with no periodic
+    // wake for an idle desktop. A slow connection sees the latest value.
+    async fn write_activity(&mut self, now: Instant) -> Result<(), Abandoned> {
+        if now < self.next_activity {
+            return Ok(());
+        }
+        let sample = self.activity.borrow_and_update().1;
+        let Some(record) = &self.written else {
+            return Ok(());
+        };
+        let activity = sample
+            .and_then(|s| s.current(now))
+            .filter(|a| self.session.shared.policy.allowed() && record.accepts_activity(*a));
+        let seq = activity.map(|a| a.seq);
+        if self.last_activity == seq {
+            return Ok(());
+        }
+        self.last_activity = seq;
+        self.next_activity = now + Duration::from_millis(33);
+        self.send(
+            &HostMessage::AgentActivity {
+                generation: record.generation,
+                activity,
+            },
+            None,
+        )
+        .await
     }
 
     async fn probe(&mut self, now: Instant) -> Result<(), Abandoned> {
@@ -383,6 +426,9 @@ impl<'a, W: AsyncWrite + Unpin> Sender<'a, W> {
                 continue;
             }
             self.peer_cursor_seq[index] = entry.seq;
+            if entry.agent && self.session.shared.activity {
+                continue;
+            }
             if generation_changed && !entry.visible {
                 continue;
             }

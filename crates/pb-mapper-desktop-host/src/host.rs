@@ -204,7 +204,10 @@ impl Host {
             )));
         }
         let shared = Arc::new(Shared {
-            policy: Arc::new(Policy::new(options.allow_control)),
+            policy: Arc::new(Policy::new(
+                options.allow_control,
+                identity.activity().clone(),
+            )),
             fallback: launch.fallback_caps().values(),
             room: Mutex::new(None),
             stopped: AtomicBool::new(false),
@@ -390,6 +393,7 @@ impl Host {
     /// again with the same invitation.
     pub fn end_session(&self) {
         let _update = self.policy_update.lock();
+        self.identity.activity().clear();
         if let Some(access) = self.identity.access() {
             access.set_enabled(false);
             access.set_enabled(self.shared.policy.allowed() && !self.cancel.is_cancelled());

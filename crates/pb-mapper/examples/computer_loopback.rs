@@ -121,6 +121,23 @@ async fn main() -> Result<(), Box<dyn Error>> {
     })
     .await?;
 
+    // Draw relative to the shared display, independent of the video resolution.
+    let marker = timeout(
+        Duration::from_secs(5),
+        watching.wait_for(|v| {
+            v.agent_activity
+                .is_some_and(|a| a.kind == pb_mapper::desktop::activity::Kind::Click)
+        }),
+    )
+    .await??
+    .agent_activity
+    .ok_or("missing click marker")?;
+    let point = marker.position.ok_or("missing click position")?;
+    println!(
+        "Agent {:?} at {}, {} on display {}",
+        marker.kind, point.x, point.y, point.display
+    );
+
     let current = Viewer::manage(
         &client,
         &owner,

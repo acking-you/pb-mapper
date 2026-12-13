@@ -35,6 +35,8 @@ pub struct HostIdentity {
     paired: bool,
     #[serde(skip)]
     access: Option<pb_mapper_desktop_access::Authority>,
+    #[serde(skip)]
+    activity: pb_mapper_desktop_activity::Publisher,
 }
 impl std::fmt::Debug for HostIdentity {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -51,6 +53,7 @@ impl HostIdentity {
             token: secret()?,
             paired: false,
             access: None,
+            activity: Default::default(),
         })
     }
     /// A fresh viewer-only invitation, even with host input enabled. The
@@ -69,9 +72,16 @@ impl HostIdentity {
     /// Called on the host's private copy at launch. Never deserialize a
     /// previous run's owner or agent grants from persistent storage.
     pub fn begin_sharing(&mut self, enabled: bool) {
+        self.activity = Default::default();
         self.access = self
             .paired
             .then(|| pb_mapper_desktop_access::Authority::new(&self.token, enabled));
+    }
+
+    /// Latest local input feedback, shared with a native host started
+    /// from this running identity. Never persisted with the invitation.
+    pub fn activity(&self) -> &pb_mapper_desktop_activity::Publisher {
+        &self.activity
     }
 
     pub fn access(&self) -> Option<&pb_mapper_desktop_access::Authority> {

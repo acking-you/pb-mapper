@@ -9,6 +9,7 @@ pub(super) struct ViewerStateSlot {
     pub(super) quality: QualityPreset,
     /// The last host `State`.
     pub(super) host: Option<StateRecord>,
+    pub(super) activity: Option<(u64, pb_mapper_desktop_proto::activity::Sample)>,
     pub(super) network: ViewerNetwork,
     pub(super) route: Option<Route>,
     /// The direct link under `route`, as of the last path sample.
@@ -70,6 +71,17 @@ impl ViewerStateSlot {
             Some(SessionState::CaptureUnavailable) => ViewerState::CaptureUnavailable,
         }
     }
+    pub(super) fn activity(
+        &self,
+        now: Instant,
+    ) -> Option<pb_mapper_desktop_proto::activity::Activity> {
+        let (generation, sample) = self.activity?;
+        let host = self.host.as_ref()?;
+        let current = sample.current(now)?;
+        (self.streaming() && generation == host.generation && host.accepts_activity(current))
+            .then_some(current)
+    }
+
     /// Presentations of the current generation can authorise input.
     pub(super) fn streaming(&self) -> bool {
         self.viewer_state() == ViewerState::Streaming
@@ -325,6 +337,7 @@ pub(super) fn current_status(shared: &ViewerShared, sink: &VideoSink) -> ViewerS
             Some(stopped) => stopped.message.clone(),
             None => host.map(|host| host.message.clone()).unwrap_or_default(),
         },
+        agent_activity: state.activity(now),
         room: state.host.as_ref().and_then(|host| host.room),
         access: state.host.as_ref().and_then(|host| host.access),
         control_allowed: state.control_allowed(),

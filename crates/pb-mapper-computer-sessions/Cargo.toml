@@ -10,6 +10,7 @@ description = "Passive, bounded observations of computer-use and desktop session
 publish = ["crates-io"]
 
 [dependencies]
+pb-mapper-desktop-activity.workspace = true
 pb-mapper-client = { workspace = true, features = ["p2p"] }
 pb-mapper-desktop-viewer.workspace = true
 parking_lot.workspace = true

@@ -100,7 +100,7 @@ impl Backend for Fake {
 
 fn session(allowed: bool) -> Arc<SessionShared> {
     Arc::new(SessionShared::new(
-        Arc::new(Policy::new(allowed)),
+        Arc::new(Policy::new(allowed, Default::default())),
         CancellationToken::new(),
         Targets::new(60, 4_000_000, 10),
     ))

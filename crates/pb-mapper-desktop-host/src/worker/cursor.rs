@@ -245,12 +245,15 @@ impl<B: Backend, K: Clock> Engine<B, K> {
             return;
         };
         let color = slot.color;
+        let agent = slot.shared.stills;
         let prev = self.peer_cursors_local.entries[idx];
-        if prev.visible && prev.color == color && prev.x == x && prev.y == y {
+        if prev.visible && prev.color == color && prev.agent == agent && prev.x == x && prev.y == y
+        {
             return;
         }
         self.peer_cursor_seq += 1;
         self.peer_cursors_local.entries[idx] = crate::shared::PeerCursorEntry {
+            agent,
             seq: self.peer_cursor_seq,
             color,
             x,

@@ -36,6 +36,7 @@ impl Viewer {
             }
         }
         DesktopView {
+            agent_activity: state.activity(now),
             generation,
             presented_frame_id: current.map_or(0, |presented| presented.frame_id),
             cursor_seq: cursor.seq,
@@ -337,6 +338,7 @@ impl Viewer {
                 return;
             }
             state.paused = true;
+            state.activity = None;
             state.control_requested = false;
             self.shared.outbound.barrier(Barrier::Revoke);
         }

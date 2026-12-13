@@ -26,13 +26,19 @@ use tokio_util::sync::CancellationToken;
 
 /// The host's control permission: bit 0 allows control, and every change
 /// advances the epoch above it.
-pub(crate) struct Policy(AtomicU64);
+pub(crate) struct Policy {
+    epoch: AtomicU64,
+    pub activity: pb_mapper_desktop_proto::activity::Publisher,
+}
 impl Policy {
-    pub fn new(allow: bool) -> Self {
-        Self(AtomicU64::new(u64::from(allow)))
+    pub fn new(allow: bool, activity: pb_mapper_desktop_proto::activity::Publisher) -> Self {
+        Self {
+            epoch: AtomicU64::new(u64::from(allow)),
+            activity,
+        }
     }
     pub fn get(&self) -> u64 {
-        self.0.load(Ordering::Acquire)
+        self.epoch.load(Ordering::Acquire)
     }
     pub fn allowed(&self) -> bool {
         self.get() & 1 != 0
@@ -40,8 +46,9 @@ impl Policy {
     pub fn set(&self, allow: bool) {
         // A revoke followed immediately by a grant still invalidates the old
         // input generation, even if both occur between capture iterations.
+        self.activity.clear();
         let _ = self
-            .0
+            .epoch
             .try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
                 Some(((old & !1) + 2) | u64::from(allow))
             });
@@ -54,6 +61,7 @@ pub(crate) struct SessionShared {
     pub offered: crate::protocol::Codecs,
     pub room_info: bool,
     pub stills: bool,
+    pub activity: bool,
     /// Latest requested JPEG. Thread C keeps the last one it served.
     pub still_request: AtomicU64,
     /// This viewer's slot in the shared room.
@@ -177,6 +185,7 @@ impl SessionShared {
             offered: Default::default(),
             room_info: false,
             stills: false,
+            activity: false,
             still_request: AtomicU64::new(0),
             slot,
             cancel,
@@ -206,6 +215,7 @@ impl SessionShared {
 /// One controlling viewer's latest pointer in the room.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PeerCursorEntry {
+    pub agent: bool,
     pub seq: u64,
     pub color: PeerColor,
     pub x: i32,

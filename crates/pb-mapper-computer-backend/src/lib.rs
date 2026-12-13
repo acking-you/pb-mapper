@@ -42,6 +42,11 @@ pub trait ComputerBackend: 'static {
     /// snapshot numbering monotonic so a late reference cannot be reused.
     fn clear_snapshots(&mut self) {}
     fn info(&mut self) -> BackendInfo;
+    /// Screen-space layout for input feedback. A backend with an expensive
+    /// system information query should return just the display geometry.
+    fn input_displays(&mut self) -> Vec<DisplayInfo> {
+        self.info().displays
+    }
     fn screenshot(&mut self, request: &ScreenshotRequest) -> Result<Picture, Failure>;
     /// Perform the actions in order; how many were performed.
     fn input(&mut self, request: &InputRequest) -> Result<u32, Failure>;

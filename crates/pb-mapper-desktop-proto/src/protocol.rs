@@ -123,6 +123,8 @@ pub const CAPABILITY_ACCESS: &str = "scoped_control";
 pub const CAPABILITY_MANAGE: &str = "manage_control";
 /// A JPEG on explicit demand, independent of the room video encoder.
 pub const CAPABILITY_STILLS: &str = "jpeg_stills";
+/// A transient marker for agent input, independent of controlling viewers.
+pub const CAPABILITY_ACTIVITY: &str = "agent_activity";
 /// Both ways: this end speaks remote lock-screen wake and password unlock.
 /// Only when both listed it may the viewer write `ViewerMessage::Unlock`, and
 /// only then does the host write `NoticeCode::UnlockFailed`.
@@ -514,6 +516,11 @@ pub enum HostMessage {
     /// `cursor_shape`, and before the first `Cursor` naming that slot.
     CursorShape(ShapeRecord),
     /// Another controlling viewer's pointer, in the display's physical pixels.
+    /// Only when both ends listed `agent_activity`. None removes the marker.
+    AgentActivity {
+        generation: u64,
+        activity: Option<crate::activity::Activity>,
+    },
     /// Only when both ends listed `peer_cursors`.
     PeerCursor {
         generation: u64,
@@ -689,6 +696,33 @@ pub struct StateRecord {
     /// `display_switch`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub displays: Option<DisplayList>,
+}
+
+impl StateRecord {
+    /// Reject stale coordinates on either side of the stream, including
+    /// a delayed report from the previous controller of the same screen.
+    pub fn accepts_activity(&self, activity: crate::activity::Activity) -> bool {
+        if self.state != SessionState::Streaming || self.desktop != DesktopKind::Ordinary {
+            return false;
+        }
+        let Some(display) = &self.display else {
+            return false;
+        };
+        if let Some(p) = activity.position
+            && !p.on_display(display.id, display.width, display.height)
+        {
+            return false;
+        }
+        match self.access {
+            Some(scope) => {
+                scope.phase == crate::access::Phase::Agent
+                    && scope.agent.is_some()
+                    && scope.agent == activity.participant
+                    && Some(scope.revision) == activity.access_revision
+            }
+            None => activity.participant.is_none() && activity.access_revision.is_none(),
+        }
+    }
 }
 
 /// What a `CursorShape` message carries: the slot it defines and the shape

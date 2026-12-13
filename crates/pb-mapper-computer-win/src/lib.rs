@@ -48,6 +48,10 @@ impl ComputerBackend for WinComputer {
         }
     }
 
+    fn input_displays(&mut self) -> Vec<pb_mapper_computer_proto::DisplayInfo> {
+        desktop::displays()
+    }
+
     fn info(&mut self) -> BackendInfo {
         BackendInfo {
             os_version: desktop::os_version(),

@@ -722,6 +722,9 @@ abstract interface class DesktopApiClient implements ComputerUseApi {
   /// counter has gone round, so anything else is kept by content. Null once
   /// the viewer no longer holds it.
   DesktopCursorShape? cursorShape(int shape);
+
+  /// Fetch only when the marker changes and the video is fresh.
+  DesktopAgentActivity? agentActivity(int generation, int seq);
   int instanceToken();
 
   // ---- JPEG consumer (platforms without a native decoder)
@@ -1110,6 +1113,29 @@ class DesktopApi with ComputerUseCalls implements DesktopApiClient {
   void unlock(String password) => _hot('unlock', {'password': password});
 
   @override
+  DesktopAgentActivity? agentActivity(int generation, int seq) {
+    final data = _hot('agent_activity', {'generation': generation, 'seq': seq});
+    if (data is! Map) return null;
+    final point = data['position'] as Map?;
+    return (
+      seq: seq,
+      generation: generation,
+      participant: data['participant'] as int?,
+      kind: data['kind'] as String,
+      source: data['source'] as String,
+      ageMs: data['age_ms'] as int,
+      point: point == null
+          ? null
+          : (
+              x: point['x'] as int,
+              y: point['y'] as int,
+              width: point['width'] as int,
+              height: point['height'] as int,
+            ),
+    );
+  }
+
+  @override
   DesktopCursorShape? cursorShape(int shape) {
     final data = _hot('cursor_shape', {'shape': shape});
     return data is Map
@@ -1176,6 +1202,7 @@ DesktopView desktopViewFromLeaf(PbDesktopViewV2 leaf) {
     secureDesktop: flag(3),
     fresh: flag(4),
     paused: flag(5),
+    agentSeq: leaf.reserved,
     peerCursorSeq: leaf.peerCursorSeq,
     peerCursors: peerCursors,
   );

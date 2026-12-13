@@ -481,6 +481,16 @@ pub struct InputReply {
     pub performed: u32,
 }
 
+/// Additive feedback on successful GUI writes. Old hosts return only
+/// the original fields and old controllers ignore the extra field.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Observed<T> {
+    #[serde(flatten)]
+    pub reply: T,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_activity: Option<crate::activity::Activity>,
+}
+
 // ---- windows and apps ----
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

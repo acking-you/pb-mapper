@@ -745,6 +745,14 @@ class FakeDesktopApi with FakeComputerUse implements DesktopApiClient {
     }
   }
 
+  DesktopAgentActivity? activity;
+
+  @override
+  DesktopAgentActivity? agentActivity(int generation, int seq) =>
+      activity?.generation == generation && activity?.seq == seq
+      ? activity
+      : null;
+
   @override
   DesktopCursorShape? cursorShape(int shape) {
     _log('cursor_shape', {'shape': shape});

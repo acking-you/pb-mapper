@@ -8,6 +8,10 @@ use pb_mapper_computer_proto::{
     Action, Failure, FailureKind, FocusRequest, HostInfo, InputReply, InputRequest, LaunchRequest,
     MouseButton, ScreenshotRequest, UiActRequest, UiTreeRequest, WindowsReply, WindowsRequest,
 };
+use pb_mapper_computer_proto::{
+    Observed, Point,
+    activity::{Activity, Kind, Position, Publisher, Source},
+};
 use pb_mapper_desktop_access::Permit;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -77,7 +81,7 @@ pub(crate) struct GuiLane {
 impl GuiLane {
     /// Start the GUI thread, which makes its backend with `factory` and
     /// ends when every lane is dropped. Fails as `factory` does.
-    pub fn start<B, F>(factory: F) -> Result<Self, Failure>
+    pub fn start<B, F>(factory: F, activity: Publisher) -> Result<Self, Failure>
     where
         B: ComputerBackend,
         F: FnOnce() -> Result<B, Failure> + Send + 'static,
@@ -100,7 +104,10 @@ impl GuiLane {
                         return;
                     }
                 };
-                let mut scope = GuiScope::default();
+                let mut scope = GuiScope {
+                    activity,
+                    ..Default::default()
+                };
                 loop {
                     let job = if let Some(permit) = &scope.permit {
                         // A pressed button or tree can outlive its connection.
@@ -146,14 +153,19 @@ impl GuiLane {
                                 GuiCall::Input(request) => {
                                     scope.input(&mut backend, request, &permit, &halt)
                                 }
-                                call => run(&mut backend, call),
+                                call => scope.run(&mut backend, call),
                             }
                         } else {
                             Err(revoked())
                         }
                     } else {
-                        run(&mut backend, call)
+                        scope.run(&mut backend, call)
                     };
+                    if result.as_ref().is_err_and(|e| {
+                        matches!(e.kind, FailureKind::SecureDesktop | FailureKind::Revoked)
+                    }) {
+                        scope.activity.clear();
+                    }
                     let _ = answer.send(result);
                 }
             })
@@ -201,12 +213,14 @@ fn revoked() -> Failure {
 
 #[derive(Default)]
 struct GuiScope {
+    activity: Publisher,
     permit: Option<Permit>,
     buttons: Vec<MouseButton>,
 }
 
 impl GuiScope {
     fn release(&mut self, backend: &mut impl ComputerBackend) {
+        self.activity.clear_source(Source::Native);
         let Some(permit) = self.permit.take() else {
             return;
         };
@@ -236,6 +250,7 @@ impl GuiScope {
     ) -> Result<Reply, Failure> {
         request.validate()?;
         let mut performed = 0;
+        let mut feedback = None;
         let check = || {
             if permit.may_write() && !halt.load(Ordering::Acquire) {
                 Ok(())
@@ -254,11 +269,15 @@ impl GuiScope {
             {
                 self.buttons.push(button);
             }
-            let count = backend.input(&InputRequest {
+            let single = InputRequest {
                 actions: vec![action],
-            })?;
+            };
+            let count = backend.input(&single)?;
             if count != 1 {
                 return Err(Failure::failed("an input step did not complete"));
+            }
+            if let Some(activity) = self.record(backend, &single.actions[0]) {
+                feedback = Some(activity);
             }
             if let Some((button, false)) = button {
                 self.buttons.retain(|b| *b != button);
@@ -290,61 +309,128 @@ impl GuiScope {
             }
             performed += 1;
         }
-        Reply::ok(&InputReply { performed })
+        Reply::ok(&Observed {
+            reply: InputReply { performed },
+            agent_activity: feedback,
+        })
+    }
+
+    fn publish(&self, kind: Kind, position: Option<Position>) -> Activity {
+        let scope = self.permit.as_ref().map(|permit| {
+            let access = permit.access();
+            (access.participant, access.revision)
+        });
+        self.activity.publish(Source::Native, kind, position, scope)
+    }
+
+    fn record(&self, backend: &mut impl ComputerBackend, action: &Action) -> Option<Activity> {
+        let (kind, point) = match action {
+            Action::Move { at } if !self.buttons.is_empty() => (Kind::Drag, Some(*at)),
+            Action::Move { at } => (Kind::Move, Some(*at)),
+            Action::Click { at, .. } => (Kind::Click, *at),
+            Action::Drag { to, .. } => (Kind::Drag, Some(*to)),
+            Action::Scroll { at, .. } => (Kind::Scroll, *at),
+            Action::Button { down: true, .. } => (Kind::Click, None),
+            Action::Type { .. } => (Kind::Typing, None),
+            Action::Keys { .. } => (Kind::Keys, None),
+            Action::Wait { .. } | Action::Button { down: false, .. } => return None,
+        };
+        let position = point.and_then(|at| input_position(backend, at));
+        Some(self.publish(kind, position))
+    }
+
+    fn observed<T: serde::Serialize>(&self, reply: T, kind: Kind) -> Result<Reply, Failure> {
+        Reply::ok(&Observed {
+            reply,
+            agent_activity: Some(self.publish(kind, None)),
+        })
+    }
+
+    fn run<B: ComputerBackend>(&self, backend: &mut B, call: GuiCall) -> Result<Reply, Failure> {
+        match call {
+            GuiCall::Info(mut info) => {
+                let BackendInfo {
+                    os_version,
+                    displays,
+                    permissions,
+                    accessibility,
+                } = backend.info();
+                info.os_version = os_version;
+                info.displays = displays;
+                info.permissions = permissions;
+                info.features.gui = true;
+                info.features.accessibility = accessibility;
+                Reply::ok(&*info)
+            }
+            GuiCall::Screenshot(request) => {
+                let Picture {
+                    meta,
+                    format,
+                    bytes,
+                } = backend.screenshot(&request)?;
+                if bytes.len() > MAX_IMAGE {
+                    return Err(Failure::failed(
+                        "the screenshot is too large to send; ask for a smaller max_size or JPEG",
+                    ));
+                }
+                Reply::with_binary(
+                    &pb_mapper_computer_proto::ScreenshotReply { meta, format },
+                    bytes,
+                )
+            }
+            GuiCall::Input(request) => {
+                request.validate()?;
+                let performed = backend.input(&request)?;
+                let agent_activity = request
+                    .actions
+                    .iter()
+                    .take(performed as usize)
+                    .rev()
+                    .find_map(|a| self.record(backend, a));
+                Reply::ok(&Observed {
+                    reply: InputReply { performed },
+                    agent_activity,
+                })
+            }
+            GuiCall::Windows(request) => Reply::ok(&WindowsReply {
+                windows: backend.windows(&request)?,
+            }),
+            GuiCall::Focus(request) => {
+                backend.focus(&request)?;
+                self.observed(pb_mapper_computer_proto::Empty {}, Kind::Focus)
+            }
+            GuiCall::Launch(request) => {
+                if request.target.trim().is_empty() {
+                    return Err(Failure::invalid("launch needs a target"));
+                }
+                Reply::ok(&backend.launch(&request)?)
+            }
+            GuiCall::UiTree(request) => Reply::ok(&backend.ui_tree(&request)?),
+            GuiCall::UiAct(request) => {
+                self.observed(backend.ui_act(&request)?, Kind::Accessibility)
+            }
+        }
     }
 }
 
-fn run<B: ComputerBackend>(backend: &mut B, call: GuiCall) -> Result<Reply, Failure> {
-    match call {
-        GuiCall::Info(mut info) => {
-            let BackendInfo {
-                os_version,
-                displays,
-                permissions,
-                accessibility,
-            } = backend.info();
-            info.os_version = os_version;
-            info.displays = displays;
-            info.permissions = permissions;
-            info.features.gui = true;
-            info.features.accessibility = accessibility;
-            Reply::ok(&*info)
-        }
-        GuiCall::Screenshot(request) => {
-            let Picture {
-                meta,
-                format,
-                bytes,
-            } = backend.screenshot(&request)?;
-            if bytes.len() > MAX_IMAGE {
-                return Err(Failure::failed(
-                    "the screenshot is too large to send; ask for a smaller max_size or JPEG",
-                ));
-            }
-            Reply::with_binary(
-                &pb_mapper_computer_proto::ScreenshotReply { meta, format },
-                bytes,
-            )
-        }
-        GuiCall::Input(request) => {
-            request.validate()?;
-            let performed = backend.input(&request)?;
-            Reply::ok(&InputReply { performed })
-        }
-        GuiCall::Windows(request) => Reply::ok(&WindowsReply {
-            windows: backend.windows(&request)?,
-        }),
-        GuiCall::Focus(request) => {
-            backend.focus(&request)?;
-            Reply::ok(&pb_mapper_computer_proto::Empty {})
-        }
-        GuiCall::Launch(request) => {
-            if request.target.trim().is_empty() {
-                return Err(Failure::invalid("launch needs a target"));
-            }
-            Reply::ok(&backend.launch(&request)?)
-        }
-        GuiCall::UiTree(request) => Reply::ok(&backend.ui_tree(&request)?),
-        GuiCall::UiAct(request) => Reply::ok(&backend.ui_act(&request)?),
+/// Work in logical points only until the origin has been subtracted.
+/// This also handles a secondary Retina display left of the primary.
+fn input_position(backend: &mut impl ComputerBackend, point: Point) -> Option<Position> {
+    let display = backend
+        .input_displays()
+        .into_iter()
+        .find(|d| d.bounds.contains(point) && d.scale.is_finite() && d.scale > 0.0)?;
+    let pixel = |v: f64| (v * display.scale).round() as u32;
+    let width = pixel(display.bounds.width);
+    let height = pixel(display.bounds.height);
+    if width == 0 || height == 0 {
+        return None;
     }
+    Some(Position {
+        display: display.id,
+        width,
+        height,
+        x: pixel(point.x - display.bounds.x).min(width - 1),
+        y: pixel(point.y - display.bounds.y).min(height - 1),
+    })
 }

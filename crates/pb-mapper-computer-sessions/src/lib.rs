@@ -2,6 +2,7 @@
 //! neither a driver nor a connection open and cannot start or refresh one.
 use parking_lot::Mutex;
 use pb_mapper_client::sdk::{Connection, PathSnapshot, TunnelStatus};
+use pb_mapper_desktop_activity::{Activity, Sample};
 use pb_mapper_desktop_viewer::Viewer;
 use serde::Serialize;
 use std::{
@@ -22,6 +23,8 @@ pub enum Source {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct SessionState {
+    /// Current GUI input only. Never included in the path history.
+    pub agent_activity: Option<Activity>,
     /// The agent can be idle while a human is watching.
     pub state: &'static str,
     pub participants: Vec<Participant>,
@@ -136,6 +139,7 @@ impl Entry {
 
 #[derive(Default)]
 struct Book {
+    native_activity: Option<Sample>,
     entries: Vec<Entry>,
     history: VecDeque<Change>,
     seq: u64,
@@ -252,6 +256,11 @@ impl Sessions {
         );
     }
 
+    /// Remember only feedback returned by an active GUI write.
+    pub fn native_activity(&self, activity: Option<Activity>) {
+        self.0.lock().native_activity = activity.map(|a| Sample::received(a, Instant::now()));
+    }
+
     pub fn snapshot(&self) -> SessionState {
         let mut book = self.0.lock();
         book.refresh();
@@ -261,7 +270,24 @@ impl Sessions {
             .map(|entry| entry.last.clone())
             .collect();
         let connected = participants.iter().any(|p| p.source != Source::Viewer);
+        let now = Instant::now();
+        if !participants.iter().any(|p| p.source == Source::AgentNative) {
+            book.native_activity = None;
+        }
+        let native = book.native_activity.and_then(|s| s.current(now));
+        let agent_activity = book
+            .entries
+            .iter()
+            .filter_map(|entry| {
+                let Watch::Desktop(viewer) = &entry.watch else {
+                    return None;
+                };
+                viewer.upgrade()?.view().agent_activity
+            })
+            .chain(native)
+            .min_by_key(|a| a.age_ms);
         SessionState {
+            agent_activity,
             state: if connected { "connected" } else { "idle" },
             sample_age_ms: participants
                 .iter()

@@ -913,6 +913,19 @@ class PeerCursorPoint {
   int get hashCode => Object.hash(color, position);
 }
 
+/// A marker is valid only on the display it was sampled on. Keyboard
+/// and accessibility actions carry no text, key names or target contents.
+typedef AgentPoint = ({int x, int y, int width, int height});
+typedef DesktopAgentActivity = ({
+  int seq,
+  int generation,
+  int? participant,
+  String kind,
+  String source,
+  int ageMs,
+  AgentPoint? point,
+});
+
 /// The mirror of `PbDesktopViewV2`: read every rendered frame, never
 /// published through a notifier.
 @immutable
@@ -936,6 +949,7 @@ class DesktopView {
     this.secureDesktop = false,
     this.fresh = false,
     this.paused = false,
+    this.agentSeq = 0,
     this.peerCursorSeq = 0,
     this.peerCursors = const [],
   });
@@ -956,7 +970,7 @@ class DesktopView {
   final int state;
   final bool cursorVisible, controlling, controlAllowed, secureDesktop;
   final bool fresh, paused;
-  final int peerCursorSeq;
+  final int peerCursorSeq, agentSeq;
   final List<DesktopPeerCursor> peerCursors;
 
   @override
@@ -980,6 +994,7 @@ class DesktopView {
       other.secureDesktop == secureDesktop &&
       other.fresh == fresh &&
       other.paused == paused &&
+      other.agentSeq == agentSeq &&
       other.peerCursorSeq == peerCursorSeq &&
       listEquals(other.peerCursors, peerCursors);
   @override
@@ -1002,6 +1017,7 @@ class DesktopView {
     secureDesktop,
     fresh,
     paused,
+    agentSeq,
     peerCursorSeq,
     Object.hashAll(peerCursors),
   ]);

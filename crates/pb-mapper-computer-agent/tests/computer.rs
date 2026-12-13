@@ -44,7 +44,7 @@ impl ComputerBackend for Scripted {
             displays: vec![DisplayInfo {
                 id: 1,
                 name: "main".into(),
-                bounds: Rect::new(0.0, 0.0, 2000.0, 1000.0),
+                bounds: Rect::new(0.0, 0.0, 1920.0, 1080.0),
                 scale: 1.0,
                 primary: true,
             }],
@@ -553,7 +553,7 @@ async fn a_paired_owner_can_take_over_both_services_in_a_full_room() {
     native.token = agent.token_text();
     native.desktop = Some(agent.encode());
     let driver = Arc::new(Driver::new(client.clone(), relay_only(), Some(native), None).unwrap());
-    driver
+    let picture = driver
         .screenshot(Default::default(), Via::Desktop)
         .await
         .unwrap();
@@ -571,6 +571,58 @@ async fn a_paired_owner_can_take_over_both_services_in_a_full_room() {
         .await
         .unwrap();
     assert_eq!(status.access.phase, Phase::Agent);
+
+    // A passive viewer sees the same applied point as the host on both
+    // paths, including a resized desktop capture and a cropped native one.
+    use pb_mapper_computer_proto::activity::{Kind, Source};
+    let mut observed = guests[0].watch(Duration::from_millis(25));
+    for (capture, source, x, y, pixel) in [
+        (
+            Some(picture.capture),
+            Source::Desktop,
+            800.0,
+            450.0,
+            (960, 540),
+        ),
+        (None, Source::Native, 10.0, 4.0, (1020, 8)),
+    ] {
+        let capture = match capture {
+            Some(id) => id,
+            None => {
+                driver
+                    .screenshot(Default::default(), Via::Native)
+                    .await
+                    .unwrap()
+                    .capture
+            }
+        };
+        driver
+            .click(Target::Pixel { x, y }, MouseButton::Left, 1, Some(capture))
+            .await
+            .unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            observed.wait_for(|s| {
+                s.agent_activity
+                    .is_some_and(|a| a.source == source && a.kind == Kind::Click)
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let marker = guests[0].view().agent_activity.unwrap();
+        assert_eq!(marker.participant, status.access.agent);
+        let at = marker.position.unwrap();
+        assert_eq!((at.x, at.y), pixel);
+        assert_eq!(guests[0].view().peer_count, 0);
+        if source == Source::Native {
+            assert_eq!(
+                driver.session_state().agent_activity.unwrap().position,
+                Some(at)
+            );
+        }
+    }
+    machine.seen.actions.lock().unwrap().clear();
     #[cfg(unix)]
     driver
         .spawn(pb_mapper_computer_proto::SpawnRequest {
@@ -688,6 +740,11 @@ async fn a_paired_owner_can_take_over_both_services_in_a_full_room() {
     .await
     .unwrap();
     assert_eq!(host.status().viewers.len(), 4);
+    assert!(
+        guests
+            .iter()
+            .all(|viewer| viewer.view().agent_activity.is_none())
+    );
     assert!(host.issue_invitation(Role::Agent).is_err());
     let released = Viewer::manage(
         &client,

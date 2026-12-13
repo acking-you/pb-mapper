@@ -299,6 +299,10 @@ fn rect([left, top, right, bottom]: [i32; 4]) -> Rect {
 }
 
 impl ComputerBackend for AndroidComputer {
+    fn input_displays(&mut self) -> Vec<DisplayInfo> {
+        self.displays().unwrap_or_default()
+    }
+
     fn info(&mut self) -> BackendInfo {
         let attached = self.calls.attached();
         let device = if attached { self.device().ok() } else { None };

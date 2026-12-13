@@ -371,6 +371,11 @@ enum ViewerRequest {
     CursorShape {
         shape: u16,
     },
+    /// Resolve only a marker still current for the exact picture generation.
+    AgentActivity {
+        generation: u64,
+        seq: u32,
+    },
     /// Wake a locked Mac display and submit its login password (`Viewer::unlock`).
     Unlock {
         password: String,
@@ -759,6 +764,14 @@ fn viewer_call(state: &DesktopState, request: ViewerRequest) -> Result<Value, Ct
         }
         ViewerRequest::Pause => state.set_paused(true),
         ViewerRequest::Resume => state.set_paused(false),
+        ViewerRequest::AgentActivity { generation, seq } => {
+            let activity = viewer.and_then(|viewer| {
+                let view = viewer.view();
+                view.agent_activity
+                    .filter(|a| view.generation == generation && a.seq as u32 == seq)
+            });
+            return Ok(json!(activity));
+        }
         ViewerRequest::CursorShape { shape } => {
             let Some(shape) = viewer.and_then(|viewer| viewer.cursor_shape(shape)) else {
                 return Ok(Value::Null);
@@ -825,6 +838,8 @@ pub struct PbDesktopViewV2 {
     pub peer_count: u8,
     /// Palette index (`0..4`) for each active peer cursor.
     pub peer_color: [u8; 3],
+    /// Previously zero. Low sequence bits of the current agent marker.
+    /// Zero means absent. Older callers ignore this word.
     pub reserved: u32,
 }
 // The layout of perf 7.4, field by field: `From` fills it by name, so a
@@ -888,7 +903,7 @@ impl From<DesktopView> for PbDesktopViewV2 {
             peer_y: view.peer_y,
             peer_count: view.peer_count,
             peer_color: view.peer_color,
-            reserved: 0,
+            reserved: view.agent_activity.map_or(0, |a| a.seq as u32),
         }
     }
 }
