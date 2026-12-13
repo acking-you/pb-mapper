@@ -1212,6 +1212,33 @@ class DesktopLink {
 }
 
 /// Only the path labels needed in the quality panel cross into its model.
+typedef DesktopRoomInfo = ({
+  String? video,
+  String offered,
+  String common,
+  int seatsFree,
+});
+
+DesktopRoomInfo? _roomInfo(Object? room) {
+  if (room is! Map || room['seats_free'] is! int) return null;
+  String codecs(Object? set) {
+    if (set is! Map) return '—';
+    final values = [
+      if (set['h264'] == true) 'H.264',
+      if (set['h265'] == true) 'H.265',
+      if (set['jpeg'] == true) 'JPEG',
+    ];
+    return values.isEmpty ? '—' : values.join(' / ');
+  }
+
+  return (
+    video: room['video'] as String?,
+    offered: codecs(room['offered']),
+    common: codecs(room['common']),
+    seatsFree: room['seats_free'] as int,
+  );
+}
+
 typedef DesktopPathDetails = ({String? reason, int? retryMs, String? standby});
 
 DesktopPathDetails? _pathDetails(Object? network) {
@@ -1237,6 +1264,7 @@ class DesktopStats {
     this.path = '',
     this.relayTransport,
     this.pathDetails,
+    this.room,
     this.rttMs,
     this.baseRttMs,
     this.queueDelayMs,
@@ -1291,6 +1319,7 @@ class DesktopStats {
     path: stats['path'] as String? ?? '',
     relayTransport: stats['relay_transport'] as String?,
     pathDetails: _pathDetails(stats['network']),
+    room: _roomInfo(status['room']),
     rttMs: stats['rtt_ms'] as int?,
     baseRttMs: stats['base_rtt_ms'] as int?,
     queueDelayMs: stats['queue_delay_ms'] as int?,
@@ -1346,6 +1375,7 @@ class DesktopStats {
   final String path;
   final String? relayTransport;
   final DesktopPathDetails? pathDetails;
+  final DesktopRoomInfo? room;
 
   /// The in-band probe's round trip, through the picture's own stream.
   final int? rttMs, baseRttMs, queueDelayMs, pictureLatencyMs;
@@ -1427,6 +1457,7 @@ class DesktopStats {
       other.path == path &&
       other.relayTransport == relayTransport &&
       other.pathDetails == pathDetails &&
+      other.room == room &&
       other.rttMs == rttMs &&
       other.baseRttMs == baseRttMs &&
       other.queueDelayMs == queueDelayMs &&
@@ -1472,6 +1503,7 @@ class DesktopStats {
     path,
     relayTransport,
     pathDetails,
+    room,
     rttMs,
     baseRttMs,
     queueDelayMs,

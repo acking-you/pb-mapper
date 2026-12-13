@@ -24,12 +24,12 @@ pub use pb_mapper_desktop_host::{
     recover_display_modes, request_permission, trust,
 };
 pub use pb_mapper_desktop_proto::{
-    Adaptation, Button, CursorKind, CursorPosition, CursorShape, DesktopContext, DesktopKind,
-    Display, DisplayModeError, DoubleClickGuard, EncodedFrame, HostOs, Input, InputEvent,
-    Invitation, InvitationError, InvitationFormat, Key, KeyframeReason, Mode, ModeList, ModeTarget,
-    NoticeCode, QualityPreset, RateModel, RejectReason, Resolution, Route, SessionState,
-    StateReason, StopReason, VideoCodec, VideoFormat, VideoLimits, VideoRate, VideoSize,
-    valid_service,
+    Adaptation, AdmissionReason, Button, Codecs, CursorKind, CursorPosition, CursorShape,
+    DesktopContext, DesktopKind, Display, DisplayModeError, DoubleClickGuard, EncodedFrame, HostOs,
+    Input, InputEvent, Invitation, InvitationError, InvitationFormat, Key, KeyframeReason, Mode,
+    ModeList, ModeTarget, NoticeCode, QualityPreset, RateModel, RejectReason, Resolution, RoomInfo,
+    RoomRejection, Route, SessionState, StateReason, StopReason, VideoCodec, VideoFormat,
+    VideoLimits, VideoRate, VideoSize, valid_service,
 };
 pub use pb_mapper_desktop_viewer::{
     AttachError, ConnectError, ConnectStage, DecoderInfo, DecoderState, Decoders, DesktopView,

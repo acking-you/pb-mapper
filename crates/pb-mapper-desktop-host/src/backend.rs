@@ -80,6 +80,14 @@ pub trait Backend: 'static {
     fn capture_consistent(&mut self, expected: &DesktopContext) -> Result<Vec<u8>> {
         capture_checked(self, expected, Self::capture)
     }
+    /// Poll an on-demand picture. The same nonzero id is polled until the
+    /// picture is ready. A simple synchronous JPEG source can implement
+    /// this with capture_consistent. Production video backends must use a
+    /// nonblocking source or report Unsupported.
+    fn poll_still(&mut self, _id: u64, expected: &DesktopContext) -> Result<Option<Vec<u8>>> {
+        self.capture_consistent(expected).map(Some)
+    }
+
     /// Drain finished output, then (encoder backends) submit at most one
     /// capture. The default captures one JPEG picture. A `keyframe` is asked
     /// for once: an encoder backend keeps it until a picture it submits
@@ -334,6 +342,9 @@ impl<B: Backend + ?Sized> Backend for Box<B> {
     }
     fn capture_consistent(&mut self, expected: &DesktopContext) -> Result<Vec<u8>> {
         (**self).capture_consistent(expected)
+    }
+    fn poll_still(&mut self, id: u64, expected: &DesktopContext) -> Result<Option<Vec<u8>>> {
+        (**self).poll_still(id, expected)
     }
     fn capture_video(
         &mut self,

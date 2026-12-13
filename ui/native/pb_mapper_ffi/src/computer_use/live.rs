@@ -244,6 +244,7 @@ pub(super) async fn call(handle: &PbMapperHandle, request: Request) -> Result<Va
         Request::Remove { id } => added::remove(handle, &id).await?,
         Request::Rename { id, name } => added::rename(handle, &id, name).await?,
         Request::Check { id } => return computers::check(handle, &id).await,
+        Request::LegacyVideo { id } => computers::legacy_video(handle, &id).await?,
         Request::Preview { id, max_size } => {
             return computers::preview(handle, &id, max_size).await;
         }

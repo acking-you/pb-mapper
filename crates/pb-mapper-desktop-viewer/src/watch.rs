@@ -28,6 +28,7 @@ impl Viewer {
 /// The same viewer status, what moves with every frame aside.
 fn same_viewer(a: &ViewerStatus, b: &ViewerStatus) -> bool {
     let ViewerStatus {
+        room,
         state,
         stage,
         reason,
@@ -52,7 +53,8 @@ fn same_viewer(a: &ViewerStatus, b: &ViewerStatus) -> bool {
         decoder,
         stats: _,
     } = a;
-    *state == b.state
+    *room == b.room
+        && *state == b.state
         && *stage == b.stage
         && *reason == b.reason
         && *message == b.message

@@ -291,6 +291,10 @@ impl CursorSource for NoCursor {
 /// video decoder.
 pub struct AndroidStill(Arc<Capture>);
 impl StillCapture for AndroidStill {
+    fn independent(&self) -> impl FnOnce() -> Option<Self> + Send + 'static {
+        let capture = self.0.clone();
+        move || Some(Self(capture))
+    }
     fn jpeg(&mut self, display: &Display) -> Result<Vec<u8>> {
         let still = Still {
             crop: [0, 0, display.width, display.height],

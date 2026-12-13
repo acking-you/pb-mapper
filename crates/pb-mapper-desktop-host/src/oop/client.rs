@@ -574,6 +574,27 @@ impl Backend for RemoteBackend {
         crate::backend::capture_checked(self, expected, Self::capture)
     }
     /// The worker pushes each unit as it finishes.
+    fn poll_still(&mut self, id: u64, expected: &DesktopContext) -> Result<Option<Vec<u8>>> {
+        if id == 0
+            || expected.desktop != crate::DesktopKind::Ordinary
+            || self.context.as_ref() != Some(expected)
+        {
+            return Err(error("invalid still context"));
+        }
+        let image = self
+            .call(Request::PollStill {
+                id,
+                expected: expected.clone(),
+            })?
+            .image;
+        if self.context.as_ref() != Some(expected) {
+            return Err(error("desktop changed during still capture"));
+        }
+        if image.is_empty() {
+            return Ok(None);
+        }
+        pb_mapper_desktop_still::bounded(image).map(Some)
+    }
     fn drain_poll(&self) -> Option<Duration> {
         None
     }

@@ -405,6 +405,12 @@ fn connect_error(failure: ConnectError) -> CtlError {
         ConnectError::IdentityChanged => ErrorCode::IdentityChanged,
         ConnectError::VersionMismatch => ErrorCode::VersionMismatch,
         ConnectError::Busy => ErrorCode::HostBusy,
+        ConnectError::Room(failure) => match failure.reason {
+            desktop::AdmissionReason::RoomFull => ErrorCode::RoomFull,
+            desktop::AdmissionReason::NoCommonCodec => ErrorCode::NoCommonCodec,
+            desktop::AdmissionReason::RoomRestarting => ErrorCode::RoomRestarting,
+            desktop::AdmissionReason::ControlDenied => ErrorCode::ControlDenied,
+        },
         ConnectError::Denied => ErrorCode::AccessDenied,
         ConnectError::InvalidRequest => ErrorCode::InvalidArgument,
         ConnectError::Protocol(_) => ErrorCode::Protocol,

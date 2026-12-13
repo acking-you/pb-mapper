@@ -3485,6 +3485,7 @@ dependencies = [
  "pb-mapper-desktop-platform",
  "pb-mapper-desktop-proto",
  "pb-mapper-desktop-qos",
+ "pb-mapper-desktop-still",
  "pb-mapper-desktop-transport",
  "pb-mapper-desktop-viewer",
  "pb-mapper-testkit",
@@ -3566,6 +3567,13 @@ dependencies = [
 
 [[package]]
 name = "pb-mapper-desktop-sps"
+version = "0.19.0"
+dependencies = [
+ "pb-mapper-desktop-proto",
+]
+
+[[package]]
+name = "pb-mapper-desktop-still"
 version = "0.19.0"
 dependencies = [
  "pb-mapper-desktop-proto",

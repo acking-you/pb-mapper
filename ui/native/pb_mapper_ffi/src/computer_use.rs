@@ -19,6 +19,7 @@
 //! computer_use_remove        {id}                       → STATUS
 //! computer_use_rename        {id, name}                 → STATUS
 //! computer_use_check         {id}                       → {path, native, desktop}
+//! computer_use_legacy_video  {id}                       → status
 //! computer_use_preview       {id, max_size?}            → {format, data, width, height, tier}
 //! ```
 //!
@@ -138,6 +139,8 @@ enum Request {
     Rename { id: String, name: String },
     #[serde(rename = "computer_use_check")]
     Check { id: String },
+    #[serde(rename = "computer_use_legacy_video")]
+    LegacyVideo { id: String },
     #[serde(rename = "computer_use_preview")]
     Preview {
         id: String,

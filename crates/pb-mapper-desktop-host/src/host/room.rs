@@ -218,6 +218,11 @@ impl Room {
         else {
             return Err(RejectReason::Denied);
         };
+        if held.session.shared.stills != session.shared.stills
+            || held.session.codec != session.codec
+        {
+            return Err(RejectReason::InvalidRequest);
+        }
         if held.standby.is_some() {
             return Err(RejectReason::Busy);
         }
@@ -266,62 +271,24 @@ impl Room {
         true
     }
 
-    /// Pick a codec every live viewer in the room and the newcomer can decode,
-    /// returning any live sessions whose current codec differs.
-    pub(crate) fn negotiate_codec(
+    /// An admission may start a video encoder alongside a still-only
+    /// subscription. It may never replace a live viewer's encoder.
+    pub(crate) fn info(
         &self,
-        offered_codecs: &[VideoCodec],
-        offered_h265: bool,
-    ) -> Option<(VideoCodec, Vec<Arc<Session>>)> {
+        offered: crate::protocol::Codecs,
+        stills: bool,
+    ) -> crate::protocol::RoomInfo {
         let inner = self.inner.lock();
-        if inner.closed || self.exit_rx.borrow().is_some() {
-            return None;
-        }
-        // A compatible join should preserve every existing session and grant.
-        let current_supported = match inner.codec {
-            VideoCodec::H265 => offered_h265 && !worker::h265_failed(),
-            codec => offered_codecs.contains(&codec),
-        };
-        if current_supported {
-            return Some((inner.codec, Vec::new()));
-        }
-        let can_h265 = self.h265
-            && !worker::h265_failed()
-            && offered_h265
-            && inner
+        crate::shared::room_info(
+            inner
                 .slots
                 .iter()
                 .flatten()
-                .all(|slot| slot.session.offered_h265);
-        let can_h264 = offered_codecs.contains(&VideoCodec::H264)
-            && inner
-                .slots
-                .iter()
-                .flatten()
-                .all(|slot| slot.session.offered_codecs.contains(&VideoCodec::H264));
-        let can_jpeg = offered_codecs.contains(&VideoCodec::Jpeg)
-            && inner
-                .slots
-                .iter()
-                .flatten()
-                .all(|slot| slot.session.offered_codecs.contains(&VideoCodec::Jpeg));
-        let common = if can_h265 {
-            VideoCodec::H265
-        } else if can_h264 {
-            VideoCodec::H264
-        } else if can_jpeg {
-            VideoCodec::Jpeg
-        } else {
-            return None;
-        };
-        let incompatible = inner
-            .slots
-            .iter()
-            .flatten()
-            .filter(|slot| slot.session.codec != common)
-            .map(|slot| slot.session.clone())
-            .collect();
-        Some((common, incompatible))
+                .map(|s| s.session.shared.as_ref()),
+            inner.codec,
+            offered,
+            stills,
+        )
     }
 
     pub(crate) fn set_codec(&self, codec: VideoCodec) {

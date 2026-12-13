@@ -55,6 +55,7 @@ async fn until(
 
 fn state(generation: u64, controlling: bool) -> HostMessage {
     HostMessage::State(StateRecord {
+        room: None,
         state: SessionState::Streaming,
         reason: None,
         message: String::new(),
@@ -169,6 +170,39 @@ async fn scripted_host_session_acknowledges_first_and_authorises_input_by_presen
         Some(ConnectError::InvalidRequest)
     ));
 
+    // A legacy v2 host rejects an empty video offer before renegotiating
+    // the room. A still request cannot silently replace its active video.
+    let (mut stream, mut old) = tokio::io::duplex(1 << 14);
+    let still = ViewerConfig::new(vec![VideoCodec::Jpeg]);
+    let (declined, ()) = tokio::join!(
+        crate::session::handshake(&mut stream, TOKEN.into(), &still, None, true),
+        async {
+            let ViewerMessage::Authenticate {
+                codecs,
+                capabilities,
+                ..
+            } = receive(&mut old).await
+            else {
+                panic!("expected Authenticate");
+            };
+            assert!(codecs.is_empty());
+            assert!(
+                capabilities
+                    .iter()
+                    .any(|c| c == crate::protocol::CAPABILITY_STILLS)
+            );
+            send(
+                &mut old,
+                HostMessage::Rejected {
+                    reason: RejectReason::InvalidRequest,
+                },
+                None,
+            )
+            .await;
+        }
+    );
+    assert!(matches!(declined, Err(ConnectError::InvalidRequest)));
+
     let (viewer, mut host, authenticate) = connect(accepted()).await;
     let viewer = viewer.unwrap();
     let ViewerMessage::Authenticate {
@@ -185,6 +219,7 @@ async fn scripted_host_session_acknowledges_first_and_authorises_input_by_presen
     assert_eq!(
         capabilities,
         [
+            crate::protocol::CAPABILITY_ROOM,
             CAPABILITY_ENCODER_DWELL,
             CAPABILITY_CURSOR_SEQUENCE,
             CAPABILITY_DISPLAY_MODE,
@@ -322,3 +357,5 @@ async fn scripted_host_session_acknowledges_first_and_authorises_input_by_presen
     assert!(matches!(viewer.input(2, &shift), Err(InputError::Closed)));
     viewer.stop().await.unwrap();
 }
+
+mod stills;

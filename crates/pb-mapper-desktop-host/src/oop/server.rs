@@ -780,6 +780,15 @@ pub(crate) fn serve<B: Backend>(
             vec![]
         }
         Request::Capture {} => backend.capture_consistent(&context)?,
+        Request::PollStill { id, expected } => {
+            if id == 0 || expected != context || expected.desktop != crate::DesktopKind::Ordinary {
+                return Err(error("invalid still context"));
+            }
+            match backend.poll_still(id, &expected)? {
+                None => Vec::new(),
+                Some(jpeg) => pb_mapper_desktop_still::bounded(jpeg)?,
+            }
+        }
         Request::Presented { generation } => {
             if generation != context.generation {
                 return Err(error("stale helper presentation"));

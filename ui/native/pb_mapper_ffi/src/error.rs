@@ -55,6 +55,11 @@ pub enum ErrorCode {
     IdentityChanged,
     /// The remote computer is already serving another viewer.
     HostBusy,
+    RoomFull,
+    NoCommonCodec,
+    RoomRestarting,
+    ControlDenied,
+    LegacyVideo,
     /// The remote computer refused the invitation.
     AccessDenied,
     /// A pb-mapper setup string was given where a desktop invitation belongs.

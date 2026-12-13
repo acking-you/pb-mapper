@@ -795,6 +795,7 @@ class ViewerOverlayLayer extends StatelessWidget {
             secure &&
             s.hostOs == 'macos' &&
             s.controlAllowed &&
+            s.controlWanted &&
             s.capabilities.contains('unlock');
         final secureBody = s.hostOs == 'macos'
             ? (canUnlockMac
@@ -921,6 +922,9 @@ class ViewerOverlayLayer extends StatelessWidget {
         title,
       ),
       DesktopEndReason.unreachable => l10n.viewerEndedUnreachable,
+      _ when code == 'ROOM_FULL' => l10n.viewerRoomFull,
+      _ when code == 'NO_COMMON_CODEC' => l10n.viewerNoCommonCodec,
+      _ when code == 'CONTROL_DENIED' => l10n.viewerDenied,
       _ when code == 'VAULT_UNAVAILABLE' || code == 'NOT_FOUND' =>
         l10n.viewerVaultUnavailable,
       _ => switch (s.failure?.message) {

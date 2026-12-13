@@ -325,6 +325,13 @@ mixin FakeComputerUse implements ComputerUseApi {
   }
 
   @override
+  Future<ComputerUseStatus> computerUseLegacyVideo(String id) async {
+    logComputerUse('computer_use_legacy_video', {'id': id});
+    _listed(id);
+    return computerUseSnapshot;
+  }
+
+  @override
   Future<ComputerUseCheck> computerUseCheck(String id) async {
     logComputerUse('computer_use_check', {'id': id});
     final c = _listed(id);

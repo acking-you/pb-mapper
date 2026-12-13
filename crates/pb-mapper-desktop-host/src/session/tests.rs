@@ -8,6 +8,7 @@ use crate::{
 fn streaming(generation: u64) -> EngineState {
     let mut engine = EngineState::connecting(true);
     engine.record = StateRecord {
+        room: None,
         state: SessionState::Streaming,
         generation,
         display: Some(Display {

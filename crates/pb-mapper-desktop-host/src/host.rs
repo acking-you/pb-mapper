@@ -24,7 +24,7 @@ use crate::{
     session::{Session, stop_message},
     shared::Policy,
     watch::{ChangeSignal, HostChanges},
-    worker::{self, RoomShared, RoomSlotConfig, WorkerExit, WorkerHandle},
+    worker::{RoomShared, RoomSlotConfig, WorkerExit, WorkerHandle},
 };
 use parking_lot::Mutex;
 use pb_mapper_client::sdk::{

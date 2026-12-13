@@ -1432,7 +1432,8 @@ class DesktopStore {
     _failure = null;
     _identityChanged = false;
     _stoppedWhileHidden = null;
-    _controlWanted = true;
+    // A new viewer joins as a spectator even on a share that permits control.
+    _controlWanted = false;
     _cancelControlCooldown();
     _quality.value = target.quality;
     if (!sameComputer) {
@@ -1562,7 +1563,7 @@ class DesktopStore {
   void _connectFailed(DesktopFailure failure) {
     if (failure.code == 'DECODER' && _fallBackFromH265()) return;
     switch (failure.code) {
-      case 'IO' || 'HOST_BUSY':
+      case 'IO' || 'HOST_BUSY' || 'ROOM_RESTARTING':
         _scheduleReconnect(failure);
       case 'IDENTITY_CHANGED':
         // The pinned identity is kept; only a deliberate new invitation
@@ -1788,8 +1789,9 @@ class DesktopStore {
         } else {
           _hasPicture = true;
         }
-        if (status.reason == 'input_failed') {
-          // The host's input failed: do not win control back by itself.
+        if (status.reason == 'input_failed' ||
+            status.reason == 'control_denied') {
+          // Never ask again after a refusal without a new user gesture.
           _controlWanted = false;
         }
         if (_phase() == DesktopPhase.live) {
@@ -1816,7 +1818,7 @@ class DesktopStore {
   /// the user's ([setDisplayMode]), never sent again from here, even while
   /// the host has not yet shown it.
   void _reapplyFitLocal(DesktopViewerStatus status) {
-    if (!status.controlling) {
+    if (!_controlWanted || !status.controlling) {
       _fitLocalDue = true;
       return;
     }
@@ -1924,7 +1926,10 @@ class DesktopStore {
       failure: _failure,
       controlAllowed: status?.controlAllowed ?? false,
       controlWanted: _controlWanted,
-      controlling: (status?.controlling ?? false) && !_controlSuppressed,
+      controlling:
+          _controlWanted &&
+          (status?.controlling ?? false) &&
+          !_controlSuppressed,
       fresh: status?.fresh ?? false,
       secureDesktop: status?.secureDesktop ?? false,
       hasPicture: _hasPicture,
@@ -2807,7 +2812,9 @@ class DesktopStore {
   /// needing a live video frame. Once unlocked, control is requested as soon
   /// as the first fresh frame arrives.
   bool unlockRemote(String password) {
-    if (_disposed || _media == null || password.isEmpty) return false;
+    if (_disposed || _media == null || !_controlWanted || password.isEmpty) {
+      return false;
+    }
     try {
       _api.unlock(password);
       _controlWanted = true;

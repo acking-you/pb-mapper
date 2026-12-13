@@ -113,6 +113,7 @@ impl Pointer {
 /// half of the display and a hand on the right.
 struct Encoded {
     frames: u64,
+    stills: Arc<AtomicU64>,
     inputs: Arc<AtomicU64>,
     pointer: Pointer,
     /// The half whose shape `cursor_shape` last returned.
@@ -138,6 +139,11 @@ impl Backend for Encoded {
             width: 1920,
             height: 1080,
         })
+    }
+
+    fn capture(&mut self) -> Result<Vec<u8>> {
+        self.stills.fetch_add(1, Ordering::Relaxed);
+        Ok(vec![1; UNIT_BYTES])
     }
 
     fn capture_video(
@@ -266,6 +272,8 @@ async fn main() {
     let client = Client::from_credential(relay.addr().to_string(), admin_credential(), true, None);
     let inputs = Arc::new(AtomicU64::new(0));
     let applied = inputs.clone();
+    let stills = Arc::new(AtomicU64::new(0));
+    let captured = stills.clone();
     let pointer = Pointer::default();
     let host_pointer = pointer.clone();
     let mut options = HostOptions::new("desktop:bench");
@@ -275,6 +283,7 @@ async fn main() {
         .backend(move || {
             Ok(Encoded {
                 frames: 0,
+                stills: captured.clone(),
                 inputs: applied.clone(),
                 pointer: host_pointer.clone(),
                 shown: None,
@@ -334,6 +343,51 @@ async fn main() {
     }
     let end = Tally::now(&presented, &inputs);
     start.report("video+pointer", &end);
+
+    // The same pointer sequence with a passive observer and with two
+    // synthetic still requests per second. Count captures and delivered
+    // units, without claiming to measure native readback time.
+    let observer = Viewer::connect_stills(
+        &client,
+        host.invitation(),
+        ConnectOptions {
+            path: PathPolicy::RelayOnly,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let pictures = Arc::new(AtomicU64::new(0));
+    let observer_renderer = render(&observer, pictures.clone(), stop.clone());
+    for (case, demand) in [("video+observer", false), ("video+stills", true)] {
+        let start = Tally::now(&presented, &inputs);
+        let mut tick = tokio::time::interval(POINTER_EVERY);
+        let mut x = 0;
+        let mut next = start.at;
+        while start.at.elapsed() < WINDOW {
+            tick.tick().await;
+            x = (x + 7) % 1920;
+            let _ = viewer.input(viewer.view().generation, &[Input::Move { x, y: 540 }]);
+            if demand && Instant::now() >= next && next < start.at + WINDOW {
+                observer.request_still().unwrap();
+                next += Duration::from_millis(500);
+            }
+        }
+        let end = Tally::now(&presented, &inputs);
+        start.report(case, &end);
+        let calls = stills.load(Ordering::Relaxed);
+        println!(
+            "case={case} captures={calls} pictures={}",
+            pictures.load(Ordering::Relaxed)
+        );
+        if demand {
+            assert!(calls > 0);
+        } else {
+            assert_eq!(calls, 0);
+        }
+    }
+    observer.stop().await.unwrap();
+    observer_renderer.join().unwrap();
 
     let viewer2 = Viewer::connect(
         &client,

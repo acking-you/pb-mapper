@@ -104,6 +104,7 @@ async fn main() -> Outcome {
                     "the host's identity changed: ask for a new invitation"
                 }
                 ConnectError::VersionMismatch => "update pb-mapper on both computers",
+                ConnectError::Room(reason) => reason.reason.as_str(),
                 ConnectError::Busy => "another viewer is connected; try again later",
                 ConnectError::Denied => "the host refused this invitation: it was revoked",
                 ConnectError::InvalidRequest => "the invitation or the video settings are invalid",

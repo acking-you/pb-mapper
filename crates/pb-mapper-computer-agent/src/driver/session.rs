@@ -26,6 +26,16 @@ impl Driver {
 
     /// The remote desktop session, connected now if there is none alive.
     pub(super) async fn desktop(&self) -> Result<Arc<DesktopLink>, Failure> {
+        self.open_desktop(false).await
+    }
+
+    /// Called only by an operator who approved the legacy room's possible
+    /// codec switch. This choice expires with the connection.
+    pub async fn open_legacy_video(&self) -> Result<(), Failure> {
+        self.open_desktop(true).await.map(drop)
+    }
+
+    async fn open_desktop(&self, legacy: bool) -> Result<Arc<DesktopLink>, Failure> {
         let invitation = self.desktop_invitation.as_ref().ok_or_else(|| {
             Failure::unsupported("no remote desktop is configured for the fallback")
         })?;
@@ -42,7 +52,11 @@ impl Driver {
                 return Ok(Arc::clone(link));
             }
         }
-        let link = Arc::new(DesktopLink::connect(&self.client, invitation, self.connect).await?);
+        let link = Arc::new(if legacy {
+            DesktopLink::legacy(&self.client, invitation, self.connect).await?
+        } else {
+            DesktopLink::connect(&self.client, invitation, self.connect).await?
+        });
         // Asked under the lock `close` takes the session under, after it
         // said closed: a session kept here is one `close` then finds.
         let replaced = {

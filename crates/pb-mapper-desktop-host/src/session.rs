@@ -119,10 +119,6 @@ enum End {
 pub(crate) struct Session {
     pub shared: Arc<SessionShared>,
     pub codec: VideoCodec,
-    /// Non-H.265 codecs this viewer offered in `Authenticate`.
-    pub offered_codecs: Vec<VideoCodec>,
-    /// Whether this viewer offered `h265`.
-    pub offered_h265: bool,
     /// The viewer reads the encoder's dwell in `Stats`.
     encoder_dwell: bool,
     /// The viewer reads a `Cursor`'s input watermark.
@@ -243,18 +239,20 @@ impl Session {
             qos.use_one_way();
         }
         let targets = qos.targets(now);
+        let mut shared = SessionShared::new_in_room(
+            slot,
+            wake,
+            peer_cursors_tx,
+            policy,
+            cancel,
+            Targets::new(targets.pace_fps, targets.encoder_bps, targets.min_fps),
+        );
+        shared.offered = crate::protocol::Codecs::offered(&offered_codecs, listed(CAPABILITY_H265));
+        shared.room_info = both(crate::protocol::CAPABILITY_ROOM);
+        shared.stills = both(crate::protocol::CAPABILITY_STILLS);
         Arc::new(Self {
-            shared: Arc::new(SessionShared::new_in_room(
-                slot,
-                wake,
-                peer_cursors_tx,
-                policy,
-                cancel,
-                Targets::new(targets.pace_fps, targets.encoder_bps, targets.min_fps),
-            )),
+            shared: Arc::new(shared),
             codec,
-            offered_codecs,
-            offered_h265: listed(CAPABILITY_H265),
             encoder_dwell: listed(CAPABILITY_ENCODER_DWELL),
             cursor_sequence: listed(CAPABILITY_CURSOR_SEQUENCE),
             display_mode: both(CAPABILITY_DISPLAY_MODE),
@@ -484,7 +482,18 @@ impl Session {
                     shared.wake.notify();
                 }
             }
+            ViewerMessage::Still { request } => {
+                if !shared.stills || self.standing_by() || request == 0 {
+                    return Err(Violation::Framing("invalid still request"));
+                }
+                if request > shared.still_request.fetch_max(request, Ordering::AcqRel) {
+                    shared.wake.notify();
+                }
+            }
             ViewerMessage::Keyframe { reason, after_seq } => {
+                if shared.stills {
+                    return Ok(());
+                }
                 // A viewer that drops predicted frames until the IDR names
                 // the last seq it read: B-send stops sending them, unless an
                 // IDR already followed that seq. Every JPEG picture stands

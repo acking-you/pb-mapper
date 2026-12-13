@@ -155,6 +155,7 @@ impl Reconnect {
             | ViewerReason::HostStopped
             | ViewerReason::HostEnded
             | ViewerReason::Revoked
+            | ViewerReason::StillUnsupported
             | ViewerReason::SecureDesktop
             | ViewerReason::HelperUnavailable
             | ViewerReason::DisplayLost
@@ -170,7 +171,16 @@ impl Reconnect {
     pub fn refused(&mut self, failure: &ConnectError, now: Instant) -> Option<Retry> {
         match failure {
             ConnectError::Transport(_) | ConnectError::Busy => self.backoff(now),
-            ConnectError::IdentityChanged
+            ConnectError::Room(rejection)
+                if matches!(
+                    rejection.reason,
+                    pb_mapper_desktop_proto::AdmissionReason::RoomRestarting
+                ) =>
+            {
+                self.backoff(now)
+            }
+            ConnectError::Room(_)
+            | ConnectError::IdentityChanged
             | ConnectError::VersionMismatch
             | ConnectError::Denied
             | ConnectError::InvalidRequest

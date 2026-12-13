@@ -325,6 +325,7 @@ pub(super) fn current_status(shared: &ViewerShared, sink: &VideoSink) -> ViewerS
             Some(stopped) => stopped.message.clone(),
             None => host.map(|host| host.message.clone()).unwrap_or_default(),
         },
+        room: state.host.as_ref().and_then(|host| host.room),
         control_allowed: state.control_allowed(),
         controlling: state.controlling(),
         control_wanted: state.control_wanted,

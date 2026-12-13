@@ -656,13 +656,16 @@ impl<B: Backend, K: Clock> Engine<B, K> {
         let generation = slot.state.record.generation;
         slot.shared.auth.lock().on_invalidate(generation);
         slot.state.dropped_frames += slot.shared.outgoing.retain_generation(generation) as u64;
-        slot.shared.idr.lock().force(IdrReason::Generation);
-        self.keyframe = true;
+        if !slot.shared.stills {
+            slot.shared.idr.lock().force(IdrReason::Generation);
+            self.keyframe = true;
+        }
     }
 
     /// Desktop-wide new generation: nothing produced or presented before it
     /// admits input on any viewer, older units are dropped, and the next unit is an IDR.
     pub(super) fn invalidate_all(&mut self) {
+        self.stills.cancel();
         self.backend.release();
         self.last_pointer_owner = None;
         self.last_scroll_slot = None;

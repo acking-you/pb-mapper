@@ -12,6 +12,10 @@ All notable changes to this project will be documented in this file.
 
 - The Windows agent card distinguishes desktop screenshots and mouse and keyboard control through a background share from the app’s native tools. A view-only share stays view-only.
 
+- Remote desktop opens in View mode. The quality panel shows available seats and shared video formats. A full room, a codec mismatch and a denied control request have separate explanations.
+
+- Computer Use can request a single JPEG alongside live H.264 or H.265 video in either connection order. Older hosts require explicit approval for a legacy stream that could interrupt another viewer. The Windows helper uses protocol 14.
+
 ## [0.19.0] - 2026-12-12
 
 - Updates: the app's updater can use a proxy of its own, set in **Settings → About → Update proxy**: follow `HTTPS_PROXY`/`HTTP_PROXY` (the default, as before), connect directly, or use a custom HTTP proxy (`host:port` or `http://user:password@host:port`; SOCKS is not supported). It carries only the update check and download. An update can now be cancelled at any step before the hand-off to the installer, not only during the download: the release check, the SHA-256 check, and the platform's checks and staging (checking the mounted DMG's bundle, unpacking a portable ZIP, staging an AppImage) stop and leave no half-written file behind; once the installer is started or the swap is handed off, Cancel is no longer offered. The download keeps its progress bar with size and speed. Choosing another mode forgets a custom proxy's address and password.

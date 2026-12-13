@@ -115,6 +115,10 @@ pub const CAPABILITY_WHEEL_HIRES: &str = "wheel_hires";
 /// does the host write `Accepted::ticket`, and only to a host whose
 /// `Accepted` listed it does the viewer write `Authenticate::standby_for`.
 pub const CAPABILITY_STANDBY: &str = "standby";
+/// Authenticated room diagnostics and precise admission failures.
+pub const CAPABILITY_ROOM: &str = "room_info";
+/// A JPEG on explicit demand, independent of the room video encoder.
+pub const CAPABILITY_STILLS: &str = "jpeg_stills";
 /// Both ways: this end speaks remote lock-screen wake and password unlock.
 /// Only when both listed it may the viewer write `ViewerMessage::Unlock`, and
 /// only then does the host write `NoticeCode::UnlockFailed`.
@@ -347,7 +351,8 @@ pub enum ViewerMessage {
         /// The 43-character base64url form of the invitation's 32-byte token.
         token: String,
         /// One or two codecs, in the viewer's preference order; never
-        /// `h265`, which is the capability of that name.
+        /// `h265`, which is the capability of that name. Empty only
+        /// for `jpeg_stills`, which subscribes to no video stream.
         codecs: Vec<VideoCodec>,
         /// Constant for the session.
         limits: VideoLimits,
@@ -394,6 +399,9 @@ pub enum ViewerMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after_seq: Option<u64>,
     },
+    /// A strictly increasing request number, returned as the JPEG frame
+    /// id. A later pending request supersedes the earlier one.
+    Still { request: u64 },
     /// 1..=120: a runtime limit, separate from `limits`.
     FpsCap { fps: u32 },
     /// Live: never a reconnect, never an encoder rebuild.
@@ -572,10 +580,85 @@ pub struct StatsRecord {
     pub gop: u32,
 }
 
+/// Decodability as advertised at admission, including the separate H.265
+/// capability. A fixed shape bounds the metadata on either side.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Codecs {
+    pub jpeg: bool,
+    pub h264: bool,
+    pub h265: bool,
+}
+
+impl Codecs {
+    pub fn offered(codecs: &[VideoCodec], h265: bool) -> Self {
+        Self {
+            jpeg: codecs.contains(&VideoCodec::Jpeg),
+            h264: codecs.contains(&VideoCodec::H264),
+            h265,
+        }
+    }
+    pub fn includes(self, codec: VideoCodec) -> bool {
+        match codec {
+            VideoCodec::Jpeg => self.jpeg,
+            VideoCodec::H264 => self.h264,
+            VideoCodec::H265 => self.h265,
+        }
+    }
+    pub fn intersect(self, other: Self) -> Self {
+        Self {
+            jpeg: self.jpeg && other.jpeg,
+            h264: self.h264 && other.h264,
+            h265: self.h265 && other.h265,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoomInfo {
+    /// Stills count towards capacity but impose no constraints on video.
+    pub video: Option<VideoCodec>,
+    pub common: Option<Codecs>,
+    pub offered: Codecs,
+    pub seats_free: u8,
+    pub stills: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdmissionReason {
+    RoomFull,
+    NoCommonCodec,
+    RoomRestarting,
+    ControlDenied,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoomRejection {
+    pub reason: AdmissionReason,
+    pub room: RoomInfo,
+}
+
+impl AdmissionReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::RoomFull => "room_full",
+            Self::NoCommonCodec => "no_common_codec",
+            Self::RoomRestarting => "room_restarting",
+            Self::ControlDenied => "control_denied",
+        }
+    }
+}
+
 /// What a `State` message carries.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StateRecord {
+    /// Only to a viewer that negotiated `room_info`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<RoomInfo>,
     pub state: SessionState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<StateReason>,
@@ -691,6 +774,8 @@ impl TryFrom<UncheckedShapeRecord> for ShapeRecord {
 pub enum RejectReason {
     Denied,
     Busy,
+    /// Sent only after authentication to peers listing `room_info`.
+    Room(RoomRejection),
     InvalidRequest,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -704,6 +789,8 @@ pub enum SessionState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StateReason {
+    /// Only in a negotiated still subscription.
+    StillUnsupported,
     SecureDesktop,
     HelperUnavailable,
     CaptureFailed,

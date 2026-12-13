@@ -194,7 +194,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
             self.slots
                 .iter()
                 .flatten()
-                .filter(|slot| !slot.paused)
+                .filter(|slot| !slot.paused && !slot.shared.stills)
                 .filter_map(|slot| slot.shared.idr.lock().due_at(tick))
                 .min()
         };
@@ -226,7 +226,12 @@ impl<B: Backend, K: Clock> Engine<B, K> {
             } else if let Some(slot) = &mut self.slots[idx] {
                 if slot.paused {
                     slot.paused = false;
-                    self.keyframe = true;
+                    if !slot.shared.stills {
+                        self.keyframe = true;
+                    }
+                }
+                if slot.shared.stills {
+                    continue;
                 }
                 desired_limits = Some(match desired_limits {
                     None => slot.limits,
@@ -333,19 +338,15 @@ impl<B: Backend, K: Clock> Engine<B, K> {
         // last, so that it is asked only for a tick that would capture.
         if tick_due
             && pending < ENCODER_DEPTH
-            && self
-                .slots
-                .iter()
-                .flatten()
-                .any(|slot| !slot.paused && slot.shared.outgoing.len() < TRANSPORT_GATE)
+            && self.slots.iter().flatten().any(|slot| {
+                !slot.paused && !slot.shared.stills && slot.shared.outgoing.len() < TRANSPORT_GATE
+            })
             && !self.backend.video_full()
         {
             let keyframe = self.keyframe
-                || self
-                    .slots
-                    .iter()
-                    .flatten()
-                    .any(|slot| !slot.paused && slot.shared.idr.lock().take_due(now));
+                || self.slots.iter().flatten().any(|slot| {
+                    !slot.paused && !slot.shared.stills && slot.shared.idr.lock().take_due(now)
+                });
             let rate = VideoRate {
                 bitrate: encoder_bps,
                 pace_fps,
@@ -368,7 +369,12 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                     // Handed over: an IDR still in the encoder at the next
                     // tick must not be asked for again.
                     self.keyframe = false;
-                    for slot in self.slots.iter().flatten().filter(|slot| !slot.paused) {
+                    for slot in self
+                        .slots
+                        .iter()
+                        .flatten()
+                        .filter(|slot| !slot.paused && !slot.shared.stills)
+                    {
                         slot.shared.idr.lock().answered(now);
                     }
                 }
@@ -395,7 +401,12 @@ impl<B: Backend, K: Clock> Engine<B, K> {
         if tick_due {
             // Transport backpressure or a full encoder, never presentation:
             // skip the tick and still collect what a push encoder finished.
-            for slot in self.slots.iter_mut().flatten().filter(|slot| !slot.paused) {
+            for slot in self
+                .slots
+                .iter_mut()
+                .flatten()
+                .filter(|slot| !slot.paused && !slot.shared.stills)
+            {
                 slot.state.skipped_ticks += 1;
             }
             if pending >= ENCODER_DEPTH {
@@ -451,7 +462,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
             .slots
             .iter()
             .flatten()
-            .filter(|slot| !slot.paused)
+            .filter(|slot| !slot.paused && !slot.shared.stills)
             .count();
         if active_count == 0 {
             return;
@@ -469,7 +480,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
             let Some(slot) = &mut self.slots[idx] else {
                 continue;
             };
-            if slot.paused {
+            if slot.paused || slot.shared.stills {
                 continue;
             }
             if format.keyframe {

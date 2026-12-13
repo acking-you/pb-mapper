@@ -108,6 +108,7 @@ impl Plan {
     /// a viewer that may take more than the relay; `None` for any other.
     pub(super) fn new(base: Option<PlanBase>, accepted: &Accepted) -> Option<Self> {
         let PlanBase {
+            stills: _,
             client,
             invitation,
             options,
@@ -136,6 +137,7 @@ impl Plan {
 
 /// What `Viewer::connect` keeps for a plan, until the host accepted.
 pub(super) struct PlanBase {
+    pub(super) stills: bool,
     pub(super) client: Client,
     pub(super) invitation: Invitation,
     pub(super) options: ConnectOptions,
@@ -490,16 +492,30 @@ async fn authenticate(
             Some(_) => Missed::Refused(failure.into()),
             None => Missed::Retry(failure.into()),
         })?;
-    let accepted = handshake(&mut stream, invitation.token_text(), config, Some(ticket))
-        .await
-        .map_err(|failure| match failure {
-            // The host restarted, or the pair ended: its ticket is gone.
-            ConnectError::Denied | ConnectError::InvalidRequest | ConnectError::Protocol(_) => {
-                Missed::Refused(failure.into())
-            }
-            failure => Missed::Retry(failure.into()),
-        })?;
-    if accepted.codec != codec {
+    let stills = session
+        .shared
+        .state
+        .lock()
+        .capabilities
+        .iter()
+        .any(|c| c == crate::protocol::CAPABILITY_STILLS);
+    let accepted = handshake(
+        &mut stream,
+        invitation.token_text(),
+        config,
+        Some(ticket),
+        stills,
+    )
+    .await
+    .map_err(|failure| match failure {
+        // The host restarted, or the pair ended: its ticket is gone.
+        ConnectError::Room(_)
+        | ConnectError::Denied
+        | ConnectError::InvalidRequest
+        | ConnectError::Protocol(_) => Missed::Refused(failure.into()),
+        failure => Missed::Retry(failure.into()),
+    })?;
+    if accepted.codec != codec || accepted.listed(crate::protocol::CAPABILITY_STILLS) != stills {
         return Err(Missed::Refused(
             "the standby's codec is not the session's".into(),
         ));

@@ -330,6 +330,17 @@ class QualityPanel extends StatelessWidget {
             : null,
         mono: false,
       ),
+      if (st.room case final room? when s.connected)
+        _Row(
+          'room',
+          l10n.qualityRoom,
+          l10n.qualityRoomSeats(
+            room.video == null ? '—' : codecLabel(room.video!),
+            room.seatsFree,
+          ),
+          detail: l10n.qualityRoomCodecs(room.offered, room.common),
+          mono: false,
+        ),
       if (chroma != null) _Row('chroma', l10n.qualityChroma, chroma),
       if (s.connected)
         _Row(

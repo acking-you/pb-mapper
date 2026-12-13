@@ -10,6 +10,8 @@ pub enum ConnectError {
     VersionMismatch,
     /// Another viewer is connected.
     Busy,
+    /// A compatible host rejected the authenticated room request.
+    Room(pb_mapper_desktop_proto::RoomRejection),
     /// The invitation's token was refused.
     Denied,
     /// The codecs, limits or invitation are invalid, here or at the host.
@@ -29,6 +31,7 @@ impl std::fmt::Display for ConnectError {
                 "The other computer runs a different pb-mapper version. Update pb-mapper on both computers.",
             ),
             Self::Busy => f.write_str("the remote computer is already being viewed"),
+            Self::Room(failure) => write!(f, "{} (video {:?}, available seats {}, room decoders {:?}, offered {:?})", failure.reason.as_str(), failure.room.video, failure.room.seats_free, failure.room.common, failure.room.offered),
             Self::Denied => f.write_str("the remote computer refused this invitation"),
             Self::InvalidRequest => f.write_str("invalid desktop invitation or video settings"),
             Self::Cancelled => f.write_str("desktop connection cancelled"),

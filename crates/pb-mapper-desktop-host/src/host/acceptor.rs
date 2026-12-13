@@ -5,12 +5,13 @@ use crate::{
     Display, QualityPreset, Result, VideoCodec, VideoLimits, VideoSize,
     launch::Launch,
     protocol::{
-        CAPABILITY_ARRIVAL_TIME, CAPABILITY_H265, CAPABILITY_KEYFRAME_SEQ, CAPABILITY_PEER_CURSORS,
-        CAPABILITY_STANDBY, HostMessage, PeerColor, PeerSlot, RejectReason, StopReason,
-        ViewerMessage, valid_capabilities,
+        AdmissionReason, CAPABILITY_ARRIVAL_TIME, CAPABILITY_H265, CAPABILITY_KEYFRAME_SEQ,
+        CAPABILITY_PEER_CURSORS, CAPABILITY_ROOM, CAPABILITY_STANDBY, CAPABILITY_STILLS, Codecs,
+        HostMessage, PeerColor, PeerSlot, RejectReason, RoomRejection, ViewerMessage,
+        valid_capabilities,
     },
     qos::scaled_size,
-    session::{self, Session, stop_message},
+    session::{self, Session},
     wire,
     worker::{self, RoomShared, RoomSlotConfig},
 };
@@ -46,6 +47,30 @@ struct Request {
     standby_for: Option<String>,
 }
 impl Request {
+    fn offered(&self) -> Codecs {
+        Codecs::offered(&self.codecs, self.listed(CAPABILITY_H265))
+    }
+    fn stills(&self) -> bool {
+        self.listed(CAPABILITY_STILLS)
+    }
+    fn refusal(&self, room: Option<&Room>, reason: AdmissionReason) -> RejectReason {
+        if !self.listed(CAPABILITY_ROOM) {
+            return RejectReason::Busy;
+        }
+        let mut info = match room {
+            Some(room) => room.info(self.offered(), self.stills()),
+            None => crate::shared::room_info(
+                std::iter::empty(),
+                VideoCodec::Jpeg,
+                self.offered(),
+                self.stills(),
+            ),
+        };
+        if reason == AdmissionReason::RoomFull {
+            info.seats_free = 0;
+        }
+        RejectReason::Room(RoomRejection { reason, room: info })
+    }
     fn listed(&self, wanted: &str) -> bool {
         self.capabilities
             .iter()
@@ -96,7 +121,9 @@ fn expected_video(display: Option<&Display>, limits: VideoLimits) -> VideoSize {
 
 /// What every host speaks, whatever its backend: each is listed back to a
 /// viewer that listed it.
-const SESSION_CAPABILITIES: [&str; 4] = [
+const SESSION_CAPABILITIES: [&str; 6] = [
+    CAPABILITY_ROOM,
+    CAPABILITY_STILLS,
     CAPABILITY_PEER_CURSORS,
     CAPABILITY_ARRIVAL_TIME,
     CAPABILITY_KEYFRAME_SEQ,
@@ -253,6 +280,7 @@ impl Acceptor {
         // the record as it was, with its own end, and so does a standby,
         // which never sent video.
         if !session.standing_by()
+            && !session.shared.stills
             && let Some(rate) = session.closing_rate(Instant::now())
         {
             *self.shared.closing_rate.lock() = Some(rate);
@@ -314,15 +342,35 @@ impl Acceptor {
             .iter()
             .any(|capability| capability == CAPABILITY_H265);
         if let Some(room) = active.as_ref().cloned() {
-            let Some((codec, incompatible)) = room.negotiate_codec(&request.codecs, offered) else {
+            let info = room.info(request.offered(), request.stills());
+            let Some(slot) = room.free_slot() else {
+                let reason = if room.is_closed() {
+                    AdmissionReason::RoomRestarting
+                } else {
+                    AdmissionReason::RoomFull
+                };
                 drop(active);
-                send_rejected(stream, RejectReason::Busy).await;
+                send_rejected(stream, request.refusal(Some(&room), reason)).await;
                 return None;
             };
-            let Some(slot) = room.free_slot() else {
-                drop(active);
-                send_rejected(stream, RejectReason::Busy).await;
-                return None;
+            let codec = if request.stills() {
+                VideoCodec::Jpeg
+            } else if let Some(current) = info.video {
+                if !info.offered.includes(current) {
+                    drop(active);
+                    send_rejected(
+                        stream,
+                        request.refusal(Some(&room), AdmissionReason::NoCommonCodec),
+                    )
+                    .await;
+                    return None;
+                }
+                current
+            } else {
+                choose_codec(
+                    &request.codecs,
+                    offered && room.h265 && !worker::h265_failed(),
+                )
             };
             let video = expected_video(room.display.as_ref(), request.limits);
             let capabilities =
@@ -342,11 +390,7 @@ impl Acceptor {
             .await
             .ok()?
             .ok()?;
-            if !incompatible.is_empty() || codec != room.current_codec() {
-                let message = stop_message(StopReason::Restarting);
-                for session in incompatible {
-                    session.end(StopReason::Restarting, message);
-                }
+            if !request.stills() && codec != room.current_codec() {
                 room.set_codec(codec);
             }
             // A closed session's rate starts only a session that opens a
@@ -384,7 +428,7 @@ impl Acceptor {
         }
         // Never H.265 again in this process once one of its encoders failed,
         // whatever a backend says.
-        let probe = offered && !worker::h265_failed();
+        let probe = (offered || request.stills()) && !worker::h265_failed();
         let mut prepared = self.launch.prepare(probe);
         let deadline = tokio::time::Instant::now() + BACKEND_ANSWER_WAIT;
         let description = tokio::time::timeout_at(deadline, &mut prepared.description)
@@ -406,7 +450,7 @@ impl Acceptor {
             None => false,
         };
         let can_h265 = probe && h265;
-        let codec = choose_codec(&request.codecs, can_h265);
+        let codec = choose_codec(&request.codecs, offered && can_h265);
         let host_capabilities = caps.values();
         let capabilities = negotiated_capabilities(&host_capabilities, &request.capabilities);
         let accepted = HostMessage::Accepted {
@@ -602,29 +646,34 @@ impl Acceptor {
         } else {
             &self.slot
         };
+        let stills = capabilities.iter().any(|c| c == CAPABILITY_STILLS);
         let rejected = if !self.token_matches(&token) {
             RejectReason::Denied
-        } else if !(1..=2).contains(&codecs.len())
+        } else if (!stills && !(1..=2).contains(&codecs.len()))
             // H.265 is the `h265` capability, never a codec offered.
             || codecs.contains(&VideoCodec::H265)
             || limits.validate().is_err()
             || !valid_capabilities(&capabilities)
+            || (stills && (!codecs.is_empty() || capabilities.iter().any(|c| c == CAPABILITY_H265)))
         {
             RejectReason::InvalidRequest
-        } else if let Ok(permit) = permits.clone().try_acquire_owned() {
-            return Some((
-                stream,
-                permit,
-                Request {
-                    codecs,
-                    limits,
-                    quality,
-                    capabilities,
-                    standby_for,
-                },
-            ));
         } else {
-            RejectReason::Busy
+            let request = Request {
+                codecs: if stills {
+                    vec![VideoCodec::Jpeg]
+                } else {
+                    codecs
+                },
+                limits,
+                quality,
+                capabilities,
+                standby_for,
+            };
+            if let Ok(permit) = permits.clone().try_acquire_owned() {
+                return Some((stream, permit, request));
+            }
+            let room = self.shared.room.lock().clone();
+            request.refusal(room.as_deref(), AdmissionReason::RoomFull)
         };
         send_rejected(stream, rejected).await;
         None

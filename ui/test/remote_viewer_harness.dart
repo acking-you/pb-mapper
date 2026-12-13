@@ -40,7 +40,11 @@ class ViewerHarness {
     await store.connect(
       const DesktopTarget(invitation: 'pbd1.viewer', name: 'Viewer'),
     );
-    api.viewerStatusValue = liveStatus(controlling: true);
+    api.viewerStatusValue = liveStatus();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(api.argsOf('control'), isEmpty);
+    expect(store.session.value.inputLive, isFalse);
+    store.control(true);
     await tester.pump(const Duration(milliseconds: 500));
     expect(store.session.value.inputLive, isTrue);
     final harness = ViewerHarness._(

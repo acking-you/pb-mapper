@@ -175,6 +175,7 @@ pub(super) async fn serve(app: &App<'_>, request: Request) -> Result<Value, CtlE
         | Request::AddSession { .. }
         | Request::Remove { .. }
         | Request::Rename { .. }
+        | Request::LegacyVideo { .. }
         | Request::Check { .. }
         | Request::Preview { .. } => {
             return Err(CtlError::unsupported(

@@ -67,6 +67,7 @@ pb-mapper/
 │   ├── pb-mapper-desktop-transport/ # Records over TLS, certificate pinning
 │   ├── pb-mapper-desktop-host/      # The host; its Windows platform in
 │   │                                # platform/windows/
+│   ├── pb-mapper-desktop-still/     # Lazy, bounded readback for independent still pictures
 │   ├── pb-mapper-desktop-platform/  # The seam each OS fills: platform
 │   │                                # traits, failures, the mode journal,
 │   │                                # thread C's wait
@@ -149,11 +150,12 @@ pb-mapper-ffi ─▶ pb-mapper-disk-log ─▶ pb-mapper-core
 pb-mapper-ffi ─▶ pb-mapper-android-jni ─▶ pb-mapper-android-bridge (Android)
 pb-mapper-ffi ─▶ pb-mapper-phone-probe (Android, feature phone-probe)
 pb-mapper-desktop ─▶ pb-mapper-desktop-host, pb-mapper-desktop-viewer
-pb-mapper-desktop-host ─▶ pb-mapper-desktop-{codec,qos,transport,platform},
+pb-mapper-desktop-host ─▶ pb-mapper-desktop-{codec,qos,transport,platform,still},
                           pb-mapper-client, pb-mapper-desktop-mac (macOS),
                           pb-mapper-desktop-android (Android)
 pb-mapper-desktop-{mac,android} ─▶ pb-mapper-desktop-{platform,codec,qos}
 pb-mapper-desktop-android ─▶ pb-mapper-android-bridge
+pb-mapper-desktop-still ─▶ pb-mapper-desktop-proto
 pb-mapper-desktop-platform ─▶ pb-mapper-desktop-proto, pb-mapper-core
 pb-mapper-desktop-viewer ─▶ pb-mapper-desktop-{qos,transport}, pb-mapper-client
 pb-mapper-desktop-{codec,qos,transport} ─▶ pb-mapper-desktop-proto
@@ -431,7 +433,7 @@ Nothing in the SDK crates knows it exists.
   subscriptions alone. A hint never declares a tunnel healthy
 
 - **The remote desktop** (`pb-mapper-desktop*/`): Endpoint-owned, reached as
-  `pb_mapper::desktop`; how it works is in `docs/remote-desktop.md`. Eleven
+  `pb_mapper::desktop`; how it works is in `docs/remote-desktop.md`. Twelve
   crates, whose graph is under Project Structure; each path below is under
   its crate's `src/`
   - **`pb-mapper-desktop-proto/`**: What both ends say to each other, with

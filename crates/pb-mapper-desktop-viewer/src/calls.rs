@@ -357,6 +357,17 @@ impl Viewer {
         self.sink.resume();
     }
 
+    /// Queue one on-demand JPEG, returning the frame id to wait for.
+    /// Multiple unsent requests share the newest answer. A video session
+    /// (including a JPEG stream on an older host) returns `None`.
+    pub fn request_still(&self) -> Option<u64> {
+        let state = self.shared.state.lock();
+        (state.listed(crate::protocol::CAPABILITY_STILLS)
+            && state.stopped.is_none()
+            && !state.paused)
+            .then(|| self.shared.outbound.still())
+    }
+
     /// Ask for an IDR through the sink's limiter; false means it was held back.
     pub fn request_keyframe(&self, reason: KeyframeReason) -> bool {
         self.sink.request_keyframe(reason)

@@ -66,7 +66,11 @@ fn status_of(kind: FailureKind) -> StatusCode {
         FailureKind::NotFound => StatusCode::NOT_FOUND,
         FailureKind::PermissionDenied | FailureKind::Disabled => StatusCode::FORBIDDEN,
         FailureKind::Stale | FailureKind::SecureDesktop => StatusCode::CONFLICT,
-        FailureKind::Busy => StatusCode::SERVICE_UNAVAILABLE,
+        FailureKind::Busy | FailureKind::RoomRestarting => StatusCode::SERVICE_UNAVAILABLE,
+        FailureKind::ControlDenied => StatusCode::FORBIDDEN,
+        FailureKind::RoomFull | FailureKind::NoCommonCodec | FailureKind::LegacyVideo => {
+            StatusCode::CONFLICT
+        }
         FailureKind::Timeout => StatusCode::GATEWAY_TIMEOUT,
         FailureKind::Unreachable => StatusCode::BAD_GATEWAY,
         FailureKind::Unsupported => StatusCode::NOT_IMPLEMENTED,

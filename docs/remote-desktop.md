@@ -86,9 +86,9 @@ is the Remote tab. How the page and the viewer are laid out is in
    host's service and fingerprint before connecting, and refuses a pb-mapper
    setup string. **Connect** (or Enter in the name) opens the viewer.
    **Remember this computer**, on by default, keeps it in the list once its
-   first picture arrives; **Relay only** is under **More options**. The UI
-   requests the host's permitted control only after a fresh frame is actually
-   presented; the SDK's explicit control-grant boundary is unchanged.
+   first picture arrives; **Relay only** is under **More options**. You
+   start in **View**. Choose **Control** when you want to operate the remote
+   desktop. Input needs a host grant and a fresh picture.
 5. Drive it with a mouse and keyboard, or by touch; see
    [Gestures, keys and modifiers](#gestures-keys-and-modifiers). The
    **Shortcuts** menu sends the system shortcuts this computer would keep
@@ -106,7 +106,8 @@ is the Remote tab. How the page and the viewer are laid out is in
    [Who is viewing](#who-is-viewing-and-a-hidden-window)).
 
 There is one shared display, which up to four viewers may watch or control at
-once (a fifth connection is refused as busy); a viewer in control may share
+once. A fifth sees the room is full. Older peers see a busy host.
+A viewer in control may share
 another of the host's displays in its place, for all of them
 ([Remote displays](#remote-displays)). Input uses the shared
 display's physical coordinates, DPI, letterboxing and viewer transform,
@@ -1035,8 +1036,12 @@ refused over such a grant (`HELPER_OUTDATED`, `HELPER_FOREIGN_APP`), since
 configuring it from here would replace its view-only, relay-only or paused
 policy, and under another service name its invitation.
 
-Protocol 13 uses the pipes `pb-mapper.desktop-helper.v13` and
-`pb-mapper.desktop-background.v13`. It adds `keep_awake` to the background
+Protocol 14 uses the pipes `pb-mapper.desktop-helper.v14` and
+`pb-mapper.desktop-background.v14`. Its `poll_still` asks for one
+independent JPEG of the ordinary desktop. Both ends check the request
+number and context. An empty reply means the capture is pending.
+
+Protocol 13 added `keep_awake` to the background
 host settings and a `set_keep_awake` management operation. While background
 sharing is enabled, the service can hold a system power request between
 viewers. Stop and revoke release it. Older grants default to off.
@@ -4080,8 +4085,32 @@ it has taken a move, reports the next sample that is not that move's echo even
 when it equals the last report, at the newer watermark: the clamp, or the
 pointer still hidden, reaches the viewer with the move behind it.
 
+**Viewing together.** New viewers start in view mode. After authentication,
+`room_info` reports the video codec, the formats the video viewers have
+in common, this viewer's formats and the number of seats left. Incompatible
+video requests leave the current stream running. Hosts distinguish
+`no_common_codec`, `room_full` and `room_restarting` for these viewers.
+An older viewer receives `busy`. A refusal of control leaves the viewer
+watching and requires a fresh user request.
+
+`Viewer::connect_stills` offers `jpeg_stills` with an empty video list.
+This keeps an older host from renegotiating its video before answering.
+Only after a matching acceptance does `request_still` send a request
+number. The host returns a JPEG with that number as its frame id. The
+subscription uses one seat but sets no video limits and starts no stream.
+A standby uses the same mode and ticket. The desktop ALPN is unchanged.
+
+The room coalesces requests for 12 ms, starts at most one independent
+readback every 250 ms and keeps one latest request and response per
+subscriber. A lazy platform worker takes the picture off the video
+thread. A readback that takes over three seconds, changes desktop, or
+outlives its session cannot supply a later request. The ordinary desktop
+is required. The usual payload limit applies. On Windows, the readback
+uses the monitor source separately from the video encoder. Trace logging
+reports readback, scaling and JPEG times individually.
+
 **Concurrent controllers and peer pointers.** Up to four viewers (`MAX_VIEWERS`)
-share one capture and encode loop. A viewer can join with the current codec
+can watch. Video viewers share one capture and encode loop. A viewer can join with the current codec
 whenever it can decode it. The shared encoder uses the lowest frame-rate target
 among unpaused viewers, including decoder-backlog caps. Pausing or leaving
 removes that viewer's limit. On a Mac host, a join, pause, resume or leave
