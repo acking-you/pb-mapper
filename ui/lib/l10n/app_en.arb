@@ -485,6 +485,8 @@
   "pairedAgentHint": "Use a separate agent invitation from this computer’s sharing card. The regular desktop invitation only allows viewing.",
   "pairedAgentBackground": "With an agent invitation, the background service supports screenshots and mouse and keyboard control. UI Automation, commands and files need sharing from this app.",
   "ownerTakingOver": "Stopping the agent…",
+  "ownerSharedWarningTitle": "Start a shared turn?",
+  "ownerSharedWarning": "This stops the agent’s running commands, background jobs and port forwards. Check for unsaved work first. The agent must take a new picture before using the mouse or keyboard.",
   "ownerShareFive": "Work together · 5 min",
   "ownerRenewFive": "Renew for 5 min",
   "ownerEndTogether": "End collaboration",

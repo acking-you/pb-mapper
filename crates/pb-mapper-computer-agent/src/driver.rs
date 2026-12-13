@@ -560,6 +560,8 @@ impl Driver {
 
     // ---- screen ----
 
+    /// A new native host retains up to six targets for at most 30 s.
+    /// Also refresh before typing if a click changed the foreground.
     pub async fn screenshot(&self, request: ScreenshotRequest, via: Via) -> Result<Shot, Failure> {
         let reason = match self
             .try_native::<Captured>(via, Request::Screenshot(request), true, GUI_WAIT)

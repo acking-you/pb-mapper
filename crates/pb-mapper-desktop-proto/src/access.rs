@@ -94,7 +94,8 @@ pub enum Action {
     SharedStatus,
     TakeOver,
     Release,
-    /// Start or renew one explicitly timed collaboration.
+    /// Start or renew one explicitly timed collaboration. This cancels
+    /// the previous turn's commands, jobs and forwarded connections.
     Share {
         seconds: u32,
     },

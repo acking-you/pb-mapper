@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- New native screenshots bind subsequent input to the observed display, foreground and window for up to 30 seconds, including single-agent sessions. Take a new picture after changing focus. Starting a shared turn stops the agent’s previous commands, jobs and port forwards.
+
 - A paired owner can share control for five minutes, pause the agent by using the mouse or keyboard, and resume it after checking the screen. Leaving, timeout, secure desktop and target changes pause shared input. The Rust SDK supports timed turns and both SDKs expose the latest control status.
 
 - Watch the agent’s latest input with a labelled violet pointer, display coordinates and click feedback. Native and desktop input share one short-lived indicator. Rust, Node, REST and MCP expose the same activity without recording input contents.

@@ -420,6 +420,8 @@
   "pairedAgentHint": "请从本机的桌面共享卡片复制专用 Agent 邀请。普通桌面邀请仅可旁观。",
   "pairedAgentBackground": "使用专用 Agent 邀请，后台服务支持截图和鼠键操控。原生无障碍接口、命令和文件需要从本应用共享。",
   "ownerTakingOver": "正在停止 Agent…",
+  "ownerSharedWarningTitle": "开始共同操作？",
+  "ownerSharedWarning": "这会停止 Agent 正在执行的命令、后台任务和端口转发。请先确认已保存工作。Agent 需要重新取图后才能使用鼠标和键盘。",
   "ownerShareFive": "共同操作 5 分钟",
   "ownerRenewFive": "再允许 5 分钟",
   "ownerEndTogether": "结束共同操作",

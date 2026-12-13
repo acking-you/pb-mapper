@@ -12,6 +12,7 @@ import '../../../theme/app_icons.dart';
 import '../../../theme/fonts.dart';
 import '../../../theme/motion.dart';
 import '../../../theme/viewer_palette.dart';
+import '../../../widgets/surfaces.dart' show confirmDestructive;
 import '../remote_format.dart';
 import 'remote_viewport.dart';
 import 'viewer_menus.dart';
@@ -1281,6 +1282,25 @@ class _AccessBar extends StatelessWidget {
       _ when access?.agent != null => l10n.ownerWatchingAgent(access!.agent!),
       _ => l10n.ownerObserving,
     };
+    Future<void> manage(String op) async {
+      if (op == 'share' && shared == null && access?.agent != null) {
+        final proceed = await confirmDestructive(
+          context,
+          title: l10n.ownerSharedWarningTitle,
+          body: l10n.ownerSharedWarning,
+          action: l10n.ownerShareFive,
+        );
+        if (!context.mounted || !proceed) return;
+        final current = actions.desktop.session.value;
+        if (current.target != session.target ||
+            current.phase != DesktopPhase.live ||
+            current.access?.revision != access?.revision) {
+          return;
+        }
+      }
+      await actions.desktop.manageControl(op);
+    }
+
     Widget command(String op, String label) => FilledButton(
       style: FilledButton.styleFrom(
         backgroundColor: op == 'take_over'
@@ -1295,9 +1315,7 @@ class _AccessBar extends StatelessWidget {
             ? MaterialTapTargetSize.shrinkWrap
             : MaterialTapTargetSize.padded,
       ),
-      onPressed: busy
-          ? null
-          : () => unawaited(actions.desktop.manageControl(op)),
+      onPressed: busy ? null : () => unawaited(manage(op)),
       child: Text(label),
     );
     return Material(
