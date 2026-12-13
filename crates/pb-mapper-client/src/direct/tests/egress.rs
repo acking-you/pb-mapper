@@ -22,6 +22,27 @@ fn route(network: &Network, interface: u32, host_route: bool) {
     network.exits.update(routes);
 }
 
+fn split_tunnel(network: &Network) {
+    let mut routes = Best::default();
+    routes.consider(
+        0,
+        10,
+        Exit {
+            interface: 1,
+            next_hop: [192, 0, 2, 1].into(),
+        },
+    );
+    let tunnel = Exit {
+        interface: 9,
+        next_hop: [198, 51, 100, 1].into(),
+    };
+    routes.consider(0, 60, tunnel);
+    for half in [0, 128] {
+        routes.consider_route([half, 0, 0, 0].into(), 1, 60, tunnel);
+    }
+    network.exits.update(routes);
+}
+
 #[tokio::test]
 async fn route_only_change_invalidates_discovery_once() {
     let share = Share::start("refresh", false).await;
@@ -38,7 +59,7 @@ async fn route_only_change_invalidates_discovery_once() {
     // A second lookup is in flight when the exit changes again. Give it
     // a different endpoint. It must never enter the next session's grant.
     for _ in 0..3 {
-        route(&network, 2, false);
+        split_tunnel(&network);
     }
     assert_eq!(network.exits.generation(), 1);
     let mut stale = actual;
@@ -199,6 +220,13 @@ async fn unrelated_host_routes_keep_the_active_relay() {
         let metrics = diagnostics.metrics(RelayTransport::Tcp);
         assert_eq!((metrics.sessions.relay, metrics.cooldown_skips), (1, 1));
         assert!(metrics.direct_cooldown_ms.is_some());
+        split_tunnel(&network);
+        service.write_u8(4).await.unwrap();
+        assert_eq!(viewer.read_u8().await.unwrap(), 4);
+        route(&network, 1, false);
+        service.write_u8(5).await.unwrap();
+        assert_eq!(viewer.read_u8().await.unwrap(), 5);
+        assert_eq!(diagnostics.metrics(RelayTransport::Tcp).sessions.relay, 1);
     })
     .await
     .unwrap();

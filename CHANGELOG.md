@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Windows now refreshes the next direct attempt when a tunnel redirects either half of IPv4 through a /1 route, even if the physical default route stays in place. An active relay keeps carrying traffic.
+
 - Computer use now honors each saved computer’s relay-only setting for agent sessions, active checks and previews. Changing the setting closes that computer’s old connections and invalidates its captures. Renaming a computer keeps the session open.
 
 - The quality panel explains relay decisions, cooldowns and standby switches. Agents can inspect the same paths with `computer_session_state` or `GET /v1/computers/{id}/session-state` without opening or extending a session.
