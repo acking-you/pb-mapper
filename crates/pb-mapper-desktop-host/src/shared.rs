@@ -8,7 +8,7 @@ use crate::{
     CursorShape,
     auth::AuthLedger,
     idr::IdrPolicy,
-    lane::InputLane,
+    lane::{InputLane, LaneCommand},
     outgoing::Outgoing,
     protocol::{
         DesktopKind, MAX_VIEWERS, NoticeCode, PeerColor, PeerSlot, SessionState, StateRecord,
@@ -60,6 +60,8 @@ pub(crate) struct SessionShared {
     pub slot: PeerSlot,
     pub cancel: CancellationToken,
     pub policy: Arc<Policy>,
+    pub access: Option<pb_mapper_desktop_access::Permit>,
+    pub scoped: bool,
     pub auth: parking_lot::Mutex<AuthLedger>,
     pub lane: InputLane,
     pub outgoing: Outgoing,
@@ -104,6 +106,49 @@ pub(crate) fn room_info<'a>(
 }
 
 impl SessionShared {
+    pub fn enqueue(&self, command: LaneCommand) -> bool {
+        let mut revision = 0;
+        if let Some(permit) = &self.access {
+            let access = permit.access();
+            if !permit.live()
+                || !access.controls()
+                    && !matches!(
+                        command,
+                        LaneCommand::Control { enabled: false }
+                            | LaneCommand::Release
+                            | LaneCommand::EndControl
+                    )
+            {
+                return false;
+            }
+            revision = access.revision;
+        }
+        self.lane.push(command, revision)
+    }
+
+    pub fn live(&self) -> bool {
+        self.access.as_ref().is_none_or(|grant| grant.live())
+    }
+
+    pub fn same_grant(&self, other: &Self) -> bool {
+        match (&self.access, &other.access) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.live() && a.same_grant(b),
+            _ => false,
+        }
+    }
+
+    pub fn can_write(&self) -> bool {
+        self.policy.allowed() && self.access.as_ref().is_none_or(|grant| grant.may_write())
+    }
+
+    pub async fn revoked(&self) {
+        match &self.access {
+            Some(access) => access.cancelled().await,
+            None => std::future::pending().await,
+        }
+    }
+
     #[cfg(test)]
     pub fn new(policy: Arc<Policy>, cancel: CancellationToken, targets: Targets) -> Self {
         Self::new_in_room(
@@ -136,6 +181,8 @@ impl SessionShared {
             slot,
             cancel,
             policy,
+            access: None,
+            scoped: false,
             auth: parking_lot::Mutex::new(AuthLedger::new(EngineState::FIRST_GENERATION)),
             lane: InputLane::new(wake.clone()),
             outgoing: Outgoing::new(),
@@ -221,6 +268,7 @@ impl EngineState {
         Self {
             record: StateRecord {
                 room: None,
+                access: None,
                 state: SessionState::Connecting,
                 reason: None,
                 message: String::new(),

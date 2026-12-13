@@ -84,6 +84,10 @@ impl CallError {
                 FailureKind::Busy,
                 "the computer serves too many controllers",
             ),
+            Self::Denied(DenyReason::Revoked) => Failure::new(
+                FailureKind::Revoked,
+                "agent access was withdrawn; ask the owner for a new invitation",
+            ),
             Self::Denied(DenyReason::Other) => {
                 Failure::new(FailureKind::PermissionDenied, "the computer refused")
             }

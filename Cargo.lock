@@ -3302,6 +3302,7 @@ dependencies = [
  "pb-mapper-computer-proto",
  "pb-mapper-computer-shell",
  "pb-mapper-computer-win",
+ "pb-mapper-desktop-access",
  "pb-mapper-desktop-transport",
  "serde",
  "serde_json",
@@ -3447,6 +3448,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "pb-mapper-desktop-access"
+version = "0.19.0"
+dependencies = [
+ "base64 0.23.1",
+ "parking_lot",
+ "pb-mapper-desktop-proto",
+ "ring",
+ "subtle",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "pb-mapper-desktop-android"
 version = "0.19.0"
 dependencies = [
@@ -3479,6 +3493,7 @@ dependencies = [
  "pb-mapper-android-bridge",
  "pb-mapper-client",
  "pb-mapper-core",
+ "pb-mapper-desktop-access",
  "pb-mapper-desktop-android",
  "pb-mapper-desktop-codec",
  "pb-mapper-desktop-mac",
@@ -3585,6 +3600,7 @@ version = "0.19.0"
 dependencies = [
  "base64 0.23.1",
  "bytes",
+ "pb-mapper-desktop-access",
  "pb-mapper-desktop-proto",
  "quinn-plus",
  "rcgen-plus",

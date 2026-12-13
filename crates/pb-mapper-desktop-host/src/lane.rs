@@ -28,7 +28,7 @@ pub(crate) enum LaneCommand {
 
 pub(crate) struct InputLane {
     /// Each command with the time B-recv received it (`input_wait`).
-    q: parking_lot::Mutex<VecDeque<(LaneCommand, Instant)>>,
+    q: parking_lot::Mutex<VecDeque<(LaneCommand, Instant, u64)>>,
     overflow: AtomicBool,
     wake: Wake,
 }
@@ -43,11 +43,11 @@ impl InputLane {
 
     /// Queue `command` and wake C. A full lane drops it and flags the overflow,
     /// which ends control: no input is silently delayed past the lane.
-    pub fn push(&self, command: LaneCommand) -> bool {
+    pub fn push(&self, command: LaneCommand, revision: u64) -> bool {
         let queued = {
             let mut q = self.q.lock();
             if q.len() < LANE_CAPACITY {
-                q.push_back((command, Instant::now()));
+                q.push_back((command, Instant::now(), revision));
                 true
             } else {
                 false
@@ -63,7 +63,7 @@ impl InputLane {
     /// Replace `out`'s contents with every queued command, and give the lane
     /// `out`'s emptied allocation: two buffers trade places, so neither side
     /// allocates again for a lane no fuller than before.
-    pub fn drain_into(&self, out: &mut VecDeque<(LaneCommand, Instant)>) {
+    pub fn drain_into(&self, out: &mut VecDeque<(LaneCommand, Instant, u64)>) {
         out.clear();
         std::mem::swap(&mut *self.q.lock(), out);
     }

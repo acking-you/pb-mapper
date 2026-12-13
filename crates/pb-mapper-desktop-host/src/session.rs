@@ -157,6 +157,7 @@ pub(crate) struct Session {
     /// The newest rebase generation handed to the credit ledger.
     rebase_generation: AtomicU64,
     /// B-recv refused a control request at the edge; B-send reports it.
+    pub(crate) control_requested: AtomicBool,
     control_denied: AtomicBool,
     ending: Mutex<Option<End>>,
     /// While this session stands by for a pair: what its `Resume` does.
@@ -195,6 +196,7 @@ impl Session {
             capabilities,
             offered,
             ChangeSignal::new(),
+            None,
         )
     }
 
@@ -221,6 +223,7 @@ impl Session {
         capabilities: &[String],
         offered: &[String],
         changes: ChangeSignal,
+        access: Option<pb_mapper_desktop_access::Permit>,
     ) -> Arc<Self> {
         let now = Instant::now();
         let listed = |wanted: &str| capabilities.iter().any(|capability| capability == wanted);
@@ -247,6 +250,14 @@ impl Session {
             cancel,
             Targets::new(targets.pace_fps, targets.encoder_bps, targets.min_fps),
         );
+        shared.access = access;
+        shared.scoped = both(crate::protocol::CAPABILITY_ACCESS);
+        shared.state.send_modify(|state| {
+            state.record.control_allowed = shared.can_write();
+            if shared.scoped {
+                state.record.access = shared.access.as_ref().map(|permit| permit.access());
+            }
+        });
         shared.offered = crate::protocol::Codecs::offered(&offered_codecs, listed(CAPABILITY_H265));
         shared.room_info = both(crate::protocol::CAPABILITY_ROOM);
         shared.stills = both(crate::protocol::CAPABILITY_STILLS);
@@ -269,6 +280,7 @@ impl Session {
             credit_changed: Notify::new(),
             blocked: AtomicBool::new(false),
             rebase_generation: AtomicU64::new(0),
+            control_requested: AtomicBool::new(false),
             control_denied: AtomicBool::new(false),
             ending: Mutex::new(None),
             standby: Mutex::new(None),
@@ -438,6 +450,9 @@ impl Session {
     /// An error is a protocol violation.
     fn handle(&self, message: ViewerMessage, now: Instant) -> Result<(), Violation> {
         let shared = &self.shared;
+        if !shared.live() {
+            return Ok(());
+        }
         match message {
             ViewerMessage::Authenticate { .. } => return Err(Violation::AuthenticatedTwice),
             ViewerMessage::Received { seq, at_us } => {
@@ -529,7 +544,7 @@ impl Session {
             ViewerMessage::Pause {} => {
                 let paused = self.paused();
                 self.update_qos(now, Qos::set_paused);
-                shared.lane.push(LaneCommand::EndControl);
+                shared.enqueue(LaneCommand::EndControl);
                 if !paused {
                     self.changes.bump();
                 }
@@ -571,21 +586,30 @@ impl Session {
                 }
             }
             ViewerMessage::Control { enabled } => {
-                if enabled && !shared.policy.allowed() {
+                let can_write = shared.can_write();
+                if shared.scoped && shared.access.is_some() {
+                    // A request is visible on the serving computer. It never
+                    // upgrades the current bearer or bypasses local policy.
+                    let requested = enabled && !can_write && shared.policy.allowed();
+                    if self.control_requested.swap(requested, Ordering::AcqRel) != requested {
+                        self.changes.bump();
+                    }
+                }
+                if enabled && !can_write {
                     self.control_denied.store(true, Ordering::Release);
                     self.credit_changed.notify_one();
                 } else {
-                    shared.lane.push(LaneCommand::Control { enabled });
+                    shared.enqueue(LaneCommand::Control { enabled });
                 }
             }
             ViewerMessage::Release {} => {
-                shared.lane.push(LaneCommand::Release);
+                shared.enqueue(LaneCommand::Release);
             }
             ViewerMessage::Input { event } => {
                 // A revoked policy drops input at the edge; C releases held
                 // input on its next iteration.
-                if shared.policy.allowed() {
-                    shared.lane.push(LaneCommand::Input(event));
+                if shared.can_write() {
+                    shared.enqueue(LaneCommand::Input(event));
                 }
             }
             ViewerMessage::Ping {} => {}
@@ -598,17 +622,19 @@ impl Session {
                 if !self.display_switch {
                     return Err(Violation::DisplaySwitchNotOffered);
                 }
-                shared.lane.push(LaneCommand::SelectDisplay(id));
+                if shared.can_write() {
+                    shared.enqueue(LaneCommand::SelectDisplay(id));
+                }
             }
             ViewerMessage::Unlock { password } => {
                 if !self.unlock {
                     return Err(Violation::UnlockNotOffered);
                 }
-                if !shared.policy.allowed() {
+                if !shared.can_write() {
                     self.control_denied.store(true, Ordering::Release);
                     self.credit_changed.notify_one();
                 } else {
-                    shared.lane.push(LaneCommand::Unlock(password));
+                    shared.enqueue(LaneCommand::Unlock(password));
                 }
             }
         }
@@ -620,7 +646,9 @@ impl Session {
         if !self.display_mode {
             return Err(Violation::DisplayModeNotOffered);
         }
-        self.shared.lane.push(LaneCommand::DisplayMode(command));
+        if self.shared.can_write() {
+            self.shared.enqueue(LaneCommand::DisplayMode(command));
+        }
         Ok(())
     }
 
@@ -669,6 +697,8 @@ pub(crate) async fn run<S>(
         let receive = receive(&session, &mut reader);
         tokio::pin!(receive);
         tokio::select! {
+            biased;
+            () = session.shared.revoked() => session.end(StopReason::Revoked, stop_message(StopReason::Revoked)),
             violation = &mut receive => match violation {
                 Some(violation) => session.end(StopReason::ProtocolError, violation.to_string()),
                 None => session.close(),

@@ -27,22 +27,25 @@ impl Tree {
     }
 
     /// Kill every process of the tree. Best effort; never blocks.
-    pub(crate) fn kill(&self) {
+    pub(crate) fn kill(&self) -> bool {
         if !self.armed.load(Ordering::Acquire) {
-            return;
+            return true;
         }
         if let Some(group) = self.group {
             // SAFETY: a signal to a process group this host made, still armed.
-            unsafe { libc::killpg(group, libc::SIGKILL) };
+            return unsafe { libc::killpg(group, libc::SIGKILL) } == 0
+                || std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
         }
+        true
     }
 
     /// Kill what is left of the tree once its first process has exited and
     /// been reaped, then never signal it again: its group's number may be
     /// another group's later.
-    pub(crate) fn finish(&self) {
-        self.kill();
+    pub(crate) fn finish(&self) -> bool {
+        let confirmed = self.kill();
         self.armed.store(false, Ordering::Release);
+        confirmed
     }
 }
 

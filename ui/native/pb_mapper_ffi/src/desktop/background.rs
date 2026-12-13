@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Default, Serialize)]
 pub(super) struct Background {
     pub(super) configured: bool,
+    pub(super) paired: bool,
     pub(super) enabled: bool,
     pub(super) host: Option<HostStatus>,
     pub(super) invitation: Option<String>,
@@ -64,6 +65,8 @@ impl From<desktop::privileged::background::Snapshot> for Background {
     fn from(snapshot: desktop::privileged::background::Snapshot) -> Self {
         let desktop::privileged::background::Snapshot {
             configured,
+            paired,
+            issued: _,
             enabled,
             host,
             invitation,
@@ -74,6 +77,7 @@ impl From<desktop::privileged::background::Snapshot> for Background {
         } = snapshot;
         Self {
             configured,
+            paired,
             enabled,
             host,
             invitation,

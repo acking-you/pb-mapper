@@ -130,6 +130,9 @@ class _AddAgentComputerPanelState extends State<AddAgentComputerPanel> {
     }
     try {
       final info = await widget.desktop.inspectInvitation(invitation);
+      if (info.format == DesktopInvitationFormat.owner) {
+        throw const DesktopCallException('ACCESS_DENIED');
+      }
       if (!mounted || serial != _serial) return;
       _field.clear();
       setState(() {

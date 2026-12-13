@@ -117,6 +117,10 @@ pub const CAPABILITY_WHEEL_HIRES: &str = "wheel_hires";
 pub const CAPABILITY_STANDBY: &str = "standby";
 /// Authenticated room diagnostics and precise admission failures.
 pub const CAPABILITY_ROOM: &str = "room_info";
+/// Per-viewer grants and control changes for paired sharing.
+pub const CAPABILITY_ACCESS: &str = "scoped_control";
+/// Owner-only connection. No slots, video or input queue.
+pub const CAPABILITY_MANAGE: &str = "manage_control";
 /// A JPEG on explicit demand, independent of the room video encoder.
 pub const CAPABILITY_STILLS: &str = "jpeg_stills";
 /// Both ways: this end speaks remote lock-screen wake and password unlock.
@@ -659,6 +663,8 @@ pub struct StateRecord {
     /// Only to a viewer that negotiated `room_info`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room: Option<RoomInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<crate::access::Access>,
     pub state: SessionState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<StateReason>,

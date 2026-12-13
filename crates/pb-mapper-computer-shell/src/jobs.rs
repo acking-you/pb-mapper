@@ -3,7 +3,7 @@
 //! addressed by absolute offsets, so a reader that falls behind learns what
 //! it missed instead of reading it twice.
 
-use crate::exec::{DRAIN_AFTER_EXIT, Tree, command, lock, pump, spawn_failure};
+use crate::exec::{Completion, DRAIN_AFTER_EXIT, Tree, command, lock, pump, spawn_failure};
 use pb_mapper_computer_proto::{
     Failure, FailureKind, JobInfo, JobOutputReply, JobOutputRequest, SpawnReply, SpawnRequest,
 };
@@ -110,6 +110,17 @@ impl Drop for Jobs {
 
 impl Jobs {
     pub fn spawn(&self, request: SpawnRequest) -> Result<SpawnReply, Failure> {
+        self.spawn_until(request, std::future::pending(), |_, _| {})
+    }
+
+    /// A revocable job. Its owner retains the cleanup barrier in `finished`
+    /// until the process and its pipes are closed.
+    pub fn spawn_until(
+        &self,
+        request: SpawnRequest,
+        cancelled: impl Future<Output = ()> + Send + 'static,
+        finished: impl FnOnce(bool, bool) + Send + 'static,
+    ) -> Result<SpawnReply, Failure> {
         let mut table = lock(&self.table);
         if table.jobs.len() >= MAX_JOBS {
             // Forget the oldest finished job to make room.
@@ -139,6 +150,7 @@ impl Jobs {
         )?;
         command.stdin(Stdio::null());
         let mut child = command.spawn().map_err(spawn_failure)?;
+        let completion = Completion::new(finished);
         let pid = child.id();
         let tree = match Tree::adopt(&child) {
             Ok(tree) => Arc::new(tree),
@@ -176,7 +188,15 @@ impl Jobs {
             let shared = Arc::clone(&shared);
             let tree = Arc::clone(&tree);
             tokio::spawn(async move {
-                let status = child.wait().await;
+                let (status, cancelled) = tokio::select! {
+                    biased;
+                    result = child.wait() => (result, false),
+                    () = cancelled => {
+                        tree.kill();
+                        let _ = child.start_kill();
+                        (child.wait().await, true)
+                    }
+                };
                 // What is still in the pipes is read before the job says it
                 // ended; a straggler holding them dies with the tree.
                 if tokio::time::timeout(DRAIN_AFTER_EXIT, &mut pumping)
@@ -193,10 +213,13 @@ impl Jobs {
                 }
                 // A job ends with its first process: what it left running
                 // goes with it, and its group is never signalled again.
-                tree.finish();
+                let cleaned = tree.finish();
                 let mut shared = lock(&shared);
                 shared.running = false;
+                let confirmed = status.is_ok();
                 shared.exit_code = status.ok().and_then(|status| status.code());
+                drop(shared);
+                completion.report(cancelled, confirmed && cleaned);
             });
         }
         table.next += 1;

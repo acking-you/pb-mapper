@@ -101,7 +101,9 @@ impl DesktopLink {
     ) -> Result<Self, Failure> {
         let viewer = Viewer::connect_stills(client, invitation, options)
             .await
-            .map_err(|error| if matches!(error, ConnectError::InvalidRequest) {
+            .map_err(|error| if matches!(error, ConnectError::Denied) && invitation.format() == pb_mapper_desktop_proto::invite::InvitationFormat::Agent {
+                Failure::new(FailureKind::Revoked, "the agent invitation is no longer authorized; ask the owner to invite you again")
+            } else if matches!(error, ConnectError::InvalidRequest) {
                 Failure::new(FailureKind::LegacyVideo,
                     "this host declined on-demand stills. Upgrade it or open a single legacy video session from the app after checking for other viewers")
             } else { connect_failure(error) })?;

@@ -9,6 +9,7 @@
 //! desktop crate, and an app that only reads the vocabulary, builds on it.
 //! `pb-mapper-desktop` re-exports what an embedding app uses.
 
+pub mod access;
 pub mod input;
 pub mod invite;
 pub mod modes;

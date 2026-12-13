@@ -123,6 +123,7 @@ fn strict_parsing() {
         },
         HostMessage::State(StateRecord {
             room: None,
+            access: None,
             state: SessionState::CaptureUnavailable,
             reason: Some(StateReason::SecureDesktop),
             message: "secure desktop".into(),

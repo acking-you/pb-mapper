@@ -24,7 +24,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
         let controls = requester
             .and_then(|idx| self.slots[idx].as_ref())
             .is_some_and(|slot| slot.state.record.controlling)
-            && self.allowed();
+            && requester.is_some_and(|idx| self.slot_allowed(idx));
         let refused = if command != ModeCommand::HostRestore && !controls {
             Some("control of the remote computer is needed to change its resolution")
         } else if self

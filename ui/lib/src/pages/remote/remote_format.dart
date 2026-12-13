@@ -43,7 +43,7 @@ String hostUnsupportedText(
 String maskInvitation(String invitation) {
   final text = invitation.trim();
   const bullets = '••••••••••••••••••••';
-  for (final format in const ['pbd1', 'pbc1']) {
+  for (final format in const ['pbd1', 'pbc1', 'pbo1', 'pba1']) {
     if (!text.startsWith('$format.')) continue;
     final payload = text.substring(5);
     if (payload.length < 12) return '$format·$bullets';
@@ -57,6 +57,8 @@ String maskInvitation(String invitation) {
 /// `pbc1` one anywhere, or a v1 JSON one.
 bool carriesInvitation(String text) =>
     text.contains('pbd1.') ||
+    text.contains('pbo1.') ||
+    text.contains('pba1.') ||
     text.contains('pbc1.') ||
     text.contains('"token"');
 

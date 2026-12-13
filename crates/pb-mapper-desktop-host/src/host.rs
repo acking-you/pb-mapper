@@ -103,6 +103,9 @@ pub(super) fn ticket_digest(ticket: &str) -> TicketDigest {
 }
 
 pub struct Host {
+    // A local policy change spans the authority, desktop policy and
+    // stop token. End-session must never restore a concurrent withdrawal.
+    policy_update: Mutex<()>,
     invitation: Invitation,
     identity: HostIdentity,
     options: HostOptions,
@@ -151,10 +154,11 @@ impl Host {
                 "desktop service must start with desktop: and contain at most 128 ASCII letters, numbers, periods, hyphens, underscores or colons",
             ));
         }
-        let identity = match identity {
+        let mut identity = match identity {
             Some(identity) => identity,
             None => HostIdentity::generate()?,
         };
+        identity.begin_sharing(options.allow_control);
         let tls = identity.acceptor()?;
         let invitation = identity.invitation(options.service.clone())?;
         let listener = pb_mapper_core::listener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))?;
@@ -219,6 +223,7 @@ impl Host {
         let acceptor = Arc::new(Acceptor {
             tls,
             token: invitation.token_text(),
+            access: identity.access().cloned(),
             launch: launch.clone(),
             admission: admission.clone(),
             shared: shared.clone(),
@@ -229,6 +234,7 @@ impl Host {
         });
         let join = tokio::spawn(acceptor.accept(listener));
         Ok(Self {
+            policy_update: Mutex::new(()),
             invitation,
             identity,
             options,
@@ -258,6 +264,20 @@ impl Host {
     /// remembers the grant; it is a secret.
     pub fn identity(&self) -> &HostIdentity {
         &self.identity
+    }
+    /// Issue a short-lived role on this run of a paired host. A caller
+    /// presenting the ordinary invitation cannot make this local call.
+    pub fn issue_invitation(&self, role: pb_mapper_desktop_access::Role) -> Result<Invitation> {
+        let access = self
+            .identity
+            .access()
+            .ok_or_else(|| error("separate invitations are disabled"))?;
+        let grant = access.issue(self.invitation(), role)?;
+        self.shared.changes.bump();
+        if let Some(room) = self.shared.room.lock().clone() {
+            room.shared.wake.notify();
+        }
+        Ok(grant)
     }
     /// The options this host started with. Its live control policy is in
     /// [`Self::status`].
@@ -369,6 +389,11 @@ impl Host {
     /// `Stopped{host_ended}`. Hosting continues, and the viewer may connect
     /// again with the same invitation.
     pub fn end_session(&self) {
+        let _update = self.policy_update.lock();
+        if let Some(access) = self.identity.access() {
+            access.set_enabled(false);
+            access.set_enabled(self.shared.policy.allowed() && !self.cancel.is_cancelled());
+        }
         if let Some(room) = self.shared.room.lock().clone() {
             room.end_all(StopReason::HostEnded);
         }
@@ -396,6 +421,11 @@ impl Host {
     /// edge, and the worker releases held input within one backend step. It
     /// also puts the display's own mode back, which a grant does not.
     pub fn set_control_allowed(&self, allowed: bool) {
+        let _update = self.policy_update.lock();
+        let allowed = allowed && !self.cancel.is_cancelled();
+        if let Some(access) = self.identity.access() {
+            access.set_enabled(allowed);
+        }
         self.shared.policy.set(allowed);
         if let Some(room) = self.shared.room.lock().clone() {
             room.shared.wake.notify();
@@ -410,11 +440,17 @@ impl Host {
     /// resumes at once with the same identity (a display switch), so it
     /// reconnects; `Revoked` when its access was withdrawn.
     pub async fn stop_with(&self, reason: StopReason) -> Result<()> {
-        self.shared.policy.set(false);
-        if let Some(room) = self.shared.room.lock().clone() {
-            room.end_all(reason);
+        {
+            let _update = self.policy_update.lock();
+            if let Some(access) = self.identity.access() {
+                access.set_enabled(false);
+            }
+            self.shared.policy.set(false);
+            if let Some(room) = self.shared.room.lock().clone() {
+                room.end_all(reason);
+            }
+            self.cancel.cancel();
         }
-        self.cancel.cancel();
         let mut join = self.join.lock().await;
         if let Some(task) = join.as_mut() {
             let _ = task.await;
@@ -432,6 +468,9 @@ impl Host {
 }
 impl Drop for Host {
     fn drop(&mut self) {
+        if let Some(access) = self.identity.access() {
+            access.set_enabled(false);
+        }
         self.shared.policy.set(false);
         self.cancel.cancel();
         // A replay already running finishes on its own blocking thread; the
@@ -511,6 +550,8 @@ impl Shared {
                 started_unix_ms: session.started_unix_ms,
                 path: session.reported_path().unwrap_or(fallback_path),
                 controlling: control_allowed && record.controlling,
+                control_requested: control_allowed
+                    && session.control_requested.load(Ordering::Acquire),
                 paused,
                 quality: session.quality(),
             };

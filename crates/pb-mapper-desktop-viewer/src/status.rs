@@ -99,6 +99,8 @@ impl From<StopReason> for ViewerReason {
 #[derive(Clone, Debug, Serialize)]
 pub struct ViewerStatus {
     pub room: Option<pb_mapper_desktop_proto::RoomInfo>,
+    /// Available on a host using separate invitations.
+    pub access: Option<pb_mapper_desktop_proto::access::Access>,
     pub state: ViewerState,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stage: Option<ConnectStage>,

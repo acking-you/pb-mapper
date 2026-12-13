@@ -145,6 +145,13 @@ class _AgentHostCardState extends State<AgentHostCard> {
                   style: TextStyle(fontSize: 12.5, color: scheme.error),
                 ),
               ],
+              if (host.running && view.paired) ...[
+                const SizedBox(height: 12),
+                Text(
+                  l10n.pairedAgentHint,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
               if (host.running && invitation != null) ...[
                 const SizedBox(height: 12),
                 _Invitation(
@@ -445,7 +452,10 @@ class _BlockedNoticeState extends State<_BlockedNotice> {
       ),
       ComputerUseBlock.backgroundService => (
         switch (widget.control) {
-          true => l10n.agentsBackgroundControl,
+          true =>
+            v.paired
+                ? l10n.pairedAgentBackground
+                : l10n.agentsBackgroundControl,
           false => l10n.agentsBackgroundViewOnly,
           null => l10n.agentsBlockedBackground,
         },

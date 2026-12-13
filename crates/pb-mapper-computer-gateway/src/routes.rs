@@ -67,7 +67,7 @@ fn status_of(kind: FailureKind) -> StatusCode {
         FailureKind::PermissionDenied | FailureKind::Disabled => StatusCode::FORBIDDEN,
         FailureKind::Stale | FailureKind::SecureDesktop => StatusCode::CONFLICT,
         FailureKind::Busy | FailureKind::RoomRestarting => StatusCode::SERVICE_UNAVAILABLE,
-        FailureKind::ControlDenied => StatusCode::FORBIDDEN,
+        FailureKind::Revoked | FailureKind::ControlDenied => StatusCode::FORBIDDEN,
         FailureKind::RoomFull | FailureKind::NoCommonCodec | FailureKind::LegacyVideo => {
             StatusCode::CONFLICT
         }

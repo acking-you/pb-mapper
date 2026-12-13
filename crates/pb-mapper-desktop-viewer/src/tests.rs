@@ -56,6 +56,7 @@ async fn until(
 fn state(generation: u64, controlling: bool) -> HostMessage {
     HostMessage::State(StateRecord {
         room: None,
+        access: None,
         state: SessionState::Streaming,
         reason: None,
         message: String::new(),
@@ -220,6 +221,7 @@ async fn scripted_host_session_acknowledges_first_and_authorises_input_by_presen
         capabilities,
         [
             crate::protocol::CAPABILITY_ROOM,
+            crate::protocol::CAPABILITY_ACCESS,
             CAPABILITY_ENCODER_DWELL,
             CAPABILITY_CURSOR_SEQUENCE,
             CAPABILITY_DISPLAY_MODE,

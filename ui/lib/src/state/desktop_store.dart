@@ -814,6 +814,7 @@ class DesktopStore {
       configured: (saved != null && matches) || configuredBackground,
       enabling: _enabling,
       restarting: _restarting,
+      paired: host?.paired ?? (configuredBackground && background!.paired),
       background: configuredBackground,
       held: configuredBackground && background!.held,
       backgroundControl:
@@ -1300,6 +1301,22 @@ class DesktopStore {
   /// Disconnects the viewer; hosting continues (D15). Never waits.
   Future<void> endViewerSession() => _immediate(_api.endViewerSession);
 
+  Future<bool> pairHost() => _hostAction(() async {
+    final serial = _hostSerial;
+    await _api.pairHost();
+    if (_hostCurrent(serial)) await _readTrustAndHost(serial);
+  }, enabling: true);
+
+  Future<String?> issueInvitation(String role) async {
+    String? invitation;
+    await _hostAction(() async {
+      final serial = _hostSerial;
+      final value = await _api.issueInvitation(role);
+      if (_hostCurrent(serial)) invitation = value;
+    });
+    return invitation;
+  }
+
   /// Puts this computer's display mode back, which a viewer changed (Q3).
   /// Never waits.
   Future<void> restoreHostDisplayMode() =>
@@ -1368,6 +1385,82 @@ class DesktopStore {
   // ================================================================ viewer
 
   DesktopTarget? _target;
+  DesktopAccess? _confirmed;
+  String? _management;
+  int? _takeControlAt;
+  bool _managing = false;
+
+  void _resetManagement() {
+    _confirmed = null;
+    _management = null;
+    _takeControlAt = null;
+    _managing = false;
+  }
+
+  /// An owner can reach this endpoint even with no free video seat. Never
+  /// replay an uncertain write. A fresh status query is the recovery path.
+  Future<void> manageControl(String action) async {
+    final target = _target;
+    if (target == null || !target.ownerInvitation || _managing || _disposed) {
+      return;
+    }
+    final serial = _serial;
+    bool active() => !_disposed && _serial == serial && _target == target;
+    final request = math.Random.secure().nextInt(1 << 32) + 1;
+    _managing = true;
+    _management = action == 'take_over' ? 'stopping' : 'checking';
+    if (action == 'release') control(false);
+    _publishSession();
+    try {
+      final old = _session.value.access;
+      final expected = action == 'status'
+          ? 0
+          : old?.revision ??
+                (await _api.manageControl(
+                  target,
+                  'status',
+                  0,
+                  0,
+                )).access.revision;
+      if (!active()) return;
+      final receipt = await _api.manageControl(
+        target,
+        action,
+        expected,
+        request,
+      );
+      if (!active()) return;
+      final access = receipt.access;
+      _confirmed = access;
+      _management = switch (receipt.outcome) {
+        'current' || 'applied' => null,
+        'pending' => 'pending',
+        'conflict' => 'conflict',
+        _ => 'unconfirmed',
+      };
+      if (access.phase == 'owner' &&
+          access.owner == access.participant &&
+          _management == null &&
+          (action == 'take_over' || action == 'status')) {
+        _takeControlAt = access.revision;
+        if (_media == null && _retryTimer != null) {
+          _cancelRetry();
+          unawaited(_attempt(serial));
+        } else {
+          _pollStatus();
+        }
+      } else if (access.owner != access.participant) {
+        _takeControlAt = null;
+      }
+    } catch (_) {
+      if (active()) _management = 'unconfirmed';
+    } finally {
+      if (active()) {
+        _managing = false;
+        _publishSession();
+      }
+    }
+  }
 
   /// A connect or a disconnect supersedes everything older.
   int _serial = 0;
@@ -1430,6 +1523,7 @@ class DesktopStore {
         previous.computerId == target.computerId;
     _cancelRetry();
     _target = target;
+    _resetManagement();
     _resetRetries();
     _end = null;
     _failure = null;
@@ -1774,6 +1868,24 @@ class DesktopStore {
       _publishSession();
       return;
     }
+    if (status.access case final access?) {
+      if (access.revision >= (_confirmed?.revision ?? 0)) _confirmed = access;
+      if (_takeControlAt case final revision?
+          when access.revision >= revision) {
+        if (access.revision == revision &&
+            access.phase == 'owner' &&
+            access.owner == access.participant &&
+            status.controlAllowed) {
+          _controlWanted = true;
+          _controlSuppressed = false;
+          _priorRefusal = (status.generation, status.reason);
+          _takeControlAt = null;
+        } else if (access.revision > revision ||
+            access.owner != access.participant) {
+          _takeControlAt = null;
+        }
+      }
+    }
     if (!status.controlling) _controlSuppressed = false;
     _applyGeometry(status);
     _quality.value = status.quality;
@@ -1921,6 +2033,8 @@ class DesktopStore {
     final path = status?.stats.path;
     _session.value = DesktopSessionView(
       target: _target,
+      access: _confirmed ?? status?.access,
+      management: _management,
       phase: phase,
       setup: switch (phase) {
         DesktopPhase.connecting => _setup,
@@ -2529,6 +2643,7 @@ class DesktopStore {
     final image = _jpegImage.value;
     _serial++;
     _target = null;
+    _resetManagement();
     _attemptSerial = null;
     _cancelRetry();
     _media = null;
@@ -2768,10 +2883,25 @@ class DesktopStore {
     if (_deliver([kept.$1])) _moveGate = Timer(_moveInterval, _flushMove);
   }
 
+  /// Signal the request to the host without selecting control locally.
+  void askOwner() {
+    if (_disposed || _media == null || _status?.access?.role != 'observer') {
+      return;
+    }
+    try {
+      _api.control(true);
+      _management = 'requested';
+      _publishSession();
+    } on DesktopCallException {
+      _management = null;
+    }
+  }
+
   /// The user's choice between viewing and controlling. Control is asked
   /// for once the picture is fresh; ending it is immediate and local first.
   void control(bool enabled) {
     if (_disposed || _target == null) return;
+    if (!enabled) _takeControlAt = null;
     final current = _status;
     _priorRefusal = enabled && current != null
         ? (current.generation, current.reason)

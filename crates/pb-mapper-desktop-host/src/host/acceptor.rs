@@ -5,16 +5,17 @@ use crate::{
     Display, QualityPreset, Result, VideoCodec, VideoLimits, VideoSize,
     launch::Launch,
     protocol::{
-        AdmissionReason, CAPABILITY_ARRIVAL_TIME, CAPABILITY_H265, CAPABILITY_KEYFRAME_SEQ,
-        CAPABILITY_PEER_CURSORS, CAPABILITY_ROOM, CAPABILITY_STANDBY, CAPABILITY_STILLS, Codecs,
-        HostMessage, PeerColor, PeerSlot, RejectReason, RoomRejection, ViewerMessage,
-        valid_capabilities,
+        AdmissionReason, CAPABILITY_ACCESS, CAPABILITY_ARRIVAL_TIME, CAPABILITY_H265,
+        CAPABILITY_KEYFRAME_SEQ, CAPABILITY_MANAGE, CAPABILITY_PEER_CURSORS, CAPABILITY_ROOM,
+        CAPABILITY_STANDBY, CAPABILITY_STILLS, Codecs, HostMessage, PeerColor, PeerSlot,
+        RejectReason, RoomRejection, ViewerMessage, valid_capabilities,
     },
     qos::scaled_size,
     session::{self, Session},
     wire,
     worker::{self, RoomShared, RoomSlotConfig},
 };
+use pb_mapper_desktop_access::{Authority, Channel, Command, Permit, Refusal};
 use std::{
     sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
@@ -37,6 +38,7 @@ const MAX_CONNECTIONS: usize = 12;
 
 /// What the viewer asked for in a valid `Authenticate`.
 struct Request {
+    access: Option<Permit>,
     /// One or two, never `h265`.
     codecs: Vec<VideoCodec>,
     limits: VideoLimits,
@@ -121,7 +123,8 @@ fn expected_video(display: Option<&Display>, limits: VideoLimits) -> VideoSize {
 
 /// What every host speaks, whatever its backend: each is listed back to a
 /// viewer that listed it.
-const SESSION_CAPABILITIES: [&str; 6] = [
+const SESSION_CAPABILITIES: [&str; 7] = [
+    CAPABILITY_ACCESS,
     CAPABILITY_ROOM,
     CAPABILITY_STILLS,
     CAPABILITY_PEER_CURSORS,
@@ -202,6 +205,7 @@ impl Drop for SlotRelease<'_> {
 pub(super) struct Acceptor {
     pub(super) tls: TlsAcceptor,
     pub(super) token: String,
+    pub(super) access: Option<Authority>,
     pub(super) launch: Arc<dyn Launch>,
     pub(super) admission: Option<Arc<dyn crate::ControlAdmission>>,
     pub(super) shared: Arc<Shared>,
@@ -411,6 +415,7 @@ impl Acceptor {
                 &request.capabilities,
                 &capabilities,
                 self.shared.changes.clone(),
+                request.access.clone(),
             );
             session.expect_video_size(video);
             let conn_id = room.attach(slot, session.clone(), request.limits, permit, digest)?;
@@ -486,6 +491,7 @@ impl Acceptor {
             &request.capabilities,
             &capabilities,
             self.shared.changes.clone(),
+            request.access.clone(),
         );
         session.expect_video_size(video);
         room_shared.set_slot(
@@ -574,6 +580,7 @@ impl Acceptor {
             &request.capabilities,
             &capabilities,
             self.shared.changes.clone(),
+            request.access.clone(),
         );
         session.expect_video_size(video);
         let conn_id =
@@ -647,9 +654,70 @@ impl Acceptor {
             &self.slot
         };
         let stills = capabilities.iter().any(|c| c == CAPABILITY_STILLS);
-        let rejected = if !self.token_matches(&token) {
-            RejectReason::Denied
-        } else if (!stills && !(1..=2).contains(&codecs.len()))
+        let manage = capabilities.iter().any(|c| c == CAPABILITY_MANAGE);
+        let channel = match (manage, stills, standby_for.is_some()) {
+            (true, _, _) => Channel::Management,
+            (_, true, true) => Channel::StillStandby,
+            (_, true, false) => Channel::Still,
+            (_, false, true) => Channel::Standby,
+            (_, false, false) => Channel::Viewer,
+        };
+        let access = match &self.access {
+            Some(authority) => match authority.admit(&token, channel) {
+                Ok(permit) => Some(permit),
+                Err(refusal) => {
+                    let reason = match refusal {
+                        Refusal::Busy => RejectReason::Busy,
+                        Refusal::Denied | Refusal::Revoked => RejectReason::Denied,
+                    };
+                    send_rejected(stream, reason).await;
+                    return None;
+                }
+            },
+            None if !manage && self.token_matches(&token) => None,
+            None => {
+                send_rejected(stream, RejectReason::Denied).await;
+                return None;
+            }
+        };
+        if manage
+            && capabilities.len() == 1
+            && codecs.is_empty()
+            && standby_for.is_none()
+            && limits.validate().is_ok()
+        {
+            let permit = access?;
+            let accepted = HostMessage::Accepted {
+                codec: VideoCodec::Jpeg,
+                limits,
+                nominal_fps: limits.max_fps,
+                quality,
+                capabilities,
+                ticket: None,
+            };
+            tokio::time::timeout(
+                HANDSHAKE_TIMEOUT,
+                wire::write_message(&mut stream, &accepted, None),
+            )
+            .await
+            .ok()?
+            .ok()?;
+            let command: Command = wire::read_header(&mut stream, HANDSHAKE_TIMEOUT)
+                .await
+                .ok()??;
+            let receipt = permit.manage(command).await;
+            if let Some(room) = self.shared.room.lock().clone() {
+                room.shared.wake.notify();
+            }
+            self.shared.changes.bump();
+            let _ = tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
+                wire::write_message(&mut stream, &receipt, None).await?;
+                stream.shutdown().await
+            })
+            .await;
+            return None;
+        }
+        let rejected = if manage || (!stills && !(1..=2).contains(&codecs.len()))
             // H.265 is the `h265` capability, never a codec offered.
             || codecs.contains(&VideoCodec::H265)
             || limits.validate().is_err()
@@ -659,6 +727,7 @@ impl Acceptor {
             RejectReason::InvalidRequest
         } else {
             let request = Request {
+                access,
                 codecs: if stills {
                     vec![VideoCodec::Jpeg]
                 } else {

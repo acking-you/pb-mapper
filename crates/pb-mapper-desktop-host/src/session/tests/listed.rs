@@ -112,7 +112,7 @@ async fn display_modes_reach_only_a_viewer_that_listed_them() {
                 let mut drained = std::collections::VecDeque::new();
                 loop {
                     shared.lane.drain_into(&mut drained);
-                    if drained.iter().any(|(command, _)| {
+                    if drained.iter().any(|(command, _, _)| {
                         matches!(
                             command,
                             LaneCommand::DisplayMode(ModeCommand::Set(set)) if *set == mode(1920, 1080)

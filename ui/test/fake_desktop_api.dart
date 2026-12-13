@@ -368,6 +368,21 @@ class FakeDesktopApi with FakeComputerUse implements DesktopApiClient {
   }
 
   @override
+  Future<void> pairHost() async {}
+
+  @override
+  Future<String> issueInvitation(String role) async =>
+      throw const DesktopCallException('NOT_SHARED');
+
+  @override
+  Future<DesktopControlReceipt> manageControl(
+    DesktopTarget target,
+    String action,
+    int expected,
+    int request,
+  ) async => throw const DesktopCallException('ACCESS_DENIED');
+
+  @override
   Future<void> endViewerSession() async {
     _log('host_end_session');
     if (hostSnapshot.host case final host?) {

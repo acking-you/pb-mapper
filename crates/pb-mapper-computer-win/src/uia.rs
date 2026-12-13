@@ -63,6 +63,10 @@ const PATTERNS: [UIA_PATTERN_ID; 8] = [
 ];
 
 impl Uia {
+    pub(super) fn clear(&mut self) {
+        self.kept.clear();
+    }
+
     pub fn new() -> Result<Self, Failure> {
         let unavailable = |e| failure(e, "UI Automation is unavailable");
         // SAFETY: COM was initialised on this thread by `enter_gui_thread`;

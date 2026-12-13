@@ -5,7 +5,7 @@ use crate::{HostStatus, Result, error};
 use pb_mapper_client::sdk::RelayTransport;
 use serde::{Deserialize, Serialize};
 
-const PIPE: &str = r"\\.\pipe\pb-mapper.desktop-background.v14";
+const PIPE: &str = r"\\.\pipe\pb-mapper.desktop-background.v15";
 const _: () = assert!(
     super::names_protocol(PIPE, super::HELPER_PROTOCOL),
     "the background pipe's name ends in .v and HELPER_PROTOCOL"
@@ -77,6 +77,9 @@ impl std::fmt::Debug for Options {
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Snapshot {
     pub configured: bool,
+    pub paired: bool,
+    /// Present only in the direct reply to a local Issue. Never cached.
+    pub issued: Option<String>,
     pub enabled: bool,
     pub host: Option<HostStatus>,
     /// Returned only to the approved local application, never written to logs.
@@ -98,6 +101,10 @@ enum Command {
     // Struct variants throughout: serde ignores extra fields on an internally
     // tagged unit variant, which would undo `deny_unknown_fields`.
     Status {},
+    Pair {},
+    Issue {
+        role: pb_mapper_desktop_access::Role,
+    },
     /// The saved grant started again with the relay it was saved with. The
     /// application no longer sends it, since a resume configures from its
     /// current settings, but it stays part of `HELPER_PROTOCOL`'s pipe.
@@ -195,6 +202,19 @@ pub async fn configure_with_identity(
     })
     .await
 }
+/// Replace the existing grant with an observer invitation. This explicit
+/// local operation retires all legacy access before any new roles exist.
+pub async fn pair() -> Result<Snapshot> {
+    call(Command::Pair {}).await
+}
+
+pub async fn issue(role: pb_mapper_desktop_access::Role) -> Result<String> {
+    call(Command::Issue { role })
+        .await?
+        .issued
+        .ok_or_else(|| error("no invitation issued"))
+}
+
 pub async fn status() -> Result<Snapshot> {
     call(Command::Status {}).await
 }

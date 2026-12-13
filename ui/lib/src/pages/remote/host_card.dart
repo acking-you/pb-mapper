@@ -996,6 +996,8 @@ class _SharingCard extends StatelessWidget {
               if (v.phone && sharing) const PhoneBatteryHint(top: 20),
             ],
           ),
+        if (!v.phone && sharing && !v.held && v.otherRelay == null)
+          _SeparateInvitations(desktop: desktop, view: v),
         // A phone shares its one display, from the app alone.
         if (!v.phone)
           DecoratedBox(
@@ -1115,9 +1117,85 @@ class _SharingCard extends StatelessWidget {
 /// This computer is shared, or paused, on another relay than the settings
 /// name: it stays there until moved. Moving it changes its invitation, so
 /// the action asks first.
-/// A viewer changed this display's mode, and the session keeps it while
-/// the viewer pauses (Q3): the owner may put it back here. It goes back by
-/// itself when the session ends.
+/// Replacing legacy trust is explicit. The app never saves a temporary grant.
+class _SeparateInvitations extends StatelessWidget {
+  const _SeparateInvitations({required this.desktop, required this.view});
+  final DesktopStore desktop;
+  final DesktopHostView view;
+
+  Future<void> _copy(BuildContext context, String role) async {
+    final l10n = context.l10n;
+    final owner = role == 'owner';
+    if (!await confirmDestructive(
+      context,
+      title: owner ? l10n.copyOwnerGrant : l10n.copyAgentGrant,
+      body: owner ? l10n.ownerGrantWarning : l10n.agentGrantWarning,
+      action: l10n.copy,
+    )) {
+      return;
+    }
+    final invitation = await desktop.issueInvitation(role);
+    if (invitation == null || !context.mounted) return;
+    await Clipboard.setData(ClipboardData(text: invitation));
+    if (context.mounted) {
+      showToast(context, l10n.hostInviteCopied, kind: ToastKind.success);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    if (!view.paired) {
+      return Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: OutlinedButton(
+          onPressed: view.enabling
+              ? null
+              : () async {
+                  final yes = await confirmDestructive(
+                    context,
+                    title: l10n.separateGrants,
+                    body: l10n.separateGrantsConfirm,
+                    action: l10n.separateGrantsEnable,
+                  );
+                  if (yes) await desktop.pairHost();
+                },
+          child: Text(l10n.separateGrants),
+        ),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          l10n.separateGrantsHelp,
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+        if (view.controlAllowed) ...[
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final role in ['owner', 'agent'])
+                OutlinedButton.icon(
+                  icon: const Icon(AppIcons.copy, size: AppIconSize.inline),
+                  label: Text(
+                    role == 'owner' ? l10n.copyOwnerGrant : l10n.copyAgentGrant,
+                  ),
+                  onPressed: view.enabling
+                      ? null
+                      : () => unawaited(_copy(context, role)),
+                ),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+/// A viewer changed this display's mode. The local owner can restore it.
 class _DisplayModeNotice extends StatelessWidget {
   const _DisplayModeNotice({required this.mode, required this.desktop});
 
@@ -1541,7 +1619,12 @@ class _ViewerPanelState extends State<ViewerPanel> {
           : duration;
     }
 
-    final meta = [for (final v in viewers) viewerMeta(v)].join('  ·  ');
+    final meta = [
+      for (final v in viewers)
+        v.controlRequested
+            ? l10n.ownerRequestNotice(viewerMeta(v))
+            : viewerMeta(v),
+    ].join('  ·  ');
     final small = ButtonStyle(
       minimumSize: const WidgetStatePropertyAll(Size(0, 32)),
       padding: const WidgetStatePropertyAll(

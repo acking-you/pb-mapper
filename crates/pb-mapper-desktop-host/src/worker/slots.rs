@@ -8,6 +8,7 @@ pub(super) struct ViewerSlot {
     pub slot: PeerSlot,
     pub color: PeerColor,
     pub shared: Arc<SessionShared>,
+    pub writing: Option<pb_mapper_desktop_access::Writing>,
     pub limits: VideoLimits,
     pub cursor_shapes: bool,
     pub peer_cursors: bool,
@@ -30,7 +31,7 @@ pub(super) struct ViewerSlot {
     /// admitted until a fresh one arrives.
     pub stale_released: bool,
     /// The lane's commands while they run, reused by every drain.
-    pub drained: VecDeque<(LaneCommand, Instant)>,
+    pub drained: VecDeque<(LaneCommand, Instant, u64)>,
     pub hold: DragHold,
     pub held: Held,
     /// Last pointer coordinates injected by this viewer in the current generation.
@@ -61,7 +62,6 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                 Err(failure) => self.fail(failure, self.clock.now()),
             }
         }
-        let allowed = self.room.policy.allowed();
         let mut added_peer_reader = false;
         for (idx, next) in incoming.into_iter().enumerate() {
             let detach_current = match (&self.slots[idx], &next) {
@@ -79,6 +79,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                 && match (&self.slots[idx], &next) {
                     (Some(cur), Some((_, cfg))) => {
                         cur.state.record.controlling
+                            && cfg.shared.can_write()
                             && cfg.succeeds == Some(cur.conn_id)
                             && !cfg.shared.targets.paused.load(Ordering::Acquire)
                     }
@@ -94,7 +95,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                 && cfg.limits.validate().is_ok()
             {
                 let mut state = cfg.shared.state.borrow().clone();
-                state.record.control_allowed = allowed;
+                state.record.control_allowed = cfg.shared.can_write();
                 state.record.controlling = carried;
                 if carried {
                     self.lease = lease;
@@ -135,6 +136,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                     conn_id,
                     slot: cfg.shared.slot,
                     color: cfg.color,
+                    writing: cfg.shared.access.as_ref().and_then(|p| p.writing()),
                     shared: cfg.shared,
                     limits: cfg.limits,
                     cursor_shapes: cfg.cursor_shapes,
@@ -220,6 +222,14 @@ impl<B: Backend, K: Clock> Engine<B, K> {
             self.last_pointer_owner = None;
         }
         self.hide_peer_cursor(idx);
+        // sync_slots can detach a scoped writer before iterate sees
+        // the revoked permit. Restore before dropping its guard.
+        if self.slots[idx]
+            .as_ref()
+            .is_some_and(|s| s.writing.is_some())
+        {
+            self.restore_mode(self.clock.now());
+        }
         self.slots[idx] = None;
         self.sync_lease();
         self.cursor_shapes = self

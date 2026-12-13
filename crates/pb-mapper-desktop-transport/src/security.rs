@@ -31,6 +31,10 @@ pub struct HostIdentity {
     certificate: String,
     private_key: String,
     token: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    paired: bool,
+    #[serde(skip)]
+    access: Option<pb_mapper_desktop_access::Authority>,
 }
 impl std::fmt::Debug for HostIdentity {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -45,8 +49,35 @@ impl HostIdentity {
             certificate: URL_SAFE_NO_PAD.encode(cert.der()),
             private_key: URL_SAFE_NO_PAD.encode(key.secret_der()),
             token: secret()?,
+            paired: false,
+            access: None,
         })
     }
+    /// A fresh viewer-only invitation, even with host input enabled. The
+    /// companion service accepts only per-run agent grants on this identity.
+    pub fn generate_paired() -> Result<Self> {
+        Ok(Self {
+            paired: true,
+            ..Self::generate()?
+        })
+    }
+
+    pub fn is_paired(&self) -> bool {
+        self.paired
+    }
+
+    /// Called on the host's private copy at launch. Never deserialize a
+    /// previous run's owner or agent grants from persistent storage.
+    pub fn begin_sharing(&mut self, enabled: bool) {
+        self.access = self
+            .paired
+            .then(|| pb_mapper_desktop_access::Authority::new(&self.token, enabled));
+    }
+
+    pub fn access(&self) -> Option<&pb_mapper_desktop_access::Authority> {
+        self.access.as_ref()
+    }
+
     /// Contains the private key and bearer capability. Store only in an OS
     /// credential vault or equivalent encrypted application-owned storage.
     pub fn encode_secret(&self) -> Result<Vec<u8>> {

@@ -70,6 +70,10 @@ fn locked() -> Failure {
 }
 
 impl ComputerBackend for MacComputer {
+    fn clear_snapshots(&mut self) {
+        self.snapshots.clear();
+    }
+
     fn info(&mut self) -> BackendInfo {
         BackendInfo {
             os_version: display::os_version(),

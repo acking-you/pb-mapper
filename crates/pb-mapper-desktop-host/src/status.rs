@@ -36,6 +36,8 @@ pub struct HostViewer {
     pub started_unix_ms: u64,
     pub path: HostPath,
     pub controlling: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub control_requested: bool,
     pub paused: bool,
     pub quality: QualityPreset,
 }

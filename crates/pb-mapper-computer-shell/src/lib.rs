@@ -8,6 +8,6 @@ pub mod files;
 mod jobs;
 mod process;
 
-pub use exec::exec;
+pub use exec::{exec, exec_until};
 pub use jobs::Jobs;
 pub use process::hostname;

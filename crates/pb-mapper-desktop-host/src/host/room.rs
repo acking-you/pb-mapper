@@ -218,6 +218,9 @@ impl Room {
         else {
             return Err(RejectReason::Denied);
         };
+        if !held.session.shared.same_grant(&session.shared) {
+            return Err(RejectReason::Denied);
+        }
         if held.session.shared.stills != session.shared.stills
             || held.session.codec != session.codec
         {
@@ -257,7 +260,10 @@ impl Room {
             let Some(held) = inner.slots[slot.index()].as_mut() else {
                 return false;
             };
-            let Some(standby) = held.standby.take_if(|standby| standby.conn_id == conn_id) else {
+            let Some(standby) = held.standby.take_if(|standby| {
+                standby.conn_id == conn_id
+                    && held.session.shared.same_grant(&standby.session.shared)
+            }) else {
                 return false;
             };
             let (replaced, config) = held.take_over(slot, standby, true);
@@ -353,7 +359,10 @@ impl Room {
             let held = &mut inner.slots[slot.index()];
             match held.as_mut() {
                 Some(pair) if pair.conn_id == conn_id => match pair.standby.take() {
-                    Some(standby) if pair.session.transport_ended() => {
+                    Some(standby)
+                        if pair.session.transport_ended()
+                            && pair.session.shared.same_grant(&standby.session.shared) =>
+                    {
                         let next = standby.conn_id;
                         let ((_, permit), config) = pair.take_over(slot, standby, false);
                         freed = Some(permit);
