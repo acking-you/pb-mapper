@@ -41,6 +41,11 @@ pub(in crate::direct) struct Discovered {
 }
 
 impl Network {
+    #[cfg(test)]
+    pub(in crate::direct) async fn cached_stun(&self) -> SocketAddr {
+        self.cached.lock().await.as_ref().unwrap().server
+    }
+
     pub async fn peer(&self, stun: SocketAddr) -> Discovered {
         self.discover(stun, async {
             let transport = self.transport_for(stun.is_ipv4())?;

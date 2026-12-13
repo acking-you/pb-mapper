@@ -24,38 +24,45 @@ fn route(network: &Network, interface: u32, host_route: bool) {
 
 #[tokio::test]
 async fn route_only_change_invalidates_discovery_once() {
+    let share = Share::start("refresh", false).await;
     let network = lan_network();
+    let consumer = share.consumer(network.clone(), Diagnostics::default(), LanTransport::Quic);
     route(&network, 1, false);
-    let stun = "127.0.0.1:3478".parse().unwrap();
-    let before = "127.0.0.1:3000".parse().unwrap();
-    let after = "127.0.0.1:4000".parse().unwrap();
-    let first = network.discover(stun, async { Some(Ok(before)) }).await;
-    assert_eq!(first.peer.candidates[0], before);
+    let first = prepare(&consumer, "refresh").await;
+    let actual = first.grant.consumer.candidates[0];
+    let _first = share.forward(first).await;
+    let stun = network.cached_stun().await;
     let cached = network.discover(stun, async { panic!("cache miss") }).await;
     assert_eq!(cached.stun, StunOutcome::Cached);
 
-    // Same IPs. The effective exit, coalesced by NetworkHints, changed
-    // once. A second lookup is in flight when the next hint arrives.
+    // A second lookup is in flight when the exit changes again. Give it
+    // a different endpoint. It must never enter the next session's grant.
     for _ in 0..3 {
         route(&network, 2, false);
     }
     assert_eq!(network.exits.generation(), 1);
+    let mut stale = actual;
+    stale.set_port(if actual.port() == 3000 { 3001 } else { 3000 });
     let pending = network
         .discover(stun, async {
             route(&network, 1, false);
-            Some(Ok(before))
+            Some(Ok(stale))
         })
         .await;
-    assert_eq!(pending.stun, StunOutcome::Ok);
-    let current = network.discover(stun, async { Some(Ok(after)) }).await;
-    assert_eq!(current.peer.candidates[0], after);
+    assert_eq!(pending.peer.candidates[0], stale);
+    let next = prepare(&consumer, "refresh").await;
+    assert_eq!(next.grant.consumer.candidates[0], actual);
+    assert!(matches!(next.path, DataPath::Direct { .. }));
+    let _next = share.forward(next).await;
     let cached = network
         .discover(stun, async { panic!("duplicate lookup") })
         .await;
     assert_eq!(cached.stun, StunOutcome::Cached);
-    assert_eq!(cached.peer.candidates, current.peer.candidates);
+    assert_eq!(cached.peer.candidates[0], actual);
+    share.stop().await;
 }
 
+/// A non-local peer may never be directed at this machine's loopback.
 #[tokio::test]
 async fn loopback_observation_does_not_become_a_lan_peer() {
     let mut network = lan_network();
