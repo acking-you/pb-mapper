@@ -116,6 +116,9 @@ pub struct Shot {
     pub frame_age_ms: u64,
     /// This picture was observed after this request began.
     pub fresh: bool,
+    /// The display ID for a picture of a complete display. Absent for
+    /// a crop, a single window or a host that supplied no ID.
+    pub full_display: Option<u32>,
     pub display_generation: Option<u64>,
     pub access_revision: Option<u64>,
     pub tier: Tier,

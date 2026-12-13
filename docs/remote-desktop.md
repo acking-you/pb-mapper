@@ -155,6 +155,14 @@ V1 and V2 keep their sizes and offsets. The SDK's
 still report the latest agent action. Node's `operators(id)` reads the
 whole roster and the caller's own number.
 
+To draw these positions outside the app, use the Rust SDK's
+`desktop::cursors::Overlay` or `renderOperatorOverlay` from
+`pb-mapper/computer` in Node or Bun. Both produce an optional, transparent
+SVG with a group per participant. Draw it over a full display, applying the
+same transform to both layers. Clear it on disconnection, a display switch,
+a stale frame or an empty result. The renderer performs no network I/O and
+leaves the capture used for recognition and input intact.
+
 ### Sharing a Mac
 
 A Mac shares from the app itself, on macOS 12.3 or later (ScreenCaptureKit);

@@ -41,7 +41,7 @@ pub(crate) struct Frame {
 pub(crate) struct Shown {
     pub width: u32,
     pub height: u32,
-    display: Option<Display>,
+    pub(crate) display: Option<Display>,
     desktop: DesktopKind,
     pub revision: Option<u64>,
     pub generation: u64,

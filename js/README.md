@@ -97,13 +97,22 @@ the same participant. The gateway credential can access every ID in its
 fleet. Use separate gateways when callers need different permissions.
 
 ```js
-const { me, roster } = await agent.operators(id);
-for (const { participant, kind, connected, position, activity } of roster.operators) {
-  if (connected && position) {
-    drawCursor({ participant, kind, mine: me === participant, position, activity });
-  }
-}
+import { renderOperatorOverlay } from "pb-mapper/computer";
+
+const { result: picture } = await agent.call(id, "screenshot");
+const view = await agent.operators(id);
+const svg = renderOperatorOverlay(view, picture, {
+  showSelf: false, labels: true, coordinates: true, activity: true,
+});
 ```
+
+The transparent SVG can be placed over the displayed image or stored
+separately. Rendering is local with no native addon, input or network calls.
+Use a full display from the same session. A crop or older gateway may have
+no `full_display` ID. Clear the layer on `null`, display changes, stale frames,
+secure desktops and disconnects. Redraw with `elapsedMs` set to the time
+since the roster arrived to expire individual action labels and click rings.
+For a custom renderer, read `view.me` and `view.roster.operators`.
 
 `operators()` actively reads the host's `limits` and positions. The passive
 alternative is `(await agent.sessionState(id)).operators`, which includes

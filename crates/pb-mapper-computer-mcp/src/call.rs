@@ -205,6 +205,7 @@ fn shot_json(shot: &Shot) -> Value {
         "age_ms": shot.frame_age_ms,
         "frame_age_ms": shot.frame_age_ms,
         "fresh": shot.fresh,
+        "full_display": shot.full_display,
         "display_generation": shot.display_generation,
         "access_revision": shot.access_revision,
         "width": shot.width,

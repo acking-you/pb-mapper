@@ -1,0 +1,17 @@
+[package]
+name = "pb-mapper-desktop-cursors"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "A transparent operator cursor layer for pb-mapper desktop and computer SDKs"
+publish = ["crates-io"]
+
+[dependencies]
+pb-mapper-desktop-proto.workspace = true
+
+[lints]
+workspace = true

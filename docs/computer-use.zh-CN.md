@@ -175,6 +175,26 @@ Android 仍使用独立的屏幕和 Agent 凭据，共用同一台设备的名�
 离线运行 `cargo test -p pb-mapper-computer-agent --test computer multiple_agents`
 验证双 Agent、旁观者、双通道、相对点击、上限、任务隔离与单独撤销。
 
+## 在自己的查看器中绘制指针
+
+使用同一台设备、同一轮共享的完整显示器截图和成员列表。Rust 通过
+`pb_mapper::desktop::cursors::Overlay::new(display, width, height)` 创建图层，
+设置 `show_self`、`coordinates`、`labels`、`activity` 及收到快照后的 `elapsed`，
+然后调用 `render(&view)`。Node.js 和 Bun 可以直接使用下列接口。
+
+```js
+import { renderOperatorOverlay } from "pb-mapper/computer";
+
+const { result: picture } = await client.call(id, "screenshot");
+const view = await client.operators(id);
+const svg = renderOperatorOverlay(view, picture, { showSelf: false, coordinates: true });
+```
+
+两端都在本地生成透明 SVG。它只包含有位置的成员，不改变截图、OCR 或输入坐标。
+图层与整张画面一起缩放和平移。窗口、区域截图或旧端未提供 `full_display` 时，
+不要把整屏指针直接套到截图上。无图层、图像失效、锁屏、换屏或断开时清空。
+显示期间按快照经过的时间更新 `elapsedMs`，避免把已经过去的点击一直留在画面上。
+
 ## SDK 管理授权
 
 被控端可在「操作成员与人数上限」里选择「复制 SDK 管理邀请」，也可调用 Rust
