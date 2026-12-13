@@ -273,6 +273,33 @@ one OS focus. A native call conflicting with another gesture returns
 checked again on use. On a partial or uncertain result, inspect the screen
 before continuing.
 
+### Drawing operator pointers
+
+The local renderer returns a transparent SVG for a full display. Use a
+current roster and picture from the same session. Resized full displays
+work too. For a crop, render at full size and clip the layer with the
+same transform as the picture.
+
+```rust,ignore
+use pb_mapper::desktop::cursors::Overlay;
+
+let picture = driver.screenshot(Default::default(), Via::Auto).await?;
+let view = driver.operators().await?;
+let svg = picture.full_display.and_then(|display| {
+    let mut layer = Overlay::new(display, picture.width, picture.height);
+    layer.show_self = false;
+    layer.coordinates = true;
+    layer.render(&view)
+});
+```
+
+Draw over the image only while current. Clear an old layer on `None`,
+display changes, a stale picture, a protected desktop or disconnect.
+`labels` and `activity` are independently configurable. Set `elapsed` to
+the time since receiving this view when redrawing to expire click rings
+and action hints. The SDK never modifies a frame or opens a connection
+to render the SVG.
+
 ### Administering a paired device remotely
 
 Use `Viewer::administer(&client, &owner, connect, AdminCommand::STATUS).await`

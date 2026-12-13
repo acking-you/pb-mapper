@@ -209,6 +209,7 @@ jobs:
             crates/pb-mapper-client \
             crates/pb-mapper-desktop-activity \
             crates/pb-mapper-desktop-proto \
+            crates/pb-mapper-desktop-cursors \
             crates/pb-mapper-desktop-operators \
             crates/pb-mapper-desktop-access \
             crates/pb-mapper-desktop-sps \
@@ -238,7 +239,8 @@ jobs:
             crates/pb-mapper-computer-mcp \
             crates/pb-mapper-computer-gateway \
             crates/pb-mapper \
-            crates/pb-mapper-cli
+            crates/pb-mapper-cli \
+            crates/pb-mapper-computer-cli
 
   publish-node:
     name: Publish Node SDK to npm

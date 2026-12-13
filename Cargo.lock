@@ -3452,6 +3452,7 @@ dependencies = [
  "pb-mapper-client",
  "pb-mapper-core",
  "pb-mapper-desktop-codec",
+ "pb-mapper-desktop-cursors",
  "pb-mapper-desktop-host",
  "pb-mapper-desktop-proto",
  "pb-mapper-desktop-viewer",
@@ -3510,6 +3511,13 @@ version = "0.19.0"
 dependencies = [
  "pb-mapper-desktop-proto",
  "pb-mapper-desktop-sps",
+]
+
+[[package]]
+name = "pb-mapper-desktop-cursors"
+version = "0.19.0"
+dependencies = [
+ "pb-mapper-desktop-proto",
 ]
 
 [[package]]

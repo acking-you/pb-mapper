@@ -15,6 +15,7 @@ use pb_mapper::{
     desktop::{
         Button, Host, HostIdentity, HostOptions, Input, VideoCodec, Viewer, ViewerConfig,
         access::{Action, Command, Outcome, Role},
+        cursors::Overlay,
     },
 };
 use std::{error::Error, sync::Arc, time::Duration};
@@ -22,6 +23,12 @@ use tokio::time::timeout;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
+    let gateway_requested = std::env::args().any(|arg| arg == "--gateway");
+    if gateway_requested && !cfg!(feature = "computer-gateway") {
+        return Err(
+            "--gateway requires building computer_loopback with --features computer-gateway".into(),
+        );
+    }
     let relay = LocalRelay::start("computer-loopback").await?;
     let client = relay.client()?;
     let via_relay = || ConnectOptions {
@@ -56,7 +63,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     })?;
     let (number, agent) = host.issue_numbered(Role::Agent)?;
     #[cfg(feature = "computer-gateway")]
-    if std::env::args().any(|arg| arg == "--gateway") {
+    if gateway_requested {
         use pb_mapper::computer::{
             Fleet, Reach,
             fleet::Source,
@@ -175,6 +182,32 @@ async fn main() -> Result<(), Box<dyn Error>> {
     println!(
         "Agent {:?} at {}, {} on display {}",
         marker.kind, point.x, point.y, point.display
+    );
+
+    let overlay = Overlay::new(
+        picture.full_display.ok_or("missing display")?,
+        picture.width,
+        picture.height,
+    );
+    let svg = timeout(
+        Duration::from_secs(5),
+        watching.wait_for(|v| {
+            v.operators.as_ref().is_some_and(|view| {
+                view.roster
+                    .operators
+                    .iter()
+                    .any(|m| m.participant == number && m.position == Some(point))
+            })
+        }),
+    )
+    .await??
+    .operators
+    .as_ref()
+    .and_then(|view| overlay.render(view))
+    .ok_or("the viewer did not receive a visible agent pointer")?;
+    println!(
+        "Rendered the agent cursor locally in {} bytes of SVG",
+        svg.len()
     );
 
     let current = Viewer::manage(

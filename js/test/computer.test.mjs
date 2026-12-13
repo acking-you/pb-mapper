@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
-import { ComputerClient } from "pb-mapper/computer";
+import { ComputerClient, renderOperatorOverlay } from "pb-mapper/computer";
 
 const example = process.env.PB_MAPPER_COMPUTER_EXAMPLE;
 
@@ -48,6 +48,9 @@ test.skipIf(!example)(
       expect(two.roster.operators.map((member) => member.participant)).toContain(one.me);
       expect(two.roster.operators.find((member) => member.participant === one.me)?.position)
         .toMatchObject({ x: 40, y: 50 });
+      // The second agent can render the first agent over the captured display.
+      const overlay = renderOperatorOverlay(two, shot.result, { showSelf: false });
+      expect(overlay).toContain('data-participant="' + one.me + '"');
       expect((await other.sessionState(partner)).operators.me).toBe(two.me);
       await other.close();
       expect(clicked.result.tier).toBe("desktop");

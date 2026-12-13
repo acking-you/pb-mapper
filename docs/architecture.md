@@ -61,6 +61,7 @@ pb-mapper/
 │   ├── pb-mapper-desktop/  # Remote desktop facade: re-exports the crates below
 │   ├── pb-mapper-desktop-access/    # Per-run grants, takeover and shared turns
 │   ├── pb-mapper-desktop-activity/  # Monotonic, content-free input feedback
+│   ├── pb-mapper-desktop-cursors/   # Local SVG overlays for SDK viewers
 │   ├── pb-mapper-desktop-operators/ # Device limits, held input and positions across GUI services
 │   ├── pb-mapper-desktop-proto/     # What host and viewer say; no I/O
 │   ├── pb-mapper-desktop-codec/     # Annex B, encoder rules, scaling
@@ -160,6 +161,7 @@ pb-mapper-desktop-host ─▶ pb-mapper-desktop-{codec,qos,transport,platform,st
 pb-mapper-desktop-{mac,android} ─▶ pb-mapper-desktop-{platform,codec,qos}
 pb-mapper-desktop-android ─▶ pb-mapper-android-bridge
 pb-mapper-desktop-access ─▶ pb-mapper-desktop-operators ─▶ pb-mapper-desktop-proto
+pb-mapper-desktop-cursors ─▶ pb-mapper-desktop-proto
 pb-mapper-desktop-still ─▶ pb-mapper-desktop-proto ─▶ pb-mapper-desktop-activity
 pb-mapper-desktop-platform ─▶ pb-mapper-desktop-proto, pb-mapper-core
 pb-mapper-desktop-viewer ─▶ pb-mapper-desktop-{qos,transport}, pb-mapper-client

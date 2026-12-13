@@ -3,6 +3,12 @@ use super::*;
 use pb_mapper_computer_sessions::{PictureState, Source as PathSource};
 use std::sync::atomic::AtomicUsize;
 
+struct Observation {
+    at: Instant,
+    fresh: bool,
+    full_display: Option<u32>,
+}
+
 struct Reading<'a>(&'a AtomicUsize);
 
 impl Drop for Reading<'_> {
@@ -19,9 +25,13 @@ impl Driver {
         format: ImageFormat,
         bytes: Bytes,
         fallback: Option<String>,
-        observation: (Instant, bool),
+        observation: Observation,
     ) -> Shot {
-        let (observed, fresh) = observation;
+        let Observation {
+            at: observed,
+            fresh,
+            full_display,
+        } = observation;
         let tier = source.tier();
         let frame_age_ms = observed.elapsed().as_millis() as u64;
         let observed_at = pb_mapper_computer_sessions::unix_ms().saturating_sub(frame_age_ms);
@@ -57,6 +67,7 @@ impl Driver {
             fresh,
             frame_age_ms,
             observed_at,
+            full_display,
             display_generation,
             access_revision,
             tier,
@@ -131,6 +142,7 @@ impl Driver {
         fresh: bool,
     ) -> Result<Shot, Failure> {
         let asked = Instant::now();
+        let whole = request.window.is_none() && request.region.is_none();
         let reason = match self
             .try_native::<Captured>(via, Request::Screenshot(request), true, GUI_WAIT, None)
             .await?
@@ -151,7 +163,11 @@ impl Driver {
                     reply.screenshot.format,
                     bytes,
                     None,
-                    (Instant::now(), true),
+                    Observation {
+                        at: Instant::now(),
+                        fresh: true,
+                        full_display: reply.screenshot.meta.display.filter(|_| whole),
+                    },
                 ));
             }
             Err(reason) => reason,
@@ -166,6 +182,7 @@ impl Driver {
             .picture(fresh)
             .await
             .map_err(|failure| joined(&reason, failure))?;
+        let full_display = shown.display.as_ref().map(|d| d.id);
         let meta = CaptureMeta {
             width: frame.width,
             height: frame.height,
@@ -182,7 +199,11 @@ impl Driver {
             ImageFormat::Jpeg,
             frame.bytes,
             fallback,
-            (frame.at, frame.at >= asked),
+            Observation {
+                at: frame.at,
+                fresh: frame.at >= asked,
+                full_display,
+            },
         ))
     }
 

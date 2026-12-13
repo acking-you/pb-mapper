@@ -231,3 +231,4 @@ class ComputerClient {
 
 exports.ComputerClient = ComputerClient;
 exports.ComputerError = ComputerError;
+exports.renderOperatorOverlay = require("./computer-overlay.js").renderOperatorOverlay;

@@ -11,6 +11,7 @@
 //! each item at the path it has always had.
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+pub use pb_mapper_desktop_cursors as cursors;
 /// What only a Windows build has.
 #[cfg(windows)]
 #[cfg_attr(docsrs, doc(cfg(windows)))]

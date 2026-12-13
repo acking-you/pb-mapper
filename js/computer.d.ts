@@ -94,6 +94,24 @@ export interface OperatorView {
   roster: Roster;
 }
 
+/** All layers are on by default. The picture itself is never changed. */
+export interface OperatorOverlayOptions {
+  showSelf?: boolean;
+  labels?: boolean;
+  coordinates?: boolean;
+  activity?: boolean;
+  /** Time since the roster was received, in addition to each action's age. */
+  elapsedMs?: number;
+}
+
+/** Transparent SVG for a full display, or null if there is nothing to draw.
+ * Renders locally without the addon or a gateway request. */
+export function renderOperatorOverlay(
+  view: OperatorView,
+  picture: Pick<Picture, "full_display" | "width" | "height">,
+  options?: OperatorOverlayOptions,
+): string | null;
+
 export interface AgentControl {
   source: "agent_desktop" | "agent_native";
   observed_at: number;
@@ -181,6 +199,8 @@ export interface Picture {
   age_ms: number;
   frame_age_ms: number;
   fresh: boolean;
+  /** Full display ID. Missing for crops and earlier gateways. */
+  full_display?: number | null;
   display_generation: number | null;
   access_revision: number | null;
   width: number;

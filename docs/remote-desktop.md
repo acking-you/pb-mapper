@@ -155,6 +155,14 @@ V1 and V2 keep their sizes and offsets. The SDK's
 still report the latest agent action. Node's `operators(id)` reads the
 whole roster and the caller's own number.
 
+To draw these positions outside the app, use the Rust SDK's
+`desktop::cursors::Overlay` or `renderOperatorOverlay` from
+`pb-mapper/computer` in Node or Bun. Both produce an optional, transparent
+SVG with a group per participant. Draw it over a full display, applying the
+same transform to both layers. Clear it on disconnection, a display switch,
+a stale frame or an empty result. The renderer performs no network I/O and
+leaves the capture used for recognition and input intact.
+
 ### Sharing a Mac
 
 A Mac shares from the app itself, on macOS 12.3 or later (ScreenCaptureKit);
@@ -5950,7 +5958,8 @@ routing; QUIC carrier and independent cross-network UI acceptance remain separat
 | Pre-login boot, SAS, control across user switching | Unsupported; service waits for its approved owner's login |
 | Rotated displays on a Windows host | Turned upright by the video processor where it has the rotation cap; each angle upright, clicks landing where aimed, the converter's ignored GPU test and a GPU without the cap outstanding on a device |
 | Linux hosts, macOS before 12.3, Android before 11, Windows hosts without Media Foundation | Unsupported |
-| Audio, clipboard, file transfer, recording, multiple viewers | Not implemented |
+| Concurrent viewing | Four seats, including still viewers. See [operator cursors](#operator-cursors) for the separate control limits. |
+| Desktop audio, clipboard, file transfer and recording | Not implemented |
 
 Background operation follows each platform's own constraints. Linux needs its
 own host capture/input backend and user-session service integration. macOS

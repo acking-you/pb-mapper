@@ -12,8 +12,8 @@ use std::sync::Arc;
 pub(crate) struct GatewayArgs {
     #[command(flatten)]
     relay: Relay,
-    /// A computer agents may use: its pbc1. invitation, or the pbd1. of its
-    /// desktop. Repeatable. An invitation is authorization, and arguments
+    /// A paired pba1. agent invitation, a pbc1. computer invitation or a
+    /// pbd1. desktop invitation. Repeatable. Invitations give access and arguments
     /// show to other users of this machine: prefer
     /// PB_MAPPER_GATEWAY_COMPUTERS, which takes them comma-separated.
     #[arg(

@@ -171,9 +171,9 @@ pub enum Reach {
 }
 
 impl Reach {
-    /// `text` as an invitation: a `pbc1.`, whose own `pbd1.` must decode
-    /// too, else a `pbd1.`. A failure says which it was not, a setup string
-    /// pasted in its place included.
+    /// Decode a computer (`pbc1.`), desktop (`pbd1.`) or agent (`pba1.`)
+    /// invitation. Validate the desktop inside a computer invitation too.
+    /// A paired owner credential cannot be added to the fleet.
     pub fn parse(text: &str) -> Result<Self, Failure> {
         let text = text.trim();
         if text.starts_with("pbc1.") {

@@ -41,7 +41,10 @@ await reg.stop();
 
 ## Computer use
 
-Use the local gateway in the app or `pb-mapper-computer gateway`. The
+Use the local gateway in the app or install it separately with
+`cargo install pb-mapper-computer-cli --locked`. Run `pb-mapper-computer gateway`
+with `PB_MAPPER_SERVER`, `MSG_HEADER_KEY` and the comma-separated invitations
+in `PB_MAPPER_GATEWAY_COMPUTERS`. Keep secrets out of command arguments. The
 `pb-mapper/computer` entry point connects only to 127.0.0.1. It works
 independently of the native addon. Pass the gateway token as a secret.
 Owner invitations stay with the person operating the viewer.
@@ -97,13 +100,22 @@ the same participant. The gateway credential can access every ID in its
 fleet. Use separate gateways when callers need different permissions.
 
 ```js
-const { me, roster } = await agent.operators(id);
-for (const { participant, kind, connected, position, activity } of roster.operators) {
-  if (connected && position) {
-    drawCursor({ participant, kind, mine: me === participant, position, activity });
-  }
-}
+import { renderOperatorOverlay } from "pb-mapper/computer";
+
+const { result: picture } = await agent.call(id, "screenshot");
+const view = await agent.operators(id);
+const svg = renderOperatorOverlay(view, picture, {
+  showSelf: false, labels: true, coordinates: true, activity: true,
+});
 ```
+
+The transparent SVG can be placed over the displayed image or stored
+separately. Rendering is local with no native addon, input or network calls.
+Use a full display from the same session. A crop or older gateway may have
+no `full_display` ID. Clear the layer on `null`, display changes, stale frames,
+secure desktops and disconnects. Redraw with `elapsedMs` set to the time
+since the roster arrived to expire individual action labels and click rings.
+For a custom renderer, read `view.me` and `view.roster.operators`.
 
 `operators()` actively reads the host's `limits` and positions. The passive
 alternative is `(await agent.sessionState(id)).operators`, which includes
@@ -327,8 +339,20 @@ legitimate quiet periods, or use application heartbeats.
 
 ## Building from source
 
+Run these commands from the repository root for the native tunnel tests
+and the synthetic two-agent gateway test.
+
 ```bash
-bun install
-bun run build:release   # LTO + strip
-bun test                # e2e (needs `cargo build --bin pb-mapper`)
+cargo build --locked --bin pb-mapper
+cargo build --locked -p pb-mapper --features computer-gateway --example computer_loopback
+export PB_MAPPER_BIN="$PWD/target/debug/pb-mapper"
+export PB_MAPPER_COMPUTER_EXAMPLE="$PWD/target/debug/examples/computer_loopback"
+cd js
+bun install --frozen-lockfile
+bun run build:release
+bun test
 ```
+
+On Windows, include `.exe` in both binary paths. Rebuild the gateway
+example if the same target directory was last used to run the example
+with only `computer-use`. Cargo writes both builds to the same path.

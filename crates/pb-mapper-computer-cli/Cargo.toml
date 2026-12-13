@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 description = "pb-mapper-computer: share a computer with an agent (screenshots, input, accessibility, shell, files, ssh) over pb-mapper, and drive one through MCP"
-publish = false
+publish = ["crates-io"]
 
 # Its own binary: the relay CLI links no capture, input or codec code.
 [[bin]]
