@@ -39,11 +39,23 @@ pub struct Participant {
     /// Unix milliseconds, for display. Age uses monotonic time.
     pub observed_at: u64,
     pub age_ms: u64,
-    #[serde(flatten)]
+    #[serde(flatten, serialize_with = "write_path")]
     pub path: Option<PathSnapshot>,
     pub standby: Option<PathSnapshot>,
     pub previous: Option<PathSnapshot>,
     pub switch_reason: Option<&'static str>,
+}
+
+// The wire shape distinguishes an observation made before the first
+// carrier sample from a missing participant.
+fn write_path<S: serde::Serializer>(
+    path: &Option<PathSnapshot>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match path {
+        Some(path) => path.serialize(serializer),
+        None => serializer.collect_map([("path", None::<&str>)]),
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
