@@ -615,7 +615,9 @@ abstract interface class DesktopApiClient implements ComputerUseApi {
   /// Ends the current viewer's session; hosting continues (D15).
   Future<void> endViewerSession();
   Future<void> pairHost();
-  Future<String> issueInvitation(String role);
+  Future<DesktopGrant> issueInvitation(String role, {bool manager = false});
+  Future<DesktopOperators> hostOperators({DesktopLimits? limits});
+  Future<String> revokeAgent(String run, int participant);
   Future<DesktopControlReceipt> manageControl(
     DesktopTarget target,
     String action,
@@ -725,6 +727,7 @@ abstract interface class DesktopApiClient implements ComputerUseApi {
 
   /// Fetch only when the marker changes and the video is fresh.
   DesktopAgentActivity? agentActivity(int generation, int seq);
+  DesktopOperators? operators(int generation, int seq);
   int instanceToken();
 
   // ---- JPEG consumer (platforms without a native decoder)
@@ -884,8 +887,38 @@ class DesktopApi with ComputerUseCalls implements DesktopApiClient {
   }
 
   @override
-  Future<String> issueInvitation(String role) async =>
-      (await _call('host_issue', {'role': role}))['invitation'] as String;
+  Future<DesktopGrant> issueInvitation(
+    String role, {
+    bool manager = false,
+  }) async {
+    final data = await _call('host_issue', {'role': role, 'manager': manager});
+    return DesktopGrant(
+      data['invitation'] as String,
+      data['participant'] as int?,
+    );
+  }
+
+  @override
+  Future<DesktopOperators> hostOperators({DesktopLimits? limits}) async =>
+      DesktopOperators.fromJson(
+        limits == null
+            ? await _call('host_operators')
+            : await _call('host_control_limits', {
+                'limits': {
+                  'total': limits.total,
+                  'humans': limits.humans,
+                  'agents': limits.agents,
+                },
+              }),
+      );
+
+  @override
+  Future<String> revokeAgent(String run, int participant) async =>
+      (await _call('host_revoke_agent', {
+            'run': run,
+            'participant': participant,
+          }))['outcome']
+          as String;
 
   @override
   Future<DesktopControlReceipt> manageControl(
@@ -1124,23 +1157,15 @@ class DesktopApi with ComputerUseCalls implements DesktopApiClient {
   DesktopAgentActivity? agentActivity(int generation, int seq) {
     final data = _hot('agent_activity', {'generation': generation, 'seq': seq});
     if (data is! Map) return null;
-    final point = data['position'] as Map?;
-    return (
-      seq: seq,
-      generation: generation,
-      participant: data['participant'] as int?,
-      kind: data['kind'] as String,
-      source: data['source'] as String,
-      ageMs: data['age_ms'] as int,
-      point: point == null
-          ? null
-          : (
-              x: point['x'] as int,
-              y: point['y'] as int,
-              width: point['width'] as int,
-              height: point['height'] as int,
-            ),
-    );
+    return desktopActivity(data, generation, seq);
+  }
+
+  @override
+  DesktopOperators? operators(int generation, int seq) {
+    final data = _hot('operators', {'generation': generation, 'seq': seq});
+    return data is Map
+        ? DesktopOperators.fromJson(data, generation: generation, seq: seq)
+        : null;
   }
 
   @override

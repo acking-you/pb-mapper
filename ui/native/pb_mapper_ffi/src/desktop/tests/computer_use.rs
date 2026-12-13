@@ -173,6 +173,11 @@ fn computer_use_serves_beside_the_apps_host_while_it_allows_control() {
     let root = TempRoot::new("computer-use-follows");
     let shared = share_with_control(&root);
     let (handle, invitation) = (&shared.handle, shared.invitation.as_str());
+    // The device preference applies to the running host immediately and
+    // survives the native service being stopped and started again.
+    let limits = json!({"total": 2, "humans": 2, "agents": 1});
+    let changed = call_json(handle, json!({"op":"host_control_limits", "limits":limits}));
+    assert_eq!(changed["data"]["roster"]["limits"], limits, "{changed}");
     let decoded = ComputerInvitation::decode(invitation).unwrap();
     assert_eq!(decoded.desktop.as_deref(), Some(shared.desktop.as_str()));
     // Both paths answer, under the desktop host's identity.
@@ -260,6 +265,12 @@ fn computer_use_serves_beside_the_apps_host_while_it_allows_control() {
     let status = computer_use(handle);
     assert_eq!(status["host"]["running"], true, "{status}");
     assert_eq!(status["host"]["invitation"], invitation);
+
+    let current = call_json(handle, json!({"op":"host_operators"}));
+    assert_eq!(current["data"]["roster"]["limits"], limits);
+    assert_eq!(current["data"]["run"], changed["data"]["run"]);
+    let saved = handle.state.blocking_lock().load_config().unwrap();
+    assert_eq!(json!(saved.control_limits), limits);
 
     // The desktop host stops, and computer use with it.
     let stopped = call_json(handle, json!({"op": "host_stop", "on_exit": true}));

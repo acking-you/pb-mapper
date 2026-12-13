@@ -59,6 +59,11 @@ struct Inner {
 pub struct Operators(Arc<Inner>);
 
 impl Operators {
+    /// True when both handles count operators in the same live room.
+    pub fn same_room(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     fn changed(&self, book: &mut Book) {
         book.seq = book.seq.wrapping_add(1).max(1);
         self.0.changes.send_replace(book.seq);
@@ -75,6 +80,16 @@ impl Operators {
     /// Refuse a reduction below current reservations. The operator
     /// can release specific grants first. Nobody is evicted implicitly.
     pub fn set_limits(&self, limits: ControlLimits) -> io::Result<()> {
+        self.set_limits_with(limits, || Ok(()))
+    }
+
+    /// Commit the local preference while admission is frozen. The callback
+    /// must not call back into the room. Errors leave the live limits intact.
+    pub fn set_limits_with(
+        &self,
+        limits: ControlLimits,
+        save: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
         if !limits.valid() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -88,6 +103,7 @@ impl Operators {
                 "release existing controllers before reducing the limit",
             ));
         }
+        save()?;
         if book.limits != limits {
             book.limits = limits;
             self.changed(&mut book);

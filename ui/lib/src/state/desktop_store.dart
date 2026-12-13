@@ -338,6 +338,7 @@ class DesktopStore {
   final _quality = ValueNotifier(DesktopQuality.balanced);
   final _cursor = DesktopCursor();
   final _agent = ValueNotifier<DesktopAgentActivity?>(null);
+  final _operators = ValueNotifier<DesktopOperators?>(null);
   final _peerCursors = ValueNotifier<List<PeerCursorPoint>>(const []);
   final _decoders = ValueNotifier<DesktopDecoders?>(null);
 
@@ -372,6 +373,7 @@ class DesktopStore {
   /// empty when this viewer is the sole controller or on an older host.
   ValueListenable<List<PeerCursorPoint>> get peerCursors => _peerCursors;
   ValueListenable<DesktopAgentActivity?> get agentActivity => _agent;
+  ValueListenable<DesktopOperators?> get operators => _operators;
 
   /// What this device decodes natively, probed once, at the first connect
   /// (I4); null until the probe answers. H.265 leaves it for the rest of the
@@ -1309,14 +1311,49 @@ class DesktopStore {
     if (_hostCurrent(serial)) await _readTrustAndHost(serial);
   }, enabling: true);
 
-  Future<String?> issueInvitation(String role) async {
-    String? invitation;
+  Future<DesktopGrant?> issueInvitation(
+    String role, {
+    bool manager = false,
+  }) async {
+    DesktopGrant? invitation;
     await _hostAction(() async {
       final serial = _hostSerial;
-      final value = await _api.issueInvitation(role);
+      final value = await _api.issueInvitation(role, manager: manager);
       if (_hostCurrent(serial)) invitation = value;
     });
     return invitation;
+  }
+
+  /// The local application can set these before sharing or on the live
+  /// host. A read does not start or refresh a viewer connection.
+  Future<DesktopOperators?> hostOperators({DesktopLimits? limits}) async {
+    final serial = _hostSerial;
+    if (_disposed) return null;
+    if (limits == null) {
+      try {
+        final result = await _api.hostOperators();
+        if (_hostCurrent(serial)) return result;
+      } catch (_) {
+        // A failed refresh must never leave an old revocation target live.
+      }
+      return null;
+    }
+    DesktopOperators? result;
+    await _hostAction(() async {
+      final updated = await _api.hostOperators(limits: limits);
+      if (_hostCurrent(serial)) result = updated;
+    });
+    return result;
+  }
+
+  Future<String?> revokeAgent(String run, int participant) async {
+    final serial = _hostSerial;
+    String? result;
+    await _hostAction(() async {
+      final outcome = await _api.revokeAgent(run, participant);
+      if (_hostCurrent(serial)) result = outcome;
+    });
+    return result;
   }
 
   /// Puts this computer's display mode back, which a viewer changed (Q3).
@@ -2164,12 +2201,23 @@ class DesktopStore {
     final agent = _agent.value?.point;
     // Draw a single arrow at the shared system cursor. Never suppress
     // local control or hide a pointer that has since moved elsewhere.
-    final covered =
-        !_session.value.controlling &&
-        agent != null &&
-        view != null &&
-        agent.x == view.cursorX &&
-        agent.y == view.cursorY;
+    var covered = false;
+    if (!_session.value.controlling && view != null) {
+      covered =
+          agent != null && agent.x == view.cursorX && agent.y == view.cursorY;
+      final members = _operators.value?.members;
+      if (members != null) {
+        for (final member in members) {
+          final point = member.point;
+          if (point != null &&
+              point.x == view.cursorX &&
+              point.y == view.cursorY) {
+            covered = true;
+            break;
+          }
+        }
+      }
+    }
     final report =
         view == null ||
             covered ||
@@ -2190,6 +2238,15 @@ class DesktopStore {
     );
   }
 
+  static bool _onDisplay(AgentPoint? point, DesktopGeometry geometry) =>
+      point == null ||
+      (point.width == geometry.displayWidth &&
+          point.height == geometry.displayHeight &&
+          point.x >= 0 &&
+          point.x < point.width &&
+          point.y >= 0 &&
+          point.y < point.height);
+
   void _publishActivity(DesktopView? view) {
     final geometry = _geometry.value;
     if (view == null ||
@@ -2201,26 +2258,42 @@ class DesktopStore {
         view.paused ||
         _nativePaused) {
       _agent.value = null;
+      _operators.value = null;
       return;
     }
+    // The top bit marks a complete list. The lower bits identify one
+    // local delivery, including changes to our own participant number.
+    if (view.agentSeq & 0x80000000 != 0) {
+      _agent.value = null;
+      if (_operators.value?.seq == view.agentSeq &&
+          _operators.value?.generation == view.generation) {
+        return;
+      }
+      try {
+        final next = _api.operators(view.generation, view.agentSeq);
+        if (next != null) {
+          for (final member in next.members) {
+            if (!_onDisplay(member.point, geometry) ||
+                !_onDisplay(member.activity?.point, geometry)) {
+              _operators.value = null;
+              return;
+            }
+          }
+        }
+        _operators.value = next;
+      } catch (_) {
+        _operators.value = null;
+      }
+      return;
+    }
+    _operators.value = null;
     if (_agent.value?.seq == view.agentSeq &&
         _agent.value?.generation == view.generation) {
       return;
     }
     try {
       final activity = _api.agentActivity(view.generation, view.agentSeq);
-      final point = activity?.point;
-      if (point != null &&
-          (point.width != geometry.displayWidth ||
-              point.height != geometry.displayHeight ||
-              point.x < 0 ||
-              point.x >= point.width ||
-              point.y < 0 ||
-              point.y >= point.height)) {
-        _agent.value = null;
-        return;
-      }
-      _agent.value = activity;
+      _agent.value = _onDisplay(activity?.point, geometry) ? activity : null;
     } catch (_) {
       // A new sample can supersede the leaf before this read.
       _agent.value = null;
@@ -2234,6 +2307,7 @@ class DesktopStore {
 
   void _resetPeerCursors() {
     _agent.value = null;
+    _operators.value = null;
     _peerCursorSeq = -1;
     _peerCursorGen = -1;
     _peerCursorW = 0;
@@ -2248,6 +2322,8 @@ class DesktopStore {
     if (view == null ||
         g == null ||
         view.paused ||
+        view.secureDesktop ||
+        view.agentSeq & 0x80000000 != 0 ||
         view.peerCursors.isEmpty ||
         view.generation != g.generation ||
         g.displayWidth <= 0 ||
@@ -2414,6 +2490,7 @@ class DesktopStore {
 
   void _pauseNative() {
     _agent.value = null;
+    _operators.value = null;
     if (_media == null || _nativePaused) return;
     _nativePaused = true;
     try {
@@ -3290,6 +3367,7 @@ class DesktopStore {
     _quality.dispose();
     _cursor.dispose();
     _agent.dispose();
+    _operators.dispose();
     _peerCursors.dispose();
     _decoders.dispose();
   }

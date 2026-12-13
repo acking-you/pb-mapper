@@ -718,6 +718,7 @@ impl Reader<'_> {
                     && let Some(host) = &state.host
                 {
                     host.filter_operators(&mut view);
+                    state.operator_seq = state.operator_seq.wrapping_add(1);
                     state.operators = Some((generation, at, view));
                 }
             }

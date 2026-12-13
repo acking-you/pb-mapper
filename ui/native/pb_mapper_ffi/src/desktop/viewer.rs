@@ -371,6 +371,11 @@ enum ViewerRequest {
     CursorShape {
         shape: u16,
     },
+    /// Resolve only the operator list for this delivery and display.
+    Operators {
+        generation: u64,
+        seq: u32,
+    },
     /// Resolve only a marker still current for the exact picture generation.
     AgentActivity {
         generation: u64,
@@ -764,11 +769,21 @@ fn viewer_call(state: &DesktopState, request: ViewerRequest) -> Result<Value, Ct
         }
         ViewerRequest::Pause => state.set_paused(true),
         ViewerRequest::Resume => state.set_paused(false),
+        ViewerRequest::Operators { generation, seq } => {
+            let operators = viewer.and_then(|viewer| {
+                let current = viewer.view().operator_seq?;
+                if operator_word(current) != seq {
+                    return None;
+                }
+                viewer.operators_at(generation, current)
+            });
+            return Ok(json!(operators));
+        }
         ViewerRequest::AgentActivity { generation, seq } => {
             let activity = viewer.and_then(|viewer| {
                 let view = viewer.view();
                 view.agent_activity
-                    .filter(|a| view.generation == generation && a.seq as u32 == seq)
+                    .filter(|a| view.generation == generation && activity_word(a.seq) == seq)
             });
             return Ok(json!(activity));
         }
@@ -838,7 +853,8 @@ pub struct PbDesktopViewV2 {
     pub peer_count: u8,
     /// Palette index (`0..4`) for each active peer cursor.
     pub peer_color: [u8; 3],
-    /// Previously zero. Low sequence bits of the current agent marker.
+    /// High bit selects a roster over a single activity, the rest
+    /// identify its latest delivery for a conditional JSON read.
     /// Zero means absent. Older callers ignore this word.
     pub reserved: u32,
 }
@@ -894,6 +910,14 @@ impl From<DesktopView> for PbDesktopViewV1 {
     }
 }
 
+const OPERATOR_WORD: u32 = 1 << 31;
+fn operator_word(seq: u64) -> u32 {
+    seq as u32 | OPERATOR_WORD
+}
+fn activity_word(seq: u64) -> u32 {
+    (seq as u32 & !OPERATOR_WORD).max(1)
+}
+
 impl From<DesktopView> for PbDesktopViewV2 {
     fn from(view: DesktopView) -> Self {
         Self {
@@ -903,7 +927,10 @@ impl From<DesktopView> for PbDesktopViewV2 {
             peer_y: view.peer_y,
             peer_count: view.peer_count,
             peer_color: view.peer_color,
-            reserved: view.agent_activity.map_or(0, |a| a.seq as u32),
+            reserved: view.operator_seq.map_or_else(
+                || view.agent_activity.map_or(0, |a| activity_word(a.seq)),
+                operator_word,
+            ),
         }
     }
 }

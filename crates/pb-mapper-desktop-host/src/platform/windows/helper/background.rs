@@ -3,9 +3,10 @@
 use super::{Configuration, ipc, os, pipe};
 use crate::{HostStatus, Result, error};
 use pb_mapper_client::sdk::RelayTransport;
+use pb_mapper_desktop_access::{ControlLimits, Outcome, Role, Roster};
 use serde::{Deserialize, Serialize};
 
-const PIPE: &str = r"\\.\pipe\pb-mapper.desktop-background.v16";
+const PIPE: &str = r"\\.\pipe\pb-mapper.desktop-background.v17";
 const _: () = assert!(
     super::names_protocol(PIPE, super::HELPER_PROTOCOL),
     "the background pipe's name ends in .v and HELPER_PROTOCOL"
@@ -24,6 +25,8 @@ pub struct Settings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_device: Option<String>,
     pub allow_control: bool,
+    #[serde(default, skip_serializing_if = "default_limits")]
+    pub control_limits: ControlLimits,
     /// On when a saved grant does not say, as every path defaults: LAN
     /// first, then direct, then the relay.
     #[serde(default = "allow_direct_by_default")]
@@ -31,6 +34,9 @@ pub struct Settings {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_awake: bool,
     pub auto_start: bool,
+}
+fn default_limits(value: &ControlLimits) -> bool {
+    *value == ControlLimits::default()
 }
 fn allow_direct_by_default() -> bool {
     true
@@ -78,8 +84,8 @@ impl std::fmt::Debug for Options {
 pub struct Snapshot {
     pub configured: bool,
     pub paired: bool,
-    /// Present only in the direct reply to a local Issue. Never cached.
-    pub issued: Option<String>,
+    /// Direct local replies are discarded before caching any status.
+    pub control: Option<ControlReply>,
     pub enabled: bool,
     pub host: Option<HostStatus>,
     /// Returned only to the approved local application, never written to logs.
@@ -88,6 +94,22 @@ pub struct Snapshot {
     pub server: Option<String>,
     pub namespace: Option<u64>,
     pub message: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum ControlReply {
+    Issued {
+        invitation: String,
+        participant: Option<u32>,
+    },
+    Operators {
+        run: String,
+        roster: Roster,
+    },
+    Revoked {
+        outcome: Outcome,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -103,7 +125,16 @@ enum Command {
     Status {},
     Pair {},
     Issue {
-        role: pb_mapper_desktop_access::Role,
+        role: Role,
+        manager: bool,
+    },
+    Operators {},
+    SetLimits {
+        limits: ControlLimits,
+    },
+    RevokeAgent {
+        run: String,
+        participant: u32,
     },
     /// The saved grant started again with the relay it was saved with. The
     /// application no longer sends it, since a resume configures from its
@@ -171,7 +202,7 @@ async fn call_with(ready: Ready, command: Command) -> Result<Snapshot> {
         let response: Response = ipc::read_json(&mut pipe).await?;
         match (response.snapshot, response.error) {
             (_, Some(message)) => Err(error(message)),
-            (Some(snapshot), None) => Ok(snapshot),
+            (Some(snapshot), None) if valid_reply(&command, &snapshot) => Ok(snapshot),
             _ => Err(error("Invalid background service response")),
         }
     })
@@ -208,11 +239,103 @@ pub async fn pair() -> Result<Snapshot> {
     call(Command::Pair {}).await
 }
 
-pub async fn issue(role: pb_mapper_desktop_access::Role) -> Result<String> {
-    call(Command::Issue { role })
+fn valid_reply(command: &Command, snapshot: &Snapshot) -> bool {
+    if snapshot
+        .settings
+        .as_ref()
+        .is_some_and(|s| !s.control_limits.valid())
+    {
+        return false;
+    }
+    match (command, &snapshot.control) {
+        (
+            Command::Issue { role, manager },
+            Some(ControlReply::Issued {
+                invitation,
+                participant,
+            }),
+        ) => {
+            (!manager || *role == Role::Owner)
+                && participant.is_some_and(|id| id > 0) == (*role == Role::Agent)
+                && *participant != Some(0)
+                && crate::Invitation::decode_viewer(invitation).is_ok_and(|parsed| {
+                    parsed.format()
+                        == match role {
+                            Role::Owner => crate::InvitationFormat::Owner,
+                            Role::Agent => crate::InvitationFormat::Agent,
+                            Role::Observer => crate::InvitationFormat::Pbd1,
+                        }
+                })
+        }
+        (
+            Command::Operators {} | Command::SetLimits { .. },
+            Some(ControlReply::Operators { run, roster }),
+        ) => valid_run(run) && roster.valid(),
+        (Command::RevokeAgent { .. }, Some(ControlReply::Revoked { outcome })) => {
+            matches!(
+                outcome,
+                Outcome::Applied | Outcome::Pending | Outcome::Unconfirmed
+            )
+        }
+        (
+            Command::Issue { .. }
+            | Command::Operators {}
+            | Command::SetLimits { .. }
+            | Command::RevokeAgent { .. },
+            _,
+        ) => false,
+        (_, reply) => reply.is_none(),
+    }
+}
+
+fn valid_run(run: &str) -> bool {
+    run.len() == 43
+        && run
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+pub async fn issue(role: Role) -> Result<String> {
+    Ok(issue_numbered(role, false).await?.1)
+}
+
+pub async fn issue_numbered(role: Role, manager: bool) -> Result<(Option<u32>, String)> {
+    if manager && role != Role::Owner {
+        return Err(error("manager authority requires an owner"));
+    }
+    let Some(ControlReply::Issued {
+        invitation,
+        participant,
+    }) = call(Command::Issue { role, manager }).await?.control
+    else {
+        return Err(error("no invitation issued"));
+    };
+    Ok((participant, invitation))
+}
+
+pub async fn operators(limits: Option<ControlLimits>) -> Result<(String, Roster)> {
+    let command = match limits {
+        Some(limits) if limits.valid() => Command::SetLimits { limits },
+        Some(_) => return Err(error("invalid control limits")),
+        None => Command::Operators {},
+    };
+    let Some(ControlReply::Operators { run, roster }) = call(command).await?.control else {
+        return Err(error("no operator information"));
+    };
+    Ok((run, roster))
+}
+
+pub async fn revoke_agent(run: String, participant: u32) -> Result<Outcome> {
+    if !valid_run(&run) || participant == 0 {
+        return Err(error("invalid operator"));
+    }
+    let Some(ControlReply::Revoked { outcome }) = call(Command::RevokeAgent { run, participant })
         .await?
-        .issued
-        .ok_or_else(|| error("no invitation issued"))
+        .control
+    else {
+        return Err(error("no revocation result"));
+    };
+    Ok(outcome)
 }
 
 pub async fn status() -> Result<Snapshot> {

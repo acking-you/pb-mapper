@@ -609,9 +609,19 @@ impl Authority {
     }
 
     pub fn set_limits(&self, limits: ControlLimits) -> io::Result<()> {
+        self.set_limits_with(limits, || Ok(()))
+    }
+
+    /// Persist a device preference after admission checks and before
+    /// publishing it. The callback must not re-enter the host.
+    pub fn set_limits_with(
+        &self,
+        limits: ControlLimits,
+        save: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
         let mut state = self.0.lock();
         state.refresh();
-        state.operators.set_limits(limits)?;
+        state.operators.set_limits_with(limits, save)?;
         state.revision += 1;
         Ok(())
     }

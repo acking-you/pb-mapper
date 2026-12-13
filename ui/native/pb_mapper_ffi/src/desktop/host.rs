@@ -65,13 +65,6 @@ impl HostSlot {
     )
 )]
 pub(crate) struct LocalShare {
-    #[cfg_attr(
-        target_os = "android",
-        expect(
-            dead_code,
-            reason = "a phone's agents answer under an identity of their own, not the shared screen's"
-        )
-    )]
     pub(crate) identity: desktop::HostIdentity,
     pub(crate) invitation: desktop::Invitation,
     pub(crate) control_allowed: bool,
@@ -179,7 +172,7 @@ impl super::DesktopState {
     }
 
     /// Whether the background service shares this desktop, or holds it to.
-    fn background_owns(&self) -> bool {
+    pub(super) fn background_owns(&self) -> bool {
         self.background
             .lock()
             .snapshot
@@ -658,14 +651,9 @@ pub(super) async fn start_local(handle: &PbMapperHandle, start: Start) -> Result
     // Before the host takes the consent: one that ends while it starts
     // stops the host as soon as it is held.
     follow_share(handle)?;
-    let host = launch(
-        &client,
-        &local_identity.settings,
-        config.lan_first,
-        identity,
-    )
-    .await
-    .inspect_err(|_| host_gone())?;
+    let host = launch(&client, &local_identity.settings, &config, identity)
+        .await
+        .inspect_err(|_| host_gone())?;
     let host = persist_or_stop(host, persisted, &local_identity.scope.directory)
         .await
         .inspect_err(|_| host_gone())?;
@@ -753,10 +741,10 @@ fn follow_share(handle: &PbMapperHandle) -> Result<(), CtlError> {
 async fn launch(
     client: &Client,
     settings: &trust::Settings,
-    lan_first: bool,
+    config: &crate::state::AppConfig,
     identity: desktop::HostIdentity,
 ) -> Result<Host, CtlError> {
-    Host::builder(host_options(settings, lan_first))
+    Host::builder(host_options(settings, config))
         .identity(identity)
         .start(client)
         .await
@@ -764,7 +752,7 @@ async fn launch(
 }
 
 /// The SDK's options for the app's saved `settings`.
-fn host_options(settings: &trust::Settings, lan_first: bool) -> HostOptions {
+fn host_options(settings: &trust::Settings, config: &crate::state::AppConfig) -> HostOptions {
     let mut options = HostOptions::new(settings.service.clone());
     options.display = DisplaySelection::Id(settings.display_id);
     options.access = if settings.privileged {
@@ -774,30 +762,9 @@ fn host_options(settings: &trust::Settings, lan_first: bool) -> HostOptions {
     };
     options.allow_control = settings.allow_control;
     options.allow_direct = !settings.relay_only;
-    options.lan_first = lan_first;
+    options.lan_first = config.lan_first;
+    options.control_limits = config.control_limits;
     options
-}
-
-/// A short-term invitation leaves only in this local reply. It is never
-/// placed in the ordinary status, remembered computers or the agent fleet.
-pub(super) async fn issue(
-    handle: &PbMapperHandle,
-    role: desktop::access::Role,
-) -> Result<Value, CtlError> {
-    let slot = handle.desktop.host.lock().await;
-    if let Some(host) = &slot.host {
-        let invitation = host.issue_invitation(role).map_err(err)?;
-        return Ok(json!({"invitation": invitation.encode()}));
-    }
-    #[cfg(windows)]
-    {
-        let invitation = desktop::privileged::background::issue(role)
-            .await
-            .map_err(err)?;
-        Ok(json!({"invitation": invitation}))
-    }
-    #[cfg(not(windows))]
-    Err(err("desktop is not shared"))
 }
 
 /// What `restart_host` changes of the running local host.
@@ -899,10 +866,10 @@ pub(super) async fn restart_host(
     // The same identity, source and live policy, on the relay client the
     // settings name now (a rotated key, another carrier); the old
     // registration goes before the new one.
-    let options = host_options(&settings, config.lan_first);
+    let options = host_options(&settings, &config);
     let host = if pair {
         host.stop_with(reason).await.map_err(host_err)?;
-        launch(&client, &settings, config.lan_first, local.identity.clone()).await
+        launch(&client, &settings, &config, local.identity.clone()).await
     } else {
         host.restart_on(&client, reason, |restarted| *restarted = options)
             .await

@@ -22,6 +22,7 @@ use std::sync::atomic::AtomicU64;
 
 mod background;
 mod host;
+mod operators;
 // What only a phone's hosts need. It names no Android API, so every
 // platform builds and tests it.
 #[cfg(any(target_os = "android", test))]
@@ -159,6 +160,16 @@ enum Request {
     HostPair,
     HostIssue {
         role: desktop::access::Role,
+        #[serde(default)]
+        manager: bool,
+    },
+    HostOperators,
+    HostControlLimits {
+        limits: desktop::access::ControlLimits,
+    },
+    HostRevokeAgent {
+        run: String,
+        participant: u32,
     },
     ManageControl {
         invitation: String,
@@ -215,6 +226,9 @@ impl Request {
             | Self::HostEndSession
             | Self::HostRequestPermission { .. }
             | Self::HostIssue { .. }
+            | Self::HostOperators
+            | Self::HostControlLimits { .. }
+            | Self::HostRevokeAgent { .. }
             | Self::ManageControl { .. }
             | Self::InspectInvitation { .. }
             | Self::Connect(_)
@@ -261,6 +275,9 @@ impl Request {
             | Self::HostEndSession
             | Self::HostRequestPermission { .. }
             | Self::HostIssue { .. }
+            | Self::HostOperators
+            | Self::HostControlLimits { .. }
+            | Self::HostRevokeAgent { .. }
             | Self::ManageControl { .. }
             | Self::InspectInvitation { .. }
             | Self::Connect(_)
@@ -468,7 +485,12 @@ async fn call(handle: &PbMapperHandle, request: Request) -> Result<Value, CtlErr
         }
         Request::HostRestore => host_restore(handle).await,
         Request::HostPair => restart_host(handle, HostChange::Pair).await,
-        Request::HostIssue { role } => host::issue(handle, role).await,
+        Request::HostIssue { role, manager } => operators::issue(handle, role, manager).await,
+        Request::HostOperators => operators::roster(handle, None).await,
+        Request::HostControlLimits { limits } => operators::roster(handle, Some(limits)).await,
+        Request::HostRevokeAgent { run, participant } => {
+            operators::revoke(handle, run, participant).await
+        }
         Request::ManageControl {
             invitation,
             relay_only,

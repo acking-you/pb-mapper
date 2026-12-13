@@ -142,7 +142,7 @@ impl Supervisor {
         Snapshot {
             configured: saved.is_some(),
             paired: saved.is_some_and(|s| s.identity.is_paired()),
-            issued: None,
+            control: None,
             enabled: self.enabled,
             host: self.host.as_ref().map(Host::status),
             invitation: saved.and_then(|saved| {
@@ -207,6 +207,9 @@ impl Supervisor {
             Command::Status {}
             | Command::Pair {}
             | Command::Issue { .. }
+            | Command::Operators {}
+            | Command::SetLimits { .. }
+            | Command::RevokeAgent { .. }
             | Command::EndSession {}
             | Command::Permission { .. }
             | Command::RestoreDisplayMode {} => self.awake.is_some(),
@@ -235,14 +238,59 @@ impl Supervisor {
                     self.retry.reset();
                 }
             }
-            Command::Issue { role } => {
+            Command::Issue { role, manager } => {
                 let host = self
                     .host
                     .as_ref()
                     .ok_or_else(|| error("the background host is not ready"))?;
-                let invitation = host.issue_invitation(role)?;
+                let (participant, invitation) = if manager {
+                    if role != Role::Owner {
+                        return Err(error("manager authority requires an owner"));
+                    }
+                    (None, host.issue_manager_invitation()?)
+                } else {
+                    let (id, grant) = host.issue_numbered(role)?;
+                    ((role == Role::Agent).then_some(id), grant)
+                };
                 return Ok(Snapshot {
-                    issued: Some(invitation.encode()),
+                    control: Some(ControlReply::Issued {
+                        invitation: invitation.encode(),
+                        participant,
+                    }),
+                    ..self.snapshot()
+                });
+            }
+            Command::Operators {} | Command::SetLimits { .. } => {
+                let host = self
+                    .host
+                    .as_ref()
+                    .ok_or_else(|| error("the background host is not ready"))?;
+                if let Command::SetLimits { limits } = command {
+                    let mut saved = self
+                        .saved
+                        .clone()
+                        .ok_or_else(|| error("background sharing is not configured"))?;
+                    saved.options.settings.control_limits = limits;
+                    host.set_control_limits_with(limits, || save(root, &saved))?;
+                    self.saved = Some(saved);
+                }
+                return Ok(Snapshot {
+                    control: Some(ControlReply::Operators {
+                        run: host.run_id().into(),
+                        roster: host.operators(),
+                    }),
+                    ..self.snapshot()
+                });
+            }
+            Command::RevokeAgent { run, participant } => {
+                let host = self
+                    .host
+                    .as_ref()
+                    .filter(|host| host.run_id() == run && participant > 0)
+                    .ok_or_else(|| error("operator list out of date"))?;
+                let outcome = host.revoke_agent(participant).await?;
+                return Ok(Snapshot {
+                    control: Some(ControlReply::Revoked { outcome }),
                     ..self.snapshot()
                 });
             }
@@ -501,6 +549,7 @@ impl Supervisor {
             };
             options.access = crate::Access::Privileged;
             options.allow_control = settings.allow_control;
+            options.control_limits = settings.control_limits;
             options.allow_direct = settings.allow_direct;
             options.lan_first = saved.options.lan_first;
             let launch = Arc::new(crate::launch::Launcher::new(

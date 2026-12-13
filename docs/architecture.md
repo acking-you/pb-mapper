@@ -59,6 +59,8 @@ pb-mapper/
 │   ├── pb-mapper-network-hints/ # Process-wide hints that the addresses
 │   │                            # changed, which tunnels wait on
 │   ├── pb-mapper-desktop/  # Remote desktop facade: re-exports the crates below
+│   ├── pb-mapper-desktop-access/    # Per-run grants, takeover and shared turns
+│   ├── pb-mapper-desktop-activity/  # Monotonic, content-free input feedback
 │   ├── pb-mapper-desktop-operators/ # Device limits, held input and positions across GUI services
 │   ├── pb-mapper-desktop-proto/     # What host and viewer say; no I/O
 │   ├── pb-mapper-desktop-codec/     # Annex B, encoder rules, scaling
@@ -152,16 +154,17 @@ pb-mapper-ffi ─▶ pb-mapper-disk-log ─▶ pb-mapper-core
 pb-mapper-ffi ─▶ pb-mapper-android-jni ─▶ pb-mapper-android-bridge (Android)
 pb-mapper-ffi ─▶ pb-mapper-phone-probe (Android, feature phone-probe)
 pb-mapper-desktop ─▶ pb-mapper-desktop-host, pb-mapper-desktop-viewer
-pb-mapper-desktop-host ─▶ pb-mapper-desktop-{codec,qos,transport,platform,still},
+pb-mapper-desktop-host ─▶ pb-mapper-desktop-{codec,qos,transport,platform,still,access},
                           pb-mapper-client, pb-mapper-desktop-mac (macOS),
                           pb-mapper-desktop-android (Android)
 pb-mapper-desktop-{mac,android} ─▶ pb-mapper-desktop-{platform,codec,qos}
 pb-mapper-desktop-android ─▶ pb-mapper-android-bridge
 pb-mapper-desktop-access ─▶ pb-mapper-desktop-operators ─▶ pb-mapper-desktop-proto
-pb-mapper-desktop-still ─▶ pb-mapper-desktop-proto
+pb-mapper-desktop-still ─▶ pb-mapper-desktop-proto ─▶ pb-mapper-desktop-activity
 pb-mapper-desktop-platform ─▶ pb-mapper-desktop-proto, pb-mapper-core
 pb-mapper-desktop-viewer ─▶ pb-mapper-desktop-{qos,transport}, pb-mapper-client
 pb-mapper-desktop-{codec,qos,transport} ─▶ pb-mapper-desktop-proto
+pb-mapper-desktop-transport ─▶ pb-mapper-desktop-{access,activity}
 pb-mapper-desktop-codec ─▶ pb-mapper-desktop-sps ─▶ pb-mapper-desktop-proto
 ```
 
@@ -615,10 +618,12 @@ Nothing in the SDK crates knows it exists.
       or is offered Update); `background.rs` and `background/`, its own host and
       that host's grant at rest; `os/`, its Win32 glue by concern. The service
       side and the `pb-mapper-desktop-helper` binary need `--features
-      windows-helper`. `HELPER_PROTOCOL` (now 13) and the `.v<n>` pipe names
+      windows-helper`. `HELPER_PROTOCOL` (now 17) and the `.v<n>` pipe names
       change together; an installed helper of another protocol, or of another
       build (its executable differs from the one bundled with the app), is
-      offered Update. Protocol 13 adds the background host’s keep-awake setting
+      offered Update. Protocol 17 adds live operators, saved limits,
+      scoped revocation and manager invitations to the local pipe.
+      Protocol 13 adds the background host’s keep-awake setting
       and an operation to change it during sharing. Starting with protocol 12,
       the worker pushes between its answers, every record tagged by `kind`
       (`oop/proto.rs`'s `Record`: `reply`, `unit` with its bytes, `failed`,

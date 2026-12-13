@@ -20,6 +20,20 @@ impl Viewer {
         self.shared.state.lock().operators(Instant::now())
     }
 
+    /// Resolve an exact per-frame view. A newer delivery or another
+    /// display generation leaves the caller to read the next view.
+    pub fn operators_at(
+        &self,
+        generation: u64,
+        seq: u64,
+    ) -> Option<pb_mapper_desktop_proto::access::OperatorView> {
+        let state = self.shared.state.lock();
+        if generation != state.generation() || seq != state.operator_seq {
+            return None;
+        }
+        state.operators(Instant::now())
+    }
+
     /// Roster and local delivery time. Does not extend a session.
     pub fn operator_snapshot(
         &self,
@@ -61,7 +75,7 @@ impl Viewer {
             }
         }
         DesktopView {
-            operator_seq: state.operator_snapshot().map(|(_, view)| view.roster.seq),
+            operator_seq: state.operator_snapshot().map(|_| state.operator_seq),
             agent_activity: state.activity(now),
             generation,
             presented_frame_id: current.map_or(0, |presented| presented.frame_id),

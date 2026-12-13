@@ -60,7 +60,8 @@ impl Saved {
     }
 }
 fn validate(options: &Options) -> Result<u64> {
-    if options.server.is_empty()
+    if !options.settings.control_limits.valid()
+        || options.server.is_empty()
         || options.server.len() > 1024
         || options.credential.len() > 512
         || !crate::valid_service(&options.settings.service)

@@ -183,6 +183,22 @@ impl PbMapperState {
         Ok(())
     }
 
+    pub(crate) fn save_control_limits(
+        &mut self,
+        control_limits: pb_mapper::desktop::access::ControlLimits,
+    ) -> Result<(), CtlError> {
+        if !control_limits.valid() {
+            return Err(CtlError::invalid_argument("invalid control limits"));
+        }
+        let config = AppConfig {
+            control_limits,
+            ..self.config.clone()
+        };
+        self.write_config_file(&config)?;
+        self.config = config;
+        Ok(())
+    }
+
     pub(crate) fn save_keep_awake(&mut self, enabled: bool) -> Result<(), CtlError> {
         let config = AppConfig {
             keep_awake: Some(enabled),

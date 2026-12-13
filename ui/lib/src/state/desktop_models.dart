@@ -7,6 +7,8 @@ import 'dart:ui' show Offset;
 
 import 'package:flutter/foundation.dart';
 
+export 'desktop_operators.dart';
+
 /// The quality preset (D12). The names are the wire names.
 enum DesktopQuality {
   quality,
@@ -912,19 +914,6 @@ class PeerCursorPoint {
   @override
   int get hashCode => Object.hash(color, position);
 }
-
-/// A marker is valid only on the display it was sampled on. Keyboard
-/// and accessibility actions carry no text, key names or target contents.
-typedef AgentPoint = ({int x, int y, int width, int height});
-typedef DesktopAgentActivity = ({
-  int seq,
-  int generation,
-  int? participant,
-  String kind,
-  String source,
-  int ageMs,
-  AgentPoint? point,
-});
 
 /// The mirror of `PbDesktopViewV2`: read every rendered frame, never
 /// published through a notifier.

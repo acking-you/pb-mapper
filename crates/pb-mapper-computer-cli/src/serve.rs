@@ -8,6 +8,7 @@ use pb_mapper_client::sdk::RegisterOptions;
 use pb_mapper_computer_host::{ComputerHost, ComputerOptions};
 use pb_mapper_desktop_host::trust::RelayScope;
 use pb_mapper_desktop_host::{Access, DisplaySelection, Host, HostIdentity, HostOptions};
+use pb_mapper_desktop_proto::access::ControlLimits;
 
 #[derive(Debug, Args)]
 pub(crate) struct ServeArgs {
@@ -16,6 +17,15 @@ pub(crate) struct ServeArgs {
     /// The name both services carry: computer:NAME and desktop:NAME. The host name by default.
     #[arg(long)]
     name: Option<String>,
+    /// Total simultaneous controllers across both services (1–8).
+    #[arg(long, default_value_t = ControlLimits::default().total)]
+    max_operators: u8,
+    /// Human controllers within the total (1–4).
+    #[arg(long, default_value_t = ControlLimits::default().humans)]
+    max_humans: u8,
+    /// Agent controllers within the total (0–8).
+    #[arg(long, default_value_t = ControlLimits::default().agents)]
+    max_agents: u8,
     /// Do not share the desktop: no fallback path.
     #[arg(long)]
     no_desktop: bool,
@@ -137,6 +147,14 @@ fn identity(args: &ServeArgs, _: RelayScope, _: &str) -> Outcome<HostIdentity> {
 }
 
 pub(crate) async fn run(args: ServeArgs) -> Outcome {
+    let limits = ControlLimits {
+        total: args.max_operators,
+        humans: args.max_humans,
+        agents: args.max_agents,
+    };
+    if !limits.valid() {
+        return Err("expected 1–8 total controllers, 1–4 humans and 0–8 agents".into());
+    }
     let name = args.name.clone().unwrap_or_else(default_name);
     let computer_service = format!("computer:{name}");
     let desktop_service = format!("desktop:{name}");
@@ -166,6 +184,7 @@ pub(crate) async fn run(args: ServeArgs) -> Outcome {
         if support.host {
             let mut options = HostOptions::new(desktop_service);
             options.allow_control = true;
+            options.control_limits = limits;
             options.allow_direct = !args.relay.relay_only;
             options.access = if args.privileged {
                 Access::Privileged
@@ -206,7 +225,16 @@ pub(crate) async fn run(args: ServeArgs) -> Outcome {
         allow_direct: !args.relay.relay_only,
         ..Default::default()
     };
-    let mut computer = ComputerHost::start(&client, &identity, options).await?;
+    // A desktop launch creates a fresh per-run operator pool. Both
+    // services must count against it, even with a legacy invitation.
+    let running = match &desktop {
+        Some(host) => host.identity(),
+        None => {
+            identity.operators().set_limits(limits)?;
+            &identity
+        }
+    };
+    let mut computer = ComputerHost::start(&client, running, options).await?;
     if let Some(desktop) = &desktop {
         computer.with_desktop(desktop.invitation().encode());
     }

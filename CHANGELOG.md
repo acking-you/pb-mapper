@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Manage operators and save limits in the app, including Windows background sharing. Identify each person and agent by colour, number and pointer. The computer CLI applies the same limits across native and desktop control. Update the Windows helper in the app to use protocol 17.
+
 - Manage a paired host from the Rust or Node SDK. Owners can inspect or withdraw access. A separate, explicitly issued manager invitation also allows changing limits and inviting agents for this sharing run.
 
 - Set a combined device control limit and separate human and agent limits. Issue and revoke individual agent grants. Rust and Node clients can read the same numbered participants and cursor positions across the native and desktop paths.

@@ -8,6 +8,7 @@ import 'package:pb_mapper_ui/src/ffi/desktop_api.dart';
 import 'package:pb_mapper_ui/src/pages/remote/agents/agent_widgets.dart';
 import 'package:pb_mapper_ui/src/pages/remote/host_card.dart'
     show defaultServiceName;
+import 'package:pb_mapper_ui/src/pages/remote/operator_settings.dart';
 import 'package:pb_mapper_ui/src/pages/remote/phone_widgets.dart';
 import 'package:pb_mapper_ui/src/pages/remote/remote_format.dart';
 import 'package:pb_mapper_ui/src/shell/app_scope.dart';
@@ -143,6 +144,15 @@ class _AgentHostCardState extends State<AgentHostCard> {
                   agentStartError(l10n, error, code: host.errorCode),
                   key: const Key('agents-host-error'),
                   style: TextStyle(fontSize: 12.5, color: scheme.error),
+                ),
+              ],
+              if (!view.held &&
+                  (!view.background || view.sharing) &&
+                  view.otherRelay == null) ...[
+                const SizedBox(height: 12),
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: OperatorSettingsButton(desktop: scope.store.desktop),
                 ),
               ],
               if (host.running && view.paired) ...[

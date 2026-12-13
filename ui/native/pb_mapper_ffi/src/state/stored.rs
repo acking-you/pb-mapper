@@ -152,6 +152,8 @@ pub struct AppConfig {
     /// remote-desktop connection takes it as it starts; as a provider this
     /// computer serves whichever the other end asks for.
     pub lan_transport: LanTransport,
+    /// Local policy shared by the screen and native computer host.
+    pub control_limits: pb_mapper::desktop::access::ControlLimits,
     /// Computer use; none for an installation that never turned it on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub computer_use: Option<ComputerUseConfig>,
@@ -209,6 +211,7 @@ impl Default for AppConfig {
             relay_transport: RelayTransport::Tcp,
             lan_first: true,
             lan_transport: LanTransport::Quic,
+            control_limits: Default::default(),
             computer_use: None,
             unknown: Unknown::new(),
         }
@@ -230,6 +233,7 @@ impl AppConfig {
             relay_transport,
             lan_first: _,
             lan_transport: _,
+            control_limits: _,
             computer_use: _,
             unknown: _,
         } = self;
