@@ -181,6 +181,13 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                         self.last_pointer_owner = Some((mover, cx, cy));
                         if let Some(slot) = &mut self.slots[mover.index()] {
                             slot.pointer = Some((cx, cy));
+                            if slot.shared.stills {
+                                slot.activity_seq = self.room.policy.activity.correct_position(
+                                    slot.activity_seq,
+                                    cx,
+                                    cy,
+                                );
+                            }
                         }
                     }
                     self.publish_peer_cursor(mover.index(), pos.x, pos.y);

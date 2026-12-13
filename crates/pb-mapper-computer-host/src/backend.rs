@@ -311,7 +311,10 @@ impl GuiScope {
         }
         Reply::ok(&Observed {
             reply: InputReply { performed },
-            agent_activity: feedback,
+            // A trailing wait can outlive the marker. Never restart
+            // its clock or pick up another source's latest input.
+            agent_activity: feedback
+                .and_then(|last| self.activity.latest().filter(|a| a.seq == last.seq)),
         })
     }
 
@@ -386,6 +389,7 @@ impl GuiScope {
                     .iter()
                     .take(performed as usize)
                     .rev()
+                    .take_while(|a| !matches!(a, Action::Wait { .. }))
                     .find_map(|a| self.record(backend, a));
                 Reply::ok(&Observed {
                     reply: InputReply { performed },

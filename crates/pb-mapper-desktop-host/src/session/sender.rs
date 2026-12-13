@@ -92,6 +92,7 @@ pub(super) struct Sender<'a, W> {
     /// The last cursor report written, or dropped as stale.
     cursor_serial: u64,
     peer_cursor_seq: [u64; MAX_VIEWERS],
+    peer_visible: [bool; MAX_VIEWERS],
     peer_cursor_generation: u64,
     /// The shapes the viewer's slots hold.
     shapes: ShapeSlots,
@@ -121,6 +122,7 @@ impl<'a, W: AsyncWrite + Unpin> Sender<'a, W> {
             notice_serial: 0,
             cursor_serial: 0,
             peer_cursor_seq: [0; MAX_VIEWERS],
+            peer_visible: [false; MAX_VIEWERS],
             peer_cursor_generation: 0,
             shapes: ShapeSlots::default(),
             next_tick: now + QOS_TICK,
@@ -418,6 +420,7 @@ impl<'a, W: AsyncWrite + Unpin> Sender<'a, W> {
         if generation_changed {
             self.peer_cursor_generation = stated;
             self.peer_cursor_seq = [0; MAX_VIEWERS];
+            self.peer_visible = [false; MAX_VIEWERS];
         }
         let snapshot = *self.peer_cursors.borrow_and_update();
         let own = self.session.shared.slot.index();
@@ -426,12 +429,13 @@ impl<'a, W: AsyncWrite + Unpin> Sender<'a, W> {
                 continue;
             }
             self.peer_cursor_seq[index] = entry.seq;
-            if entry.agent && self.session.shared.activity {
+            // Slot reuse can coalesce an ordinary peer's hide with
+            // a new agent move. Withdraw the cursor we actually sent.
+            let visible = entry.visible && !(entry.agent && self.session.shared.activity);
+            if !visible && !self.peer_visible[index] {
                 continue;
             }
-            if generation_changed && !entry.visible {
-                continue;
-            }
+            self.peer_visible[index] = visible;
             let Some(peer) = PeerSlot::new(index) else {
                 continue;
             };
@@ -441,7 +445,7 @@ impl<'a, W: AsyncWrite + Unpin> Sender<'a, W> {
                 color: entry.color,
                 x: entry.x,
                 y: entry.y,
-                visible: entry.visible,
+                visible,
             };
             self.send(&message, None).await?;
         }

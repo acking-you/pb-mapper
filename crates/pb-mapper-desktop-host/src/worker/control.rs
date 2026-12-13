@@ -557,10 +557,12 @@ impl<B: Backend, K: Clock> Engine<B, K> {
 
     /// A still subscriber can inject only after the usual host checks.
     /// The marker describes that input and grants no authority of its own.
-    fn note_agent_input(&self, idx: usize, input: &Input) {
+    fn note_agent_input(&mut self, idx: usize, input: &Input) {
         use crate::input::ExhaustiveInput;
         use pb_mapper_desktop_proto::activity::{Kind, Position, Source};
-        let Some(slot) = &self.slots[idx] else { return };
+        let Some(slot) = &mut self.slots[idx] else {
+            return;
+        };
         let Some(context) = self
             .context
             .as_ref()
@@ -599,10 +601,12 @@ impl<B: Backend, K: Clock> Engine<B, K> {
             .record
             .access
             .map(|a| (a.participant, a.revision));
-        self.room
+        slot.activity_seq = self
+            .room
             .policy
             .activity
-            .publish(Source::Desktop, kind, point, scope);
+            .publish(Source::Desktop, kind, point, scope)
+            .seq;
     }
 
     fn inject_slot_input(&mut self, idx: usize, input: &Input) -> crate::Result<()> {

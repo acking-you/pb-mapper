@@ -36,6 +36,7 @@ pub(super) struct ViewerSlot {
     pub held: Held,
     /// Last pointer coordinates injected by this viewer in the current generation.
     pub pointer: Option<(u32, u32)>,
+    pub activity_seq: u64,
     pub notice_serial: u64,
     pub notice_until: Option<Instant>,
 }
@@ -156,6 +157,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                     hold: DragHold::default(),
                     held: Held::default(),
                     pointer: None,
+                    activity_seq: 0,
                     notice_serial: 0,
                     notice_until: None,
                 });

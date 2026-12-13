@@ -131,6 +131,33 @@ impl Publisher {
         activity
     }
 
+    /// Correct the last injected position when the host clamps it.
+    /// Only this event may change. Keep its original expiration time.
+    pub fn correct_position(&self, expected: u64, x: u32, y: u32) -> u64 {
+        let mut corrected = expected;
+        self.0.send_if_modified(|(sequence, value)| {
+            let Some(sample) = value else {
+                return false;
+            };
+            if sample.activity.seq != expected || sample.current(Instant::now()).is_none() {
+                return false;
+            }
+            let Some(position) = &mut sample.activity.position else {
+                return false;
+            };
+            if x >= position.width || y >= position.height {
+                return false;
+            }
+            position.x = x;
+            position.y = y;
+            *sequence = sequence.wrapping_add(1).max(1);
+            sample.activity.seq = *sequence;
+            corrected = *sequence;
+            true
+        });
+        corrected
+    }
+
     pub fn clear(&self) {
         self.0.send_if_modified(|(_, value)| value.take().is_some());
     }
