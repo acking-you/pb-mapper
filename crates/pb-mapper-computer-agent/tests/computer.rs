@@ -30,6 +30,7 @@ struct Seen {
     acted: Mutex<Vec<String>>,
     secure: AtomicBool,
     focus_changed: AtomicBool,
+    focus_on_press: AtomicBool,
     desktop_pressed: std::sync::atomic::AtomicU8,
 }
 
@@ -80,6 +81,14 @@ impl ComputerBackend for Scripted {
     fn input(&mut self, request: &InputRequest) -> Result<u32, Failure> {
         if self.0.secure.load(Ordering::Acquire) {
             return Err(secure());
+        }
+        if self.0.focus_on_press.load(Ordering::Acquire)
+            && request
+                .actions
+                .iter()
+                .any(|a| matches!(a, Action::Button { down: true, .. }))
+        {
+            self.0.focus_changed.store(true, Ordering::Release);
         }
         self.0
             .actions
@@ -459,6 +468,46 @@ async fn the_native_path_serves_gui_shell_files_and_forwarding() {
         .into_failure();
     assert_eq!(refused.kind, FailureKind::Disabled);
     drop(forwarded);
+
+    // A target-bound batch must stop when pressing changes the foreground.
+    // Even without a paired grant, release the button and never type there.
+    use pb_mapper_computer_proto::{Captured, InputReply, Request};
+    let (captured, _) = remote
+        .call::<Captured>(
+            &Request::Screenshot(Default::default()),
+            &[],
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+    machine.seen.actions.lock().unwrap().clear();
+    machine.seen.focus_on_press.store(true, Ordering::Release);
+    let press = |down| Action::Button {
+        button: MouseButton::Left,
+        down,
+    };
+    let batch = Request::InputAt {
+        target: captured.target.unwrap(),
+        input: InputRequest {
+            actions: vec![
+                press(true),
+                Action::Type {
+                    text: "do not send".into(),
+                },
+                press(false),
+            ],
+        },
+    };
+    assert!(
+        remote
+            .call::<InputReply>(&batch, &[], Duration::from_secs(5))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        *machine.seen.actions.lock().unwrap(),
+        [press(true), press(false)]
+    );
     let _ = std::fs::remove_dir_all(std::path::Path::new(&path).parent().unwrap());
     machine.stop().await;
 }

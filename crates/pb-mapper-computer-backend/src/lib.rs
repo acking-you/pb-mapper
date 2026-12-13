@@ -62,6 +62,19 @@ pub trait ComputerBackend: 'static {
         })
     }
     fn screenshot(&mut self, request: &ScreenshotRequest) -> Result<Picture, Failure>;
+    /// Backends that must plan a whole gesture before starting any of
+    /// it can execute that plan here. Check the target before each
+    /// independent delivery. Other backends use the host's input steps.
+    fn planned_input(
+        &mut self,
+        _request: &InputRequest,
+        _check: impl FnMut(&mut Self) -> Result<(), Failure>,
+    ) -> Option<Result<u32, Failure>>
+    where
+        Self: Sized,
+    {
+        None
+    }
     /// Perform the actions in order; how many were performed.
     fn input(&mut self, request: &InputRequest) -> Result<u32, Failure>;
     fn windows(&mut self, request: &WindowsRequest) -> Result<Vec<WindowInfo>, Failure>;

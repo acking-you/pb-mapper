@@ -150,6 +150,11 @@ impl GuiLane {
                     }
                     let result = scope.dispatch(&mut backend, call, permit.as_ref(), &halt);
                     if let Err(failure) = &result {
+                        // Stale or expired targets can interrupt a drag
+                        // even when no shared turn would cancel it.
+                        if !scope.buttons.is_empty() {
+                            scope.release(&mut backend);
+                        }
                         if failure.kind == FailureKind::SecureDesktop
                             && let Some(permit) = &permit
                         {
@@ -341,11 +346,8 @@ impl GuiScope {
                         .ok_or_else(changed)
                 })
                 .transpose()?;
-            if let Some(permit) = permit {
+            if permit.is_some() || screen.is_some() {
                 return self.input(backend, request, screen.as_ref(), permit, halt);
-            }
-            if let Some(screen) = screen {
-                screen.check(backend, None)?;
             }
             return self.run(backend, GuiCall::Input(request, None));
         }
@@ -396,9 +398,7 @@ impl GuiScope {
 
     fn release(&mut self, backend: &mut impl ComputerBackend) {
         self.activity.clear_source(Source::Native);
-        let Some(permit) = self.permit.take() else {
-            return;
-        };
+        let permit = self.permit.take();
         self.frames.clear();
         backend.clear_snapshots();
         for button in self.buttons.drain(..) {
@@ -408,13 +408,15 @@ impl GuiScope {
                     down: false,
                 }],
             };
-            if !matches!(backend.input(&release), Ok(1)) {
+            if !matches!(backend.input(&release), Ok(1))
+                && let Some(permit) = &permit
+            {
                 permit.uncertain();
             }
         }
     }
 
-    /// Split long waits and text only for a revocable desktop grant. A
+    /// Split waits and text for revocable grants and bound targets. A
     /// chord, drag or click remains a balanced OS operation, including its
     /// release. Never run the tail of a batch after the authority changes.
     fn input(
@@ -422,23 +424,36 @@ impl GuiScope {
         backend: &mut impl ComputerBackend,
         request: InputRequest,
         screen: Option<&Screen>,
-        permit: &Permit,
+        permit: Option<&Permit>,
         halt: &AtomicBool,
     ) -> Result<Reply, Failure> {
         request.validate()?;
         let mut performed = 0;
         let mut feedback = None;
         let check = || {
-            if permit.may_write() && !halt.load(Ordering::Acquire) {
-                Ok(())
+            if halt.load(Ordering::Acquire) {
+                Err(Failure::failed("the computer service is stopping"))
+            } else if let Some(p) = permit
+                && !p.may_write()
+            {
+                Err(interrupted(p))
             } else {
-                Err(interrupted(permit))
+                Ok(())
             }
         };
+        if let Some(result) = backend.planned_input(&request, |backend| {
+            check()?;
+            if let Some(screen) = screen {
+                screen.check(backend, permit)?;
+            }
+            check()
+        }) {
+            return self.applied(backend, &request, result?);
+        }
         let mut step = |action| {
             check()?;
             if let Some(screen) = screen {
-                screen.check(backend, Some(permit))?;
+                screen.check(backend, permit)?;
                 check()?;
             }
             let button = match &action {
@@ -532,6 +547,26 @@ impl GuiScope {
         })
     }
 
+    fn applied(
+        &self,
+        backend: &mut impl ComputerBackend,
+        request: &InputRequest,
+        performed: u32,
+    ) -> Result<Reply, Failure> {
+        let agent_activity = request
+            .actions
+            .iter()
+            .take(performed as usize)
+            .rev()
+            .take_while(|a| !matches!(a, Action::Wait { .. }))
+            .find_map(|a| self.record(backend, a));
+        Reply::ok(&Observed {
+            access: self.permit.as_ref().map(Permit::access),
+            reply: InputReply { performed },
+            agent_activity,
+        })
+    }
+
     fn run<B: ComputerBackend>(&self, backend: &mut B, call: GuiCall) -> Result<Reply, Failure> {
         match call {
             GuiCall::Info(mut info) => {
@@ -552,18 +587,7 @@ impl GuiScope {
             GuiCall::Input(request, _) => {
                 request.validate()?;
                 let performed = backend.input(&request)?;
-                let agent_activity = request
-                    .actions
-                    .iter()
-                    .take(performed as usize)
-                    .rev()
-                    .take_while(|a| !matches!(a, Action::Wait { .. }))
-                    .find_map(|a| self.record(backend, a));
-                Reply::ok(&Observed {
-                    access: self.permit.as_ref().map(Permit::access),
-                    reply: InputReply { performed },
-                    agent_activity,
-                })
+                self.applied(backend, &request, performed)
             }
             GuiCall::Windows(request) => Reply::ok(&WindowsReply {
                 windows: backend.windows(&request)?,
