@@ -48,6 +48,9 @@ impl Backend for Guarded {
     fn capture_consistent(&mut self, expected: &DesktopContext) -> Result<Vec<u8>> {
         self.timed(|inner| inner.capture_consistent(expected))
     }
+    fn focus_marker(&mut self, expected: &DesktopContext) -> Result<Option<u64>> {
+        self.timed(|inner| inner.focus_marker(expected))
+    }
     fn poll_still(&mut self, id: u64, expected: &DesktopContext) -> Result<Option<Vec<u8>>> {
         self.timed(|inner| inner.poll_still(id, expected))
     }

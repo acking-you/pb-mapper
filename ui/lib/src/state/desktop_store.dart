@@ -1411,7 +1411,7 @@ class DesktopStore {
     final request = math.Random.secure().nextInt(1 << 32) + 1;
     _managing = true;
     _management = action == 'take_over' ? 'stopping' : 'checking';
-    if (action == 'release') control(false);
+    if (action == 'release' || action == 'hand_over') control(false);
     _publishSession();
     try {
       final old = _session.value.access;
@@ -1427,7 +1427,10 @@ class DesktopStore {
       if (!active()) return;
       final receipt = await _api.manageControl(
         target,
-        action,
+        action == 'status' &&
+                _session.value.capabilities.contains('shared_control')
+            ? 'shared_status'
+            : action,
         expected,
         request,
       );
@@ -1440,10 +1443,13 @@ class DesktopStore {
         'conflict' => 'conflict',
         _ => 'unconfirmed',
       };
-      if (access.phase == 'owner' &&
-          access.owner == access.participant &&
+      if (access.holdsControl &&
           _management == null &&
-          (action == 'take_over' || action == 'status')) {
+          (action == 'take_over' ||
+              action == 'status' ||
+              action == 'share' ||
+              action == 'pause' ||
+              action == 'resume')) {
         _takeControlAt = access.revision;
         if (_media == null && _retryTimer != null) {
           _cancelRetry();
@@ -1875,8 +1881,7 @@ class DesktopStore {
       if (_takeControlAt case final revision?
           when access.revision >= revision) {
         if (access.revision == revision &&
-            access.phase == 'owner' &&
-            access.owner == access.participant &&
+            access.holdsControl &&
             status.controlAllowed) {
           _controlWanted = true;
           _controlSuppressed = false;
@@ -1939,7 +1944,9 @@ class DesktopStore {
   /// the user's ([setDisplayMode]), never sent again from here, even while
   /// the host has not yet shown it.
   void _reapplyFitLocal(DesktopViewerStatus status) {
-    if (!_controlWanted || !status.controlling) {
+    if (!_controlWanted ||
+        !status.controlling ||
+        status.access?.collaboration != null) {
       _fitLocalDue = true;
       return;
     }

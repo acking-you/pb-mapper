@@ -174,6 +174,12 @@ pub enum Request {
     Info,
     Screenshot(ScreenshotRequest),
     Input(InputRequest),
+    /// A write bound to the frame that supplied its coordinates.
+    /// Returned only to a host that included a target on its screenshot.
+    InputAt {
+        target: CaptureTarget,
+        input: InputRequest,
+    },
     Windows(WindowsRequest),
     Focus(FocusRequest),
     Launch(LaunchRequest),
@@ -200,7 +206,7 @@ impl Request {
         match self {
             Self::Info => "info",
             Self::Screenshot(_) => "screenshot",
-            Self::Input(_) => "input",
+            Self::Input(_) | Self::InputAt { .. } => "input",
             Self::Windows(_) => "windows",
             Self::Focus(_) => "focus",
             Self::Launch(_) => "launch",
@@ -328,6 +334,30 @@ pub struct ScreenshotRequest {
 pub struct ScreenshotReply {
     pub meta: CaptureMeta,
     pub format: ImageFormat,
+}
+
+/// Opaque frame identity, never sufficient for authorization. The
+/// serving GUI thread retains the corresponding focus and screen scope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaptureTarget {
+    pub nonce: [u8; 16],
+    pub access_revision: Option<u64>,
+    pub participant: Option<u32>,
+}
+
+/// Additive fields alongside the original screenshot reply.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Captured {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "feedback"
+    )]
+    pub access: Option<crate::access::Access>,
+    #[serde(flatten)]
+    pub screenshot: ScreenshotReply,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<CaptureTarget>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -485,6 +515,12 @@ pub struct InputReply {
 /// the original fields and old controllers ignore the extra field.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Observed<T> {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "feedback"
+    )]
+    pub access: Option<crate::access::Access>,
     #[serde(flatten)]
     pub reply: T,
     #[serde(

@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- New native screenshots bind subsequent input to the observed display, foreground and window for up to 30 seconds, including single-agent sessions. Take a new picture after changing focus. Starting a shared turn stops the agent’s previous commands, jobs and port forwards.
+
+- A paired owner can share control for five minutes, pause the agent by using the mouse or keyboard, and resume it after checking the screen. Leaving, timeout, secure desktop and target changes pause shared input. The Rust SDK supports timed turns and both SDKs expose the latest control status.
+
 - Watch the agent’s latest input with a labelled violet pointer, display coordinates and click feedback. Native and desktop input share one short-lived indicator. Rust, Node, REST and MCP expose the same activity without recording input contents.
 
 - The Rust SDK now exposes computer use and an optional local gateway. Node.js and Bun can access that gateway through `pb-mapper/computer`, including passive session state, on-demand pictures and capture-bound input.
@@ -20,7 +24,7 @@ All notable changes to this project will be documented in this file.
 
 - Remote desktop opens in View mode. The quality panel shows available seats and shared video formats. A full room, a codec mismatch and a denied control request have separate explanations.
 
-- Computer Use can request a single JPEG alongside live H.264 or H.265 video in either connection order. Older hosts require explicit approval for a legacy stream that could interrupt another viewer. The Windows helper uses protocol 15.
+- Computer Use can request a single JPEG alongside live H.264 or H.265 video in either connection order. Older hosts require explicit approval for a legacy stream that could interrupt another viewer. The Windows helper uses protocol 16.
 
 - Hosts can switch to separate viewer, owner and agent invitations. An owner can stop an agent through a full room. The host withdraws desktop and native access together, releases held input and reports any cleanup still to confirm.
 

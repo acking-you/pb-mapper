@@ -897,7 +897,15 @@ class DesktopApi with ComputerUseCalls implements DesktopApiClient {
     final data = await _call('manage_control', {
       'invitation': target.invitation,
       'relay_only': target.relayOnly,
-      'command': {'action': action, 'expected': expected, 'request': request},
+      'command': {
+        'action': action == 'share'
+            ? {
+                'share': {'seconds': 300},
+              }
+            : action,
+        'expected': expected,
+        'request': request,
+      },
     });
     final access = desktopAccess(data['access']);
     if (access == null ||

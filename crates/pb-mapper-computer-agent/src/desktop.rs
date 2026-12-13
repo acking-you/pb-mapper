@@ -43,6 +43,7 @@ pub(crate) struct Shown {
     pub height: u32,
     display: Option<Display>,
     desktop: DesktopKind,
+    revision: Option<u64>,
 }
 
 fn changed() -> Failure {
@@ -204,6 +205,7 @@ impl DesktopLink {
             "state": format!("{:?}", status.state).to_lowercase(),
             "message": status.message,
             "control_allowed": status.control_allowed,
+            "access": status.access,
             "room": status.room,
             "controlling": status.controlling,
             "display": status.display.map(|d| format!("{} {}x{}", d.name, d.width, d.height)),
@@ -226,6 +228,7 @@ impl DesktopLink {
                 height: frame.height,
                 display: status.display.clone(),
                 desktop: status.desktop,
+                revision: status.access.map(|a| a.revision),
             };
             (frame, shown)
         };
@@ -284,7 +287,10 @@ impl DesktopLink {
     /// Whether the screen still shows what `shown` did.
     fn showing(&self, shown: &Shown) -> Result<(), Failure> {
         let status = self.viewer.status();
-        if status.display == shown.display && status.desktop == shown.desktop {
+        if status.display == shown.display
+            && status.desktop == shown.desktop
+            && status.access.map(|a| a.revision) == shown.revision
+        {
             Ok(())
         } else {
             Err(changed())
@@ -293,6 +299,15 @@ impl DesktopLink {
 
     async fn control(&self) -> Result<(), Failure> {
         let status = self.viewer.status();
+        if status
+            .access
+            .is_some_and(|a| a.collaboration.is_some() && !a.controls())
+        {
+            return Err(Failure::new(
+                FailureKind::ControlDenied,
+                "the agent is paused; wait for the owner and take a new screenshot",
+            ));
+        }
         if status.controlling {
             return Ok(());
         }
@@ -335,6 +350,7 @@ impl DesktopLink {
         &self,
         make: impl Fn(&DesktopView) -> Result<Vec<Input>, Failure>,
     ) -> Result<(), Failure> {
+        let revision = self.viewer.status().access.map(|a| a.revision);
         if !self.viewer.status().fresh {
             self.picture().await?;
         }
@@ -343,6 +359,9 @@ impl DesktopLink {
         let mut sent = 0;
         loop {
             let view = self.viewer.view();
+            if self.viewer.status().access.map(|a| a.revision) != revision {
+                return Err(changed());
+            }
             let inputs = make(&view)?;
             let Some(batch) = inputs.get(sent..(sent + BATCH).min(inputs.len())) else {
                 return Ok(());

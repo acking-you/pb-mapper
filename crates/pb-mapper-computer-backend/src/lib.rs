@@ -47,7 +47,35 @@ pub trait ComputerBackend: 'static {
     fn input_displays(&mut self) -> Vec<DisplayInfo> {
         self.info().displays
     }
+    /// Current geometry for authorizing a capture. Feedback may reuse
+    /// the last injected point, but authorization requires a live sample.
+    fn target_displays(&mut self) -> Result<Vec<DisplayInfo>, Failure> {
+        Ok(self.input_displays())
+    }
+    /// Foreground window and process. No title or accessibility contents.
+    fn input_focus(&mut self) -> Result<Option<(u64, u32)>, Failure> {
+        self.windows(&WindowsRequest::default()).map(|windows| {
+            windows
+                .into_iter()
+                .find(|w| w.focused)
+                .map(|w| (w.id, w.pid))
+        })
+    }
     fn screenshot(&mut self, request: &ScreenshotRequest) -> Result<Picture, Failure>;
+    /// Backends that must plan a whole gesture before starting any of
+    /// it can execute that plan here. Check the target before each
+    /// independent delivery. Other backends use the host's input steps.
+    fn planned_input(
+        &mut self,
+        _request: &InputRequest,
+        _check: impl FnMut(&mut Self) -> Result<(), Failure>,
+        _while_waiting: impl Fn() -> Result<(), Failure>,
+    ) -> Option<Result<u32, Failure>>
+    where
+        Self: Sized,
+    {
+        None
+    }
     /// Perform the actions in order; how many were performed.
     fn input(&mut self, request: &InputRequest) -> Result<u32, Failure>;
     fn windows(&mut self, request: &WindowsRequest) -> Result<Vec<WindowInfo>, Failure>;

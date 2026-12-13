@@ -64,8 +64,18 @@ impl InputLane {
     /// `out`'s emptied allocation: two buffers trade places, so neither side
     /// allocates again for a lane no fuller than before.
     pub fn drain_into(&self, out: &mut VecDeque<(LaneCommand, Instant, u64)>) {
+        self.drain_through(out, u64::MAX);
+    }
+
+    /// A new human event can arrive between the turn check and either
+    /// drain in a capture iteration. Leave it in the bounded queue until
+    /// the previous writer has finished cleanup.
+    pub fn drain_through(&self, out: &mut VecDeque<(LaneCommand, Instant, u64)>, revision: u64) {
         out.clear();
-        std::mem::swap(&mut *self.q.lock(), out);
+        let mut queue = self.q.lock();
+        if queue.back().is_none_or(|(_, _, r)| *r <= revision) {
+            std::mem::swap(&mut *queue, out);
+        }
     }
 
     pub fn take_overflow(&self) -> bool {

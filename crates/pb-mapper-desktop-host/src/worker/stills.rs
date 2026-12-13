@@ -28,6 +28,7 @@ struct Recipient {
 
 struct Batch {
     started: Instant,
+    focus: Option<u64>,
     context: DesktopContext,
     recipients: [Option<Recipient>; MAX_VIEWERS],
 }
@@ -103,8 +104,20 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                 std::array::from_fn(|i| self.slots[i].as_ref().and_then(ViewerSlot::waiting));
             self.stills.last = Some(now);
             self.stills.id = self.stills.id.wrapping_add(1).max(1);
+            let focus = if context.desktop == DesktopKind::Ordinary {
+                match self.backend.focus_marker(&context) {
+                    Ok(marker) => marker,
+                    Err(failure) => {
+                        self.fail(failure, now);
+                        return;
+                    }
+                }
+            } else {
+                None
+            };
             self.stills.active = Some(Batch {
                 started: now,
+                focus,
                 context,
                 recipients,
             });
@@ -138,6 +151,18 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                 Err(failure) => Err(failure),
             }
         };
+        if answer.is_ok()
+            && !matches!(self.backend.focus_marker(&batch.context), Ok(f) if f == batch.focus)
+        {
+            // A foreground change during a readback invalidates its
+            // coordinates. Keep the bounded demand for a fresh still.
+            for slot in self.slots.iter().flatten().filter(|s| s.shared.stills) {
+                slot.shared
+                    .interrupt(pb_mapper_desktop_access::PauseReason::Focus);
+            }
+            self.stills.due = Some(now + INTERVAL);
+            return;
+        }
         let ready = self.clock.now();
         let display = batch.context.display;
         for (idx, recipient) in batch.recipients.into_iter().enumerate() {
@@ -170,6 +195,13 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                 }
             };
             slot.still_error = None;
+            if slot.still_focus.is_none_or(|(_, old)| old != batch.focus) {
+                if slot.still_focus.is_some() && slot.state.record.controlling {
+                    slot.shared
+                        .interrupt(pb_mapper_desktop_access::PauseReason::Focus);
+                }
+                slot.still_focus = Some((recipient.request, batch.focus));
+            }
             slot.streaming = true;
             self.streaming = true;
             let shared = slot.shared.clone();

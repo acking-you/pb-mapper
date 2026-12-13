@@ -162,8 +162,17 @@ impl<B: Backend, K: Clock> Engine<B, K> {
         let Some(slot) = &mut self.slots[idx] else {
             return true;
         };
+        if slot.shared.access.is_some()
+            && slot.state.record.control_allowed
+            && slot.writing.as_ref().is_none_or(|w| !w.current())
+        {
+            return true;
+        }
         let mut drained = std::mem::take(&mut slot.drained);
-        slot.shared.lane.drain_into(&mut drained);
+        slot.shared.lane.drain_through(
+            &mut drained,
+            slot.state.record.access.map_or(u64::MAX, |a| a.revision),
+        );
         let mut finished = true;
         for (command, received, revision) in drained.drain(..) {
             if !self.current_command(idx, revision) {
@@ -303,7 +312,9 @@ impl<B: Backend, K: Clock> Engine<B, K> {
     pub(super) fn slot_allowed(&self, idx: usize) -> bool {
         self.allowed()
             && self.slots[idx].as_ref().is_some_and(|slot| {
-                slot.shared.access.is_none() || (slot.writing.is_some() && slot.shared.can_write())
+                slot.shared.access.is_none()
+                    || (slot.writing.as_ref().is_some_and(|w| w.current())
+                        && slot.shared.can_write())
             })
     }
 
@@ -374,8 +385,16 @@ impl<B: Backend, K: Clock> Engine<B, K> {
             self.release_slot_inputs(idx);
             return;
         }
+        // Granting control requires a new presentation. Preserve the
+        // previous foreground marker across this specific generation
+        // change so the refresh cannot silently retarget a pending click.
+        let focus = self.slots[idx]
+            .as_ref()
+            .filter(|_| enabled && allowed && !currently_controlling)
+            .and_then(|slot| slot.still_focus);
         self.release_slot_control(idx);
         if let Some(slot) = &mut self.slots[idx] {
+            slot.still_focus = focus;
             slot.control_note = None;
         }
         if !enabled {
@@ -465,6 +484,32 @@ impl<B: Backend, K: Clock> Engine<B, K> {
             // fresh frame, and hold nothing for this viewer meanwhile.
             self.release_slot_inputs(idx);
             return;
+        }
+        if let Some(slot) = &self.slots[idx]
+            && slot.shared.stills
+        {
+            use pb_mapper_desktop_access::PauseReason;
+            let interruption = match (self.context.as_ref(), slot.still_focus) {
+                (Some(context), Some((since, focus))) if event.frame_id >= since => {
+                    match self.backend.focus_marker(context) {
+                        Ok(current) if current == focus => None,
+                        Ok(_) => Some(PauseReason::Focus),
+                        Err(f)
+                            if crate::failure_kind(&f)
+                                == Some(crate::FailureKind::SecureDesktop) =>
+                        {
+                            Some(PauseReason::SecureDesktop)
+                        }
+                        Err(_) => Some(PauseReason::Display),
+                    }
+                }
+                _ => Some(PauseReason::Focus),
+            };
+            if let Some(reason) = interruption {
+                slot.shared.interrupt(reason);
+                self.release_slot_control(idx);
+                return;
+            }
         }
         let lock = matches!(event.input, Input::Lock {});
         let injected = self.inject_slot_input(idx, &event.input);
@@ -639,7 +684,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
             self.mover_moved_since_sample = true;
             slot.cursor.injected(x, y);
         }
-        if !slot.shared.can_write() {
+        if !slot.shared.can_write() || slot.writing.as_ref().is_some_and(|w| !w.current()) {
             return Err(crate::error("control withdrawn"));
         }
         if matches!(input, Input::Scroll { .. })
@@ -753,6 +798,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                 .activity
                 .clear_source(pb_mapper_desktop_proto::activity::Source::Desktop);
         }
+        slot.still_focus = None;
         slot.pointer = None;
         slot.cursor.invalidate();
         slot.state.record.generation += 1;
@@ -782,6 +828,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                 continue;
             };
             slot.held.clear();
+            slot.still_focus = None;
             slot.pointer = None;
             slot.cursor.invalidate();
             slot.state.record.generation += 1;

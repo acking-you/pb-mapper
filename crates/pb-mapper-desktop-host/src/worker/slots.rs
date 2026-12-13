@@ -21,6 +21,9 @@ pub(super) struct ViewerSlot {
     /// A frame was produced for this slot since the last desktop change.
     pub streaming: bool,
     pub still_served: u64,
+    /// First frame id in the current uninterrupted focus interval.
+    /// A newly produced frame may not have reached the viewer yet.
+    pub still_focus: Option<(u64, Option<u64>)>,
     pub still_error: Option<(StateReason, String)>,
     pub paused: bool,
     /// The last input sequence taken off the lane, applied or not.
@@ -39,6 +42,12 @@ pub(super) struct ViewerSlot {
     pub activity_seq: u64,
     pub notice_serial: u64,
     pub notice_until: Option<Instant>,
+}
+
+impl Drop for ViewerSlot {
+    fn drop(&mut self) {
+        self.shared.sync_presence(Some(false));
+    }
 }
 
 impl<B: Backend, K: Clock> Engine<B, K> {
@@ -133,11 +142,12 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                 // resume asks for one.
                 let paused = cfg.shared.targets.paused.load(Ordering::Acquire);
                 let starts_video = !paused && !cfg.shared.stills;
+                cfg.shared.sync_presence(Some(true));
                 self.slots[idx] = Some(ViewerSlot {
                     conn_id,
                     slot: cfg.shared.slot,
                     color: cfg.color,
-                    writing: cfg.shared.access.as_ref().and_then(|p| p.writing()),
+                    writing: None,
                     shared: cfg.shared,
                     limits: cfg.limits,
                     cursor_shapes: cfg.cursor_shapes,
@@ -147,6 +157,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                     control_note: None,
                     streaming: false,
                     still_served: 0,
+                    still_focus: None,
                     still_error: None,
                     paused,
                     sequence: 0,

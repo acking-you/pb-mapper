@@ -12,7 +12,7 @@ use pb_mapper_computer_proto::{
     JobsReply, PROTOCOL_VERSION, Request, valid_service,
 };
 use pb_mapper_computer_shell::{Jobs, exec, files};
-use pb_mapper_desktop_access::{Channel, Permit, Refusal};
+use pb_mapper_desktop_access::{Channel, PauseReason, Permit, Refusal};
 use pb_mapper_desktop_transport::{HostIdentity, wire};
 use std::sync::Arc;
 use std::time::Duration;
@@ -315,11 +315,75 @@ impl State {
 }
 
 fn check(permit: Option<&Permit>) -> Result<(), Failure> {
-    if permit.is_some_and(|p| !p.may_write()) {
+    if permit.is_some_and(|p| !p.live()) {
         Err(Failure::new(FailureKind::Revoked, "agent access withdrawn"))
+    } else if permit.is_some_and(|p| !p.may_write()) {
+        Err(paused())
     } else {
         Ok(())
     }
+}
+
+fn paused() -> Failure {
+    Failure::new(
+        FailureKind::ControlDenied,
+        "agent input paused; wait for the owner and take a new screenshot",
+    )
+}
+
+/// Hold the turn from admission to the end of the job, even while
+/// waiting in an async queue. Read-only observation survives a pause.
+fn authorize(permit: Option<&Permit>, request: &Request) -> Result<Option<Permit>, Failure> {
+    let Some(permit) = permit else {
+        return Ok(None);
+    };
+    if !permit.live() {
+        return Err(Failure::new(FailureKind::Revoked, "agent access withdrawn"));
+    }
+    if matches!(
+        request,
+        Request::Info | Request::Screenshot(_) | Request::Windows(_)
+    ) {
+        return Ok(Some(permit.clone()));
+    }
+    let access = permit.access();
+    if !access.controls() {
+        return Err(paused());
+    }
+    if let Request::InputAt { target, .. } = request
+        && (target.access_revision != Some(access.revision)
+            || target.participant != Some(access.participant))
+    {
+        return Err(Failure::new(
+            FailureKind::Stale,
+            "the input turn changed; take another screenshot",
+        ));
+    }
+    if matches!(request, Request::Input(_))
+        && (access.collaboration.is_some() || permit.requires_target())
+    {
+        return Err(Failure::new(
+            FailureKind::Stale,
+            "input requires a current screenshot",
+        ));
+    }
+    if access.collaboration.is_some() {
+        match request {
+            Request::InputAt { input, .. } if !input.actions.iter().any(needs_confirmation) => {}
+            Request::UiTree(_) => {}
+            _ => {
+                permit.pause(PauseReason::Confirmation);
+                return Err(paused());
+            }
+        }
+    }
+    permit.bind(access.revision).map(Some).ok_or_else(paused)
+}
+
+fn needs_confirmation(action: &pb_mapper_computer_proto::Action) -> bool {
+    use pb_mapper_computer_proto::{Action, Chord, KeyName};
+    matches!(action, Action::Keys { chord }
+        if Chord::parse(chord, cfg!(target_os = "macos")).is_ok_and(|c| c.key == Some(KeyName::Delete)))
 }
 
 async fn revoked(permit: Option<&Permit>) {
@@ -377,6 +441,7 @@ async fn serve(
     .map_err(|e| e.to_string())?;
     tracing::info!("a computer controller connected");
     let permit = permit.as_ref();
+    let _presence = permit.map(Permit::presence);
     loop {
         let header: Option<Header> = tokio::select! {
             biased;
@@ -396,17 +461,21 @@ async fn serve(
             body = wire::read_payload_of(&mut stream, total) => body.map_err(|e| e.to_string())?,
         };
         let (json, data) = payload.split_at(json as usize);
-        let reply = match serde_json::from_slice::<Request>(json) {
-            Err(error) => Reply::error(&Failure::invalid(format!("unreadable request: {error}"))),
-            Ok(Request::Forward(forward)) => {
-                check(permit).map_err(|e| e.to_string())?;
-                return tokio::select! {
-                    biased;
-                    () = revoked(permit) => Ok(()),
-                    result = self::forward(&state, &mut stream, id, forward.port) => result,
-                };
-            }
-            Ok(request) => {
+        let admitted = serde_json::from_slice::<Request>(json)
+            .map_err(|error| Failure::invalid(format!("unreadable request: {error}")))
+            .and_then(|request| Ok((authorize(permit, &request)?, request)));
+        let reply = match admitted {
+            Err(failure) => Reply::error(&failure),
+            Ok((authorized, request)) => {
+                let permit = authorized.as_ref();
+                if let Request::Forward(forward) = request {
+                    check(permit).map_err(|e| e.to_string())?;
+                    return tokio::select! {
+                        biased;
+                        () = revoked(permit) => Ok(()),
+                        result = self::forward(&state, &mut stream, id, forward.port) => result,
+                    };
+                }
                 let name = request.name();
                 dispatch(&state, permit, request, data)
                     .await
@@ -492,7 +561,12 @@ async fn dispatch(
     request: Request,
     data: &[u8],
 ) -> Result<Reply, Failure> {
-    check(permit)?;
+    if !matches!(
+        request,
+        Request::Info | Request::Screenshot(_) | Request::Windows(_)
+    ) {
+        check(permit)?;
+    }
     let options = &state.options;
     match request {
         Request::Info => {
@@ -518,7 +592,13 @@ async fn dispatch(
             state.gui.call(permit, GuiCall::Info(Box::new(info))).await
         }
         Request::Screenshot(request) => state.gui.call(permit, GuiCall::Screenshot(request)).await,
-        Request::Input(request) => state.gui.call(permit, GuiCall::Input(request)).await,
+        Request::Input(request) => state.gui.call(permit, GuiCall::Input(request, None)).await,
+        Request::InputAt { input, target } => {
+            state
+                .gui
+                .call(permit, GuiCall::Input(input, Some(target)))
+                .await
+        }
         Request::Windows(request) => state.gui.call(permit, GuiCall::Windows(request)).await,
         Request::Focus(request) => state.gui.call(permit, GuiCall::Focus(request)).await,
         Request::Launch(request) => {

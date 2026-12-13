@@ -61,6 +61,10 @@ pub(crate) enum Request {
     // Struct variants throughout: serde ignores extra fields on an internally
     // tagged unit variant, which would undo `deny_unknown_fields`.
     Context {},
+    /// Exactly eight little-endian bytes, zero for unknown.
+    FocusMarker {
+        expected: DesktopContext,
+    },
     Capture {},
     /// A negotiated still subscription. An empty successful reply means pending.
     PollStill {
@@ -143,6 +147,7 @@ impl Request {
             Self::Attach { .. }
             | Self::Context {}
             | Self::Capture {}
+            | Self::FocusMarker { .. }
             | Self::PollStill { .. }
             | Self::ConfigureVideo { .. }
             | Self::Video { .. }
@@ -167,6 +172,7 @@ impl Request {
             | Self::Attach { .. }
             | Self::Context {}
             | Self::Capture {}
+            | Self::FocusMarker { .. }
             | Self::PollStill { .. }
             | Self::ConfigureVideo { .. }
             | Self::Video { .. }
@@ -185,7 +191,7 @@ impl Request {
     pub(crate) fn observes_cursor(&self) -> bool {
         match self {
             Self::Context {} | Self::Capture {} | Self::CursorShape {} => true,
-            Self::PollStill { .. } => false,
+            Self::FocusMarker { .. } | Self::PollStill { .. } => false,
             Self::Start { .. }
             | Self::Attach { .. }
             | Self::ConfigureVideo { .. }

@@ -167,6 +167,13 @@ impl<P: Platform> Backend for PlatformBackend<P> {
         self.prepare(false)?;
         self.parts.desktop.display()
     }
+    fn focus_marker(&mut self, expected: &DesktopContext) -> Result<Option<u64>> {
+        let _scope = self.parts.desktop.scope();
+        if expected.desktop != DesktopKind::Ordinary || !self.verify(expected, false)? {
+            return Err(error("ordinary desktop required for a still target"));
+        }
+        Ok(self.parts.desktop.focus_marker())
+    }
     fn context(&mut self) -> Result<DesktopContext> {
         let display = self.display()?;
         Ok(DesktopContext {
@@ -662,6 +669,9 @@ pub fn native_backend(display: &DisplaySelection) -> Result<NativeBackend> {
 impl Backend for NativeBackend {
     fn display(&mut self) -> Result<Display> {
         self.0.display()
+    }
+    fn focus_marker(&mut self, expected: &DesktopContext) -> Result<Option<u64>> {
+        self.0.focus_marker(expected)
     }
     fn context(&mut self) -> Result<DesktopContext> {
         self.0.context()

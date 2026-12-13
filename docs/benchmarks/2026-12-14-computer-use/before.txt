@@ -1,0 +1,6 @@
+case=video units_per_s=60.0 inputs_per_s=0.0 allocs_per_s=1133 allocs_per_unit=18.89 alloc_bytes_per_unit=40256
+case=video+pointer units_per_s=60.0 inputs_per_s=249.9 allocs_per_s=3526 allocs_per_unit=58.78 alloc_bytes_per_unit=47131
+case=video+observer units_per_s=60.0 inputs_per_s=250.0 allocs_per_s=5071 allocs_per_unit=84.54 alloc_bytes_per_unit=52511
+case=video+observer captures=0 pictures=0
+case=video+stills units_per_s=60.0 inputs_per_s=250.1 allocs_per_s=5143 allocs_per_unit=85.74 alloc_bytes_per_unit=53901
+case=video+stills captures=10 pictures=10

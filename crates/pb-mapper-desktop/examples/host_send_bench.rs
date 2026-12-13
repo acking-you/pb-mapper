@@ -573,6 +573,150 @@ async fn main() {
         renderer.join().unwrap();
     }
     host.stop().await.unwrap();
+    shared_window(&client).await;
+}
+
+/// Same video, pointer sequence, and still demand. The agent starts
+/// the trace. Halfway through, a real owner event takes the next turn.
+async fn shared_window(client: &Client) {
+    use pb_mapper_desktop::{
+        HostIdentity,
+        access::{Action, Command, Outcome, PauseReason, Role},
+    };
+    let mut options = HostOptions::new("desktop:shared-bench");
+    options.allow_control = true;
+    options.allow_direct = false;
+    let inputs = Arc::new(AtomicU64::new(0));
+    let stills = Arc::new(AtomicU64::new(0));
+    let (applied, captured) = (inputs.clone(), stills.clone());
+    let host = Host::builder(options)
+        .identity(HostIdentity::generate_paired().unwrap())
+        .backend(move || {
+            Ok(Encoded {
+                frames: 0,
+                stills: captured.clone(),
+                inputs: applied.clone(),
+                pointer: Pointer::default(),
+                shown: None,
+            })
+        })
+        .start(client)
+        .await
+        .unwrap();
+    let relay = || ConnectOptions {
+        path: PathPolicy::RelayOnly,
+        ..Default::default()
+    };
+    let owner = host.issue_invitation(Role::Owner).unwrap();
+    let agent = host.issue_invitation(Role::Agent).unwrap();
+    let viewer = Viewer::connect(
+        client,
+        &owner,
+        relay(),
+        ViewerConfig {
+            codecs: vec![VideoCodec::H264],
+            limits: VideoLimits::for_viewer(60.0),
+            fps_override: false,
+            quality: QualityPreset::Balanced,
+            progress: None,
+        },
+    )
+    .await
+    .unwrap();
+    let observer = Viewer::connect_stills(client, &agent, relay())
+        .await
+        .unwrap();
+    let presented = Arc::new(AtomicU64::new(0));
+    let pictures = Arc::new(AtomicU64::new(0));
+    let stop = Arc::new(AtomicBool::new(false));
+    let video = render(&viewer, presented.clone(), stop.clone());
+    let still = render(&observer, pictures.clone(), stop.clone());
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let mut changes = viewer.watch(Duration::from_millis(25));
+        let mut agent_changes = observer.watch(Duration::from_millis(25));
+        let access = changes
+            .wait_for(|s| s.access.is_some() && s.fresh)
+            .await
+            .unwrap()
+            .access
+            .unwrap();
+        let shared = Viewer::manage(
+            client,
+            &owner,
+            relay(),
+            Command {
+                action: Action::Share { seconds: 60 },
+                expected: access.revision,
+                request: 1,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(shared.outcome, Outcome::Applied);
+        let ready = |s: &pb_mapper_desktop::ViewerStatus| {
+            s.access.is_some_and(|a| {
+                a.revision == shared.access.revision
+                    && a.controls()
+                    && a.collaboration.is_some_and(|c| !c.draining)
+            })
+        };
+        drop(changes.wait_for(ready).await.unwrap());
+        drop(agent_changes.wait_for(ready).await.unwrap());
+        viewer.request_control(true).unwrap();
+        observer.request_control(true).unwrap();
+        drop(
+            changes
+                .wait_for(|s| s.controlling && s.fresh)
+                .await
+                .unwrap(),
+        );
+        drop(agent_changes.wait_for(|s| s.controlling).await.unwrap());
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        observer.request_still().unwrap();
+        drop(agent_changes.wait_for(|s| s.fresh).await.unwrap());
+    })
+    .await
+    .unwrap();
+    let captures = stills.load(Ordering::Relaxed);
+    let received = pictures.load(Ordering::Relaxed);
+    let start = Tally::now(&presented, &inputs);
+    let mut tick = tokio::time::interval(POINTER_EVERY);
+    let mut x = 0;
+    let mut next = start.at;
+    while start.at.elapsed() < WINDOW {
+        tick.tick().await;
+        x = (x + 7) % 1920;
+        let source = if start.at.elapsed() < WINDOW / 2 {
+            &observer
+        } else {
+            &viewer
+        };
+        let _ = source.input(source.view().generation, &[Input::Move { x, y: 540 }]);
+        if Instant::now() >= next && next < start.at + WINDOW {
+            observer.request_still().unwrap();
+            next += Duration::from_millis(500);
+        }
+    }
+    start.report("video+shared", &Tally::now(&presented, &inputs));
+    let paused = viewer
+        .status()
+        .access
+        .unwrap()
+        .collaboration
+        .unwrap()
+        .paused;
+    assert_eq!(paused, Some(PauseReason::Input));
+    println!(
+        "case=video+shared captures={} pictures={} paused={paused:?}",
+        stills.load(Ordering::Relaxed) - captures,
+        pictures.load(Ordering::Relaxed) - received
+    );
+    stop.store(true, Ordering::Release);
+    observer.stop().await.unwrap();
+    viewer.stop().await.unwrap();
+    still.join().unwrap();
+    video.join().unwrap();
+    host.stop().await.unwrap();
 }
 
 /// Samples in each pointer case.

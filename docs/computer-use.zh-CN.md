@@ -76,9 +76,9 @@ pb-mapper-computer serve                              pb-mapper-computer mcp  �
 computer 服务与远程桌面共用一个 `HostIdentity`：同一张证书、同一个令牌，靠不同的 ALPN
 （`pb-mapper/computer/1` 与 `pb-mapper/desktop/2`）区分，互相握手即失败（Android 手机例外：屏幕与
 agent 各用一份身份，见 [Android：无障碍服务](#android无障碍服务)）。`pbc1.` 邀请里装着
-服务名、证书指纹、令牌，以及（开启回退时）同一主机的 `pbd1.` 桌面邀请。computer 的 crate 暂不发布
-（`publish = false`）；`pb-mapper-android-bridge` 随 SDK 发布，因为远程桌面主机依赖它。`pb-mapper`
-中继 CLI 不链接任何采集、输入代码。
+服务名、证书指纹、令牌，以及（开启回退时）同一主机的桌面邀请。分角色共享使用独立的 Agent 令牌。
+computer 库随 SDK 发布，独立的 `pb-mapper-computer` CLI 保留为工作区二进制。
+`pb-mapper` 中继 CLI 不链接任何采集、输入代码。
 
 ## 并发观看
 
@@ -134,6 +134,40 @@ SDK 使用 `HostIdentity::generate_paired()`、`Host::issue_invitation` 和
 `cargo test -p pb-mapper-computer-agent --test computer a_paired_owner`。
 测试使用合成画面和回环中继，覆盖满员接管、两位所有者竞争、延迟输入、
 旧授权被拒、保留旁观者和重新邀请，在 Unix 上还检查后台任务取消。
+
+## 限时共同操作
+
+所有者连接并看到画面后，可在画面上方选择「共同操作 5 分钟」。
+开始前请先核对 Agent 的工作并保存进度。切换授权会中止旧授权下的命令、
+后台任务和端口转发，等待清理完成后才允许下一轮写入。
+如果还没有 Agent，先从主机发出专用邀请。新加入的 Agent 等待所有者确认。
+状态栏显示双方编号、剩余时间和暂停原因。真人首次移动鼠标或按键就会暂停
+Agent，主机作废旧的输入和截图，释放各自按住的键和鼠标。已执行的部分可能
+留在应用中。先检查前台窗口、文字和拖拽结果，再选「允许 Agent 继续」。
+Agent 须重新取图。选择「交给 Agent 独立操作」会结束共同操作并恢复原有授权
+范围。「接管并断开 Agent」随时可以撤销这份授权。
+
+共同操作限本次会话。所有者离线、更换连接、显示器变化、检测到前台窗口切换、
+锁屏或安全桌面时暂停 Agent。到期后须明确续期。切勿让 Agent 代填凭据、
+批准提权或确认付款、删除等操作。主机会拦截可识别的删除键、解锁、显示配置
+及命令、文件和转发等原生操作，但无法从任意按钮坐标判断应用内的业务含义。
+需要确认时由真人接手。
+
+双方协商 `shared_control` 后才交换共同操作状态。旧端仍使用 `scoped_control`
+并在共同操作期间只读。Rust 所有者用 `Viewer::manage` 发送 `SharedStatus`、
+`Share { seconds }`（1 至 900 秒）、`Pause`、`Resume` 或 `HandOver`。
+`ViewerStatus.access.collaboration` 提供剩余时间和暂停原因。Agent 可从
+`session_state().agent_control` 或 Node 的 `sessionState(id)`、REST 和 MCP
+读取最近一次观察的授权，结合 `age_ms` 显示时效。最终由主机决定是否允许输入。
+原生输入由主机校验短期截图标识、授权、显示器、可获知的前台窗口和所选窗口边界。
+新版原生服务只保留最近 6 个取图标识，每个最多有效 30 秒。即使单个 Agent
+独立操作，使用截图的输入也受该限制。后续按键和文字会沿用最近的原生截图目标。
+点击切换前台窗口后请先重新截图，避免向错误的窗口输入。遇到 `stale` 时
+重新观察并核对目标。共同操作还拒绝跨轮次输入和未绑定目标的旧式输入。
+
+离线验收使用 `cargo test -p pb-mapper-computer-agent --test computer shared_input`。
+[回环测量](benchmarks/2026-12-14-computer-use/README.md)记录共同操作、
+静帧和闲置旁观对合成视频的影响。
 
 ## 回退链
 

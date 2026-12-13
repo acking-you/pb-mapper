@@ -7,8 +7,8 @@ use crate::{
     protocol::{
         AdmissionReason, CAPABILITY_ACCESS, CAPABILITY_ARRIVAL_TIME, CAPABILITY_H265,
         CAPABILITY_KEYFRAME_SEQ, CAPABILITY_MANAGE, CAPABILITY_PEER_CURSORS, CAPABILITY_ROOM,
-        CAPABILITY_STANDBY, CAPABILITY_STILLS, Codecs, HostMessage, PeerColor, PeerSlot,
-        RejectReason, RoomRejection, ViewerMessage, valid_capabilities,
+        CAPABILITY_SHARED, CAPABILITY_STANDBY, CAPABILITY_STILLS, Codecs, HostMessage, PeerColor,
+        PeerSlot, RejectReason, RoomRejection, ViewerMessage, valid_capabilities,
     },
     qos::scaled_size,
     session::{self, Session},
@@ -152,6 +152,14 @@ fn new_ticket() -> Option<(String, TicketDigest)> {
 fn negotiated_capabilities(host_caps: &[String], requested: &[String]) -> Vec<String> {
     let mut capabilities = host_caps.to_vec();
     for wanted in SESSION_CAPABILITIES {
+        // Shared control subsumes scoped control. Keep the response
+        // within the same bound even on a fully featured host.
+        let wanted =
+            if wanted == CAPABILITY_ACCESS && requested.iter().any(|c| c == CAPABILITY_SHARED) {
+                CAPABILITY_SHARED
+            } else {
+                wanted
+            };
         if requested.iter().any(|capability| capability == wanted)
             && !capabilities.iter().any(|capability| capability == wanted)
         {
@@ -681,8 +689,9 @@ impl Acceptor {
                 return None;
             }
         };
+        let collaboration = capabilities == [CAPABILITY_MANAGE, CAPABILITY_SHARED];
         if manage
-            && capabilities.len() == 1
+            && (capabilities.len() == 1 || collaboration)
             && codecs.is_empty()
             && standby_for.is_none()
             && limits.validate().is_ok()
@@ -706,7 +715,13 @@ impl Acceptor {
             let command: Command = wire::read_header(&mut stream, HANDSHAKE_TIMEOUT)
                 .await
                 .ok()??;
-            let receipt = permit.manage(command).await;
+            if command.action.needs_collaboration() && !collaboration {
+                return None;
+            }
+            let mut receipt = permit.manage(command).await;
+            if !collaboration {
+                receipt.access.collaboration = None;
+            }
             if let Some(room) = self.shared.room.lock().clone() {
                 room.shared.wake.notify();
             }

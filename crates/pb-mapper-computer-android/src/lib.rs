@@ -302,12 +302,60 @@ fn rect([left, top, right, bottom]: [i32; 4]) -> Rect {
     )
 }
 
+impl AndroidComputer {
+    fn run_plan(
+        &mut self,
+        request: &InputRequest,
+        mut check: impl FnMut(&mut Self) -> Result<(), Failure>,
+        while_waiting: impl Fn() -> Result<(), Failure>,
+    ) -> Result<u32, Failure> {
+        let geometry = geometry(&self.device()?)?;
+        self.input_size = Some((geometry.width as u32, geometry.height as u32));
+        // Plan every action before performing any: one the phone cannot do
+        // changes nothing.
+        let planned = input::plan(&request.actions, self.pointer, &geometry)?;
+        let mut performed = 0;
+        for action in planned {
+            check(self)?;
+            for (index, step) in action.steps.iter().enumerate() {
+                if index != 0 {
+                    check(self)?;
+                }
+                match step {
+                    Step::Call(call) => {
+                        let extra = Duration::from_millis(step.duration_ms());
+                        self.ask::<Done>(call, extra)?;
+                    }
+                    Step::Wait(ms) => {
+                        let mut left = *ms;
+                        while left > 0 {
+                            while_waiting()?;
+                            let slice = left.min(25);
+                            std::thread::sleep(Duration::from_millis(u64::from(slice)));
+                            left -= slice;
+                        }
+                    }
+                }
+            }
+            // Only now: an action that failed left the finger where the one
+            // before it did.
+            self.pointer = action.pointer;
+            performed += 1;
+        }
+        Ok(performed)
+    }
+}
+
 impl ComputerBackend for AndroidComputer {
     fn input_displays(&mut self) -> Vec<DisplayInfo> {
         self.input_size
             .into_iter()
             .map(|(width, height)| display_info(DEFAULT_DISPLAY, "", width, height))
             .collect()
+    }
+
+    fn target_displays(&mut self) -> Result<Vec<DisplayInfo>, Failure> {
+        self.displays()
     }
 
     fn info(&mut self) -> BackendInfo {
@@ -402,28 +450,16 @@ impl ComputerBackend for AndroidComputer {
     }
 
     fn input(&mut self, request: &InputRequest) -> Result<u32, Failure> {
-        let geometry = geometry(&self.device()?)?;
-        self.input_size = Some((geometry.width as u32, geometry.height as u32));
-        // Plan every action before performing any: one the phone cannot do
-        // changes nothing.
-        let planned = input::plan(&request.actions, self.pointer, &geometry)?;
-        let mut performed = 0;
-        for action in planned {
-            for step in &action.steps {
-                match step {
-                    Step::Call(call) => {
-                        let extra = Duration::from_millis(step.duration_ms());
-                        self.ask::<Done>(call, extra)?;
-                    }
-                    Step::Wait(ms) => std::thread::sleep(Duration::from_millis(u64::from(*ms))),
-                }
-            }
-            // Only now: an action that failed left the finger where the one
-            // before it did.
-            self.pointer = action.pointer;
-            performed += 1;
-        }
-        Ok(performed)
+        self.run_plan(request, |_| Ok(()), || Ok(()))
+    }
+
+    fn planned_input(
+        &mut self,
+        request: &InputRequest,
+        check: impl FnMut(&mut Self) -> Result<(), Failure>,
+        while_waiting: impl Fn() -> Result<(), Failure>,
+    ) -> Option<Result<u32, Failure>> {
+        Some(self.run_plan(request, check, while_waiting))
     }
 
     fn windows(&mut self, request: &WindowsRequest) -> Result<Vec<WindowInfo>, Failure> {

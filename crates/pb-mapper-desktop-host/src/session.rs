@@ -251,7 +251,8 @@ impl Session {
             Targets::new(targets.pace_fps, targets.encoder_bps, targets.min_fps),
         );
         shared.access = access;
-        shared.scoped = both(crate::protocol::CAPABILITY_ACCESS);
+        shared.collaboration = both(crate::protocol::CAPABILITY_SHARED);
+        shared.scoped = shared.collaboration || both(crate::protocol::CAPABILITY_ACCESS);
         shared.state.send_modify(|state| {
             state.record.control_allowed = shared.can_write();
             if shared.scoped {
@@ -365,7 +366,7 @@ impl Session {
     pub fn reported_path(&self) -> Option<HostPath> {
         match self.route.load(Ordering::Acquire) {
             1 => Some(HostPath::Direct),
-            2 => Some(HostPath::Relay),
+            2 | 3 => Some(HostPath::Relay),
             _ => None,
         }
     }
@@ -408,13 +409,18 @@ impl Session {
 
     fn store_targets(&self, values: TargetValues) -> bool {
         let targets = &self.shared.targets;
+        let visibility_changed =
+            targets.paused.swap(values.paused, Ordering::AcqRel) != values.paused;
+        if visibility_changed {
+            self.shared.sync_presence(None);
+        }
         (targets.pace_fps.swap(values.pace_fps, Ordering::AcqRel) != values.pace_fps)
             | (targets
                 .encoder_bps
                 .swap(values.encoder_bps, Ordering::AcqRel)
                 != values.encoder_bps)
             | (targets.min_fps.swap(values.min_fps, Ordering::AcqRel) != values.min_fps)
-            | (targets.paused.swap(values.paused, Ordering::AcqRel) != values.paused)
+            | visibility_changed
     }
 
     /// The QoS tick: the rate-model latch, unresponsiveness, startup expiry
@@ -544,6 +550,9 @@ impl Session {
             }
             ViewerMessage::Pause {} => {
                 let paused = self.paused();
+                if !paused {
+                    shared.interrupt(pb_mapper_desktop_access::PauseReason::Disconnected);
+                }
                 self.update_qos(now, Qos::set_paused);
                 shared.enqueue(LaneCommand::EndControl);
                 if !paused {
@@ -576,11 +585,16 @@ impl Session {
             ViewerMessage::Path { route } => {
                 let code = match route {
                     Route::Direct => 1,
-                    Route::RelayTcp | Route::RelayQuic => 2,
+                    Route::RelayTcp => 2,
+                    Route::RelayQuic => 3,
                 };
                 // Only a new path resets the baseline: a standby that took
                 // its pair's place measured its own path all along.
-                if self.route.swap(code, Ordering::AcqRel) != code {
+                let previous = self.route.swap(code, Ordering::AcqRel);
+                if previous != code {
+                    if previous != 0 {
+                        shared.interrupt(pb_mapper_desktop_access::PauseReason::Network);
+                    }
                     self.changes.bump();
                     self.update_qos(now, Qos::reset_baseline);
                     self.credit.lock().reset_one_way();
@@ -661,10 +675,15 @@ impl Session {
         let modes_kept = self.display_mode
             || (record.modes.is_none() && record.reason != Some(StateReason::DisplayChanging));
         let displays_kept = self.display_switch || record.displays.is_none();
-        if modes_kept && displays_kept {
+        let keep_shared =
+            self.shared.collaboration || record.access.is_none_or(|a| a.collaboration.is_none());
+        if modes_kept && displays_kept && keep_shared {
             return Cow::Borrowed(record);
         }
         let mut record = record.clone();
+        if !keep_shared && let Some(access) = &mut record.access {
+            access.collaboration = None;
+        }
         if !modes_kept {
             record.modes = None;
             if record.reason == Some(StateReason::DisplayChanging) {

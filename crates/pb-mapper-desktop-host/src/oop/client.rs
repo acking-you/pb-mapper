@@ -573,6 +573,27 @@ impl Backend for RemoteBackend {
     fn capture_consistent(&mut self, expected: &DesktopContext) -> Result<Vec<u8>> {
         crate::backend::capture_checked(self, expected, Self::capture)
     }
+    fn focus_marker(&mut self, expected: &DesktopContext) -> Result<Option<u64>> {
+        if expected.desktop != crate::DesktopKind::Ordinary
+            || self.context.as_ref() != Some(expected)
+        {
+            return Err(error("invalid focus context"));
+        }
+        let bytes = self
+            .call(Request::FocusMarker {
+                expected: expected.clone(),
+            })?
+            .image;
+        if self.context.as_ref() != Some(expected) {
+            return Err(error("desktop changed during focus check"));
+        }
+        let marker = u64::from_le_bytes(
+            bytes
+                .try_into()
+                .map_err(|_| error("invalid focus marker"))?,
+        );
+        Ok((marker != 0).then_some(marker))
+    }
     /// The worker pushes each unit as it finishes.
     fn poll_still(&mut self, id: u64, expected: &DesktopContext) -> Result<Option<Vec<u8>>> {
         if id == 0

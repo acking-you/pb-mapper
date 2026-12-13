@@ -253,19 +253,23 @@ impl Viewer {
         command: pb_mapper_desktop_proto::access::Command,
     ) -> std::result::Result<pb_mapper_desktop_proto::access::Receipt, ConnectError> {
         use pb_mapper_desktop_proto::access::Receipt;
-        use protocol::{CAPABILITY_MANAGE, HostMessage, ViewerMessage};
+        use protocol::{CAPABILITY_MANAGE, CAPABILITY_SHARED, HostMessage, ViewerMessage};
         use std::time::Duration;
         if invitation.format() != invite::InvitationFormat::Owner {
             return Err(ConnectError::Denied);
         }
         let config = ViewerConfig::new(Vec::new());
         let (mut stream, _connection) = Self::open(client, invitation, options, &config).await?;
+        let mut requested = vec![CAPABILITY_MANAGE.to_owned()];
+        if command.action.needs_collaboration() {
+            requested.push(CAPABILITY_SHARED.to_owned());
+        }
         let handshake = ViewerMessage::Authenticate {
             token: invitation.token_text(),
             codecs: Vec::new(),
             limits: config.limits,
             quality: config.quality,
-            capabilities: vec![CAPABILITY_MANAGE.into()],
+            capabilities: requested.clone(),
             standby_for: None,
         };
         tokio::time::timeout(Duration::from_secs(10), async {
@@ -276,8 +280,7 @@ impl Viewer {
                 .await
                 .map_err(|failure| ConnectError::Transport(failure.into()))?
             {
-                Some(HostMessage::Accepted { capabilities, .. })
-                    if capabilities == [CAPABILITY_MANAGE] => {}
+                Some(HostMessage::Accepted { capabilities, .. }) if capabilities == requested => {}
                 Some(HostMessage::Rejected { .. }) => return Err(ConnectError::Denied),
                 _ => return Err(ConnectError::VersionMismatch),
             }
@@ -378,6 +381,7 @@ impl Viewer {
                 capabilities: accepted.capabilities,
                 quality: accepted.quality,
                 host: None,
+                host_at: None,
                 activity: None,
                 network: ViewerNetwork::default(),
                 route: None,

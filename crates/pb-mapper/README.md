@@ -227,6 +227,24 @@ control and verifies that the agent can no longer obtain pictures.
    submitting `TakeOver` with a unique request number. If the response
    is lost, query again and verify the participant and phase before typing.
 
+To alternate input, keep the owner viewer connected and use
+`desktop::access::Action::SharedStatus` to read the revision. Send
+`Share { seconds: 300 }` with that revision and a fresh command number.
+Switching turns stops the previous turn’s commands, background jobs
+and port forwards. Save work first. New writes wait for cleanup.
+Observe `ViewerStatus.access` and its optional `collaboration`. Owner
+input pauses the agent. After checking any partially entered input,
+use `Resume` and take a fresh screenshot. Renew an expired turn with
+`Share`. `HandOver` restores independent agent access and `TakeOver`
+revokes it. Only the owner invitation can authorize these commands.
+The agent can inspect `Driver::session_state().agent_control` passively.
+
+A new native host retains six capture targets for at most 30 seconds.
+This includes a single agent. Typing and key chords follow the last
+native screenshot. If clicking changes the foreground window, take a
+new picture and check the target before typing. On `Stale`, observe
+again and decide whether the action is still appropriate.
+
 For live feedback read `Viewer::view().agent_activity` or subscribe via
 `Viewer::watch`. An optional `position` identifies a physical pixel on one
 display. Use its width and height to map the point onto the picture.

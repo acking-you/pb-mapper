@@ -1,0 +1,8 @@
+case=video units_per_s=60.0 inputs_per_s=0.0 allocs_per_s=1133 allocs_per_unit=18.89 alloc_bytes_per_unit=40257
+case=video+pointer units_per_s=60.0 inputs_per_s=249.8 allocs_per_s=3525 allocs_per_unit=58.76 alloc_bytes_per_unit=47185
+case=video+observer units_per_s=60.0 inputs_per_s=249.9 allocs_per_s=5077 allocs_per_unit=84.64 alloc_bytes_per_unit=52529
+case=video+observer captures=0 pictures=0
+case=video+stills units_per_s=60.0 inputs_per_s=250.1 allocs_per_s=5144 allocs_per_unit=85.77 alloc_bytes_per_unit=53888
+case=video+stills captures=10 pictures=10
+case=video+shared units_per_s=60.0 inputs_per_s=249.7 allocs_per_s=4692 allocs_per_unit=78.23 alloc_bytes_per_unit=53024
+case=video+shared captures=10 pictures=10 paused=Some(Input)

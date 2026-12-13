@@ -20,8 +20,8 @@ use crate::remote::{CallError, Remote, let_go};
 use bytes::Bytes;
 use pb_mapper_client::sdk::{Client, ConnectOptions};
 use pb_mapper_computer_proto::{
-    Action, CaptureMeta, ComputerInvitation, DenyReason, Failure, FailureKind, ImageFormat,
-    InputReply, InputRequest, MouseButton, Point, Rect, Request, ScreenshotReply,
+    Action, CaptureMeta, CaptureTarget, Captured, ComputerInvitation, DenyReason, Failure,
+    FailureKind, ImageFormat, InputReply, InputRequest, MouseButton, Point, Rect, Request,
     ScreenshotRequest, UiActReply, UiActRequest, UiAction, UiTree, UiTreeRequest,
 };
 use pb_mapper_desktop_proto::Invitation;
@@ -166,17 +166,27 @@ struct Capture {
 /// The path a capture came by, and what its pixels stay bound to.
 #[derive(Debug, Clone)]
 enum Source {
-    Native,
+    Native(Option<CaptureTarget>),
     /// The remote desktop, showing this display and desktop.
     Desktop {
         shown: Shown,
     },
 }
 
+fn input_for(action: Action, target: Option<CaptureTarget>) -> Request {
+    let input = InputRequest {
+        actions: vec![action],
+    };
+    match target {
+        Some(target) => Request::InputAt { target, input },
+        None => Request::Input(input),
+    }
+}
+
 impl Source {
     fn tier(&self) -> Tier {
         match self {
-            Self::Native => Tier::Native,
+            Self::Native(_) => Tier::Native,
             Self::Desktop { .. } => Tier::Desktop,
         }
     }
@@ -308,6 +318,7 @@ impl Driver {
         if self.revoked.swap(true, Ordering::AcqRel) {
             return;
         }
+        self.sessions.native_control(None);
         self.sessions.native_activity(None);
         if let Some(remote) = &self.remote {
             remote.close();
@@ -356,15 +367,17 @@ impl Driver {
         self.check_grant().map_err(CallError::Remote)?;
         let result = if matches!(
             request,
-            Request::Input(_) | Request::UiAct(_) | Request::Focus(_)
+            Request::Input(_) | Request::InputAt { .. } | Request::UiAct(_) | Request::Focus(_)
         ) {
             remote
                 .call::<pb_mapper_computer_proto::Observed<T>>(&request, data, wait)
                 .await
                 .map(|(observed, bytes)| {
                     if !self.closed() && !self.revoked.load(Ordering::Acquire) {
+                        self.sessions.native_control(observed.access);
                         self.sessions.native_activity(observed.agent_activity);
                         if self.closed() || self.revoked.load(Ordering::Acquire) {
+                            self.sessions.native_control(None);
                             self.sessions.native_activity(None);
                         }
                     }
@@ -373,9 +386,10 @@ impl Driver {
         } else {
             remote.call(&request, data, wait).await
         };
-        if matches!(&result, Err(CallError::Remote(e)) if e.kind == FailureKind::SecureDesktop)
+        if matches!(&result, Err(CallError::Remote(e)) if matches!(e.kind, FailureKind::SecureDesktop | FailureKind::Stale | FailureKind::ControlDenied))
             || matches!(&result, Err(CallError::Transport { .. }))
         {
+            self.sessions.native_control(None);
             self.sessions.native_activity(None);
         }
         if matches!(result, Err(CallError::Denied(DenyReason::Revoked)))
@@ -546,13 +560,26 @@ impl Driver {
 
     // ---- screen ----
 
+    /// A new native host retains up to six targets for at most 30 s.
+    /// Also refresh before typing if a click changed the foreground.
     pub async fn screenshot(&self, request: ScreenshotRequest, via: Via) -> Result<Shot, Failure> {
         let reason = match self
-            .try_native::<ScreenshotReply>(via, Request::Screenshot(request), true, GUI_WAIT)
+            .try_native::<Captured>(via, Request::Screenshot(request), true, GUI_WAIT)
             .await?
         {
             Ok((reply, bytes)) => {
-                return Ok(self.keep(Source::Native, reply.meta, reply.format, bytes, None));
+                self.check_grant()?;
+                if self.closed() {
+                    return Err(let_go());
+                }
+                self.sessions.native_control(reply.access);
+                return Ok(self.keep(
+                    Source::Native(reply.target),
+                    reply.screenshot.meta,
+                    reply.screenshot.format,
+                    bytes,
+                    None,
+                ));
             }
             Err(reason) => reason,
         };
@@ -623,7 +650,7 @@ impl Driver {
             }
         }
         match record.source {
-            Source::Native => {
+            Source::Native(target) => {
                 let screen = |(x, y): (f64, f64)| meta.to_screen(x, y);
                 let action = match gesture {
                     Gesture::Click {
@@ -648,9 +675,7 @@ impl Driver {
                         dy,
                     },
                 };
-                let request = Request::Input(InputRequest {
-                    actions: vec![action],
-                });
+                let request = input_for(action, target);
                 match self.native::<InputReply>(request, &[], GUI_WAIT).await {
                     Ok(_) => Ok(ActionReport::new(Tier::Native, "input", None)),
                     Err(error)
@@ -700,9 +725,15 @@ impl Driver {
         F: FnOnce(Arc<DesktopLink>) -> Fut,
         Fut: Future<Output = Result<(), Failure>>,
     {
-        let request = Request::Input(InputRequest {
-            actions: vec![action],
-        });
+        let target = self
+            .state()
+            .captures
+            .back()
+            .and_then(|(_, shot)| match shot.source {
+                Source::Native(target) => target,
+                _ => None,
+            });
+        let request = input_for(action, target);
         match self
             .try_native::<InputReply>(Via::Auto, request, false, GUI_WAIT)
             .await?

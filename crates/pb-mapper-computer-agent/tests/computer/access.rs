@@ -1,0 +1,639 @@
+//! Host authorization over both services of a single shared computer.
+use super::*;
+
+/// A full room must not prevent an owner from retiring the same grant's
+/// native work and stills. A spectator retains video but cannot do either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_paired_owner_can_take_over_both_services_in_a_full_room() {
+    use pb_mapper_computer_proto::{InputReply, Request};
+    use pb_mapper_desktop_proto::{
+        Invitation, VideoCodec,
+        access::{Action as Manage, Command, Outcome, Phase, Role},
+    };
+    use pb_mapper_desktop_viewer::{ConnectError, Viewer, ViewerConfig};
+
+    let machine = with_identity(
+        "computer-owner",
+        Vec::new(),
+        HostIdentity::generate_paired().unwrap(),
+    )
+    .await;
+    let client = Client::from_credential(
+        machine._relay.addr().to_string(),
+        admin_credential(),
+        true,
+        None,
+    );
+    let host = &machine.desktop;
+    let guest = host.invitation();
+    let owner = host.issue_invitation(Role::Owner).unwrap();
+    let other = host.issue_invitation(Role::Owner).unwrap();
+    let agent = host.issue_invitation(Role::Agent).unwrap();
+    let current = Command {
+        action: Manage::Status,
+        expected: 0,
+        request: 0,
+    };
+    let fake = Invitation::decode_viewer(&guest.encode().replacen("pbd1.", "pbo1.", 1)).unwrap();
+    assert!(matches!(
+        Viewer::manage(&client, &fake, relay_only(), current).await,
+        Err(ConnectError::Denied)
+    ));
+    assert_eq!(
+        machine.driver.info().await.unwrap_err().kind,
+        FailureKind::PermissionDenied
+    );
+    let mut native = machine.computer.invitation().clone();
+    native.token = agent.token_text();
+    native.desktop = Some(agent.encode());
+    let driver = Arc::new(Driver::new(client.clone(), relay_only(), Some(native), None).unwrap());
+    let picture = driver
+        .screenshot(Default::default(), Via::Desktop)
+        .await
+        .unwrap();
+    let config = ViewerConfig::new(vec![VideoCodec::Jpeg]);
+    let mut guests = Vec::new();
+    for _ in 0..3 {
+        guests.push(
+            Viewer::connect(&client, guest, relay_only(), config.clone())
+                .await
+                .unwrap(),
+        );
+    }
+    guests[0].request_control(true).unwrap();
+    let status = Viewer::manage(&client, &owner, relay_only(), current)
+        .await
+        .unwrap();
+    assert_eq!(status.access.phase, Phase::Agent);
+
+    // A passive viewer sees the same applied point as the host on both
+    // paths, including a resized desktop capture and a cropped native one.
+    use pb_mapper_computer_proto::activity::{Kind, Source};
+    let mut observed = guests[0].watch(Duration::from_millis(25));
+    for (capture, source, x, y, pixel) in [
+        (
+            Some(picture.capture),
+            Source::Desktop,
+            800.0,
+            450.0,
+            (960, 540),
+        ),
+        (None, Source::Native, 10.0, 4.0, (1020, 8)),
+    ] {
+        let capture = match capture {
+            Some(id) => id,
+            None => {
+                driver
+                    .screenshot(Default::default(), Via::Native)
+                    .await
+                    .unwrap()
+                    .capture
+            }
+        };
+        driver
+            .click(Target::Pixel { x, y }, MouseButton::Left, 1, Some(capture))
+            .await
+            .unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            observed.wait_for(|s| {
+                s.agent_activity
+                    .is_some_and(|a| a.source == source && a.kind == Kind::Click)
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let marker = guests[0].view().agent_activity.unwrap();
+        assert_eq!(marker.participant, status.access.agent);
+        let at = marker.position.unwrap();
+        assert_eq!((at.x, at.y), pixel);
+        assert_eq!(guests[0].view().peer_count, 0);
+        if source == Source::Native {
+            assert_eq!(
+                driver.session_state().agent_activity.unwrap().position,
+                Some(at)
+            );
+        }
+    }
+    machine.seen.actions.lock().unwrap().clear();
+    #[cfg(unix)]
+    driver
+        .spawn(pb_mapper_computer_proto::SpawnRequest {
+            command: "sleep 30".into(),
+            shell: pb_mapper_computer_proto::Shell::Sh,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let pending = driver.clone();
+    let typing = tokio::spawn(async move {
+        pending
+            .remote()
+            .unwrap()
+            .call::<InputReply>(
+                &Request::Input(InputRequest {
+                    actions: vec![
+                        Action::Button {
+                            button: MouseButton::Left,
+                            down: true,
+                        },
+                        Action::Wait { ms: 10_000 },
+                        Action::Type {
+                            text: "must never run".into(),
+                        },
+                    ],
+                }),
+                &[],
+                Duration::from_secs(30),
+            )
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while machine.seen.actions.lock().unwrap().is_empty()
+            || host.status().viewers.len() != 4
+            || !host
+                .status()
+                .viewers
+                .iter()
+                .any(|viewer| viewer.control_requested)
+            || guests[0].status().access.is_none()
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!guests[0].status().control_allowed);
+    let takeover = Command {
+        action: Manage::TakeOver,
+        expected: status.access.revision,
+        request: 17,
+    };
+    let (a, b) = tokio::join!(
+        Viewer::manage(&client, &owner, relay_only(), takeover),
+        Viewer::manage(&client, &other, relay_only(), takeover)
+    );
+    let (a, b) = (a.unwrap(), b.unwrap());
+    let (winner, applied, lost) = if a.outcome == Outcome::Conflict {
+        (&other, b, a)
+    } else {
+        (&owner, a, b)
+    };
+    assert_eq!(lost.outcome, Outcome::Conflict);
+    assert_eq!(applied.outcome, Outcome::Applied, "{applied:?}");
+    assert!(applied.access.controls());
+    #[cfg(unix)]
+    assert_eq!(applied.access.tasks.unwrap().cancelled, 1);
+    assert_eq!(
+        Viewer::manage(&client, winner, relay_only(), takeover)
+            .await
+            .unwrap()
+            .outcome,
+        Outcome::Applied
+    );
+    assert!(typing.await.unwrap().is_err());
+    assert_eq!(
+        *machine.seen.actions.lock().unwrap(),
+        [
+            Action::Button {
+                button: MouseButton::Left,
+                down: true
+            },
+            Action::Button {
+                button: MouseButton::Left,
+                down: false
+            },
+        ]
+    );
+    assert_eq!(
+        driver
+            .screenshot(Default::default(), Via::Auto)
+            .await
+            .unwrap_err()
+            .kind,
+        FailureKind::Revoked
+    );
+    assert!(matches!(
+        Viewer::connect_stills(&client, &agent, relay_only()).await,
+        Err(ConnectError::Denied)
+    ));
+    let viewer = Viewer::connect(&client, winner, relay_only(), config)
+        .await
+        .unwrap();
+    viewer.request_control(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while !viewer.status().controlling
+            || guests
+                .iter()
+                .any(|g| g.status().access.is_none_or(|a| a.phase != Phase::Owner))
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(host.status().viewers.len(), 4);
+    assert!(
+        guests
+            .iter()
+            .all(|viewer| viewer.view().agent_activity.is_none())
+    );
+    assert!(host.issue_invitation(Role::Agent).is_err());
+    let released = Viewer::manage(
+        &client,
+        winner,
+        relay_only(),
+        Command {
+            action: Manage::Release,
+            expected: applied.access.revision,
+            request: 18,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(released.outcome, Outcome::Applied);
+    let next = host.issue_invitation(Role::Agent).unwrap();
+    assert_ne!(next.encode(), agent.encode());
+
+    // The OS refuses a release. A second agent cannot start and no
+    // owner can type until the claimant explicitly acknowledges cleanup.
+    let mut native = machine.computer.invitation().clone();
+    native.token = next.token_text();
+    let second = Driver::new(client.clone(), relay_only(), Some(native), None).unwrap();
+    second
+        .remote()
+        .unwrap()
+        .call::<InputReply>(
+            &Request::Input(InputRequest {
+                actions: vec![Action::Button {
+                    button: MouseButton::Left,
+                    down: true,
+                }],
+            }),
+            &[],
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+    machine.seen.secure.store(true, Ordering::Release);
+    let revision = Viewer::manage(&client, winner, relay_only(), current)
+        .await
+        .unwrap()
+        .access
+        .revision;
+    let claim = Command {
+        action: Manage::TakeOver,
+        expected: revision,
+        request: 19,
+    };
+    let failed = Viewer::manage(&client, winner, relay_only(), claim)
+        .await
+        .unwrap();
+    assert_eq!(failed.outcome, Outcome::Unconfirmed);
+    assert!(!failed.access.controls());
+    assert!(host.issue_invitation(Role::Agent).is_err());
+    let ack = Command {
+        action: Manage::Release,
+        expected: failed.access.revision,
+        request: 20,
+    };
+    let recovered = Viewer::manage(&client, winner, relay_only(), ack)
+        .await
+        .unwrap();
+    assert_eq!(recovered.access.phase, Phase::Watching);
+    assert_eq!(
+        Viewer::manage(&client, winner, relay_only(), claim)
+            .await
+            .unwrap()
+            .outcome,
+        Outcome::Unconfirmed
+    );
+    assert!(host.issue_invitation(Role::Agent).is_ok());
+    second.close().await;
+    driver.close().await;
+    viewer.stop().await.unwrap();
+    for guest in guests {
+        guest.stop().await.unwrap();
+    }
+    machine.stop().await;
+}
+
+/// The human's first real event interrupts the other GUI lane. The
+/// same connections survive, but old coordinates and unfinished input
+/// never do. Focus loss, a secure screen and owner departure close a turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn shared_input_requires_a_new_turn_and_a_new_picture() {
+    use pb_mapper_computer_proto::{Captured, InputReply, Request};
+    use pb_mapper_desktop_proto::{
+        VideoCodec,
+        access::{Action as Manage, Command, Outcome, PauseReason, Role},
+    };
+    use pb_mapper_desktop_viewer::{Pull, Viewer, ViewerConfig};
+
+    let machine = with_identity(
+        "computer-shared",
+        Vec::new(),
+        HostIdentity::generate_paired().unwrap(),
+    )
+    .await;
+    let client = Client::from_credential(
+        machine._relay.addr().to_string(),
+        admin_credential(),
+        true,
+        None,
+    );
+    let owner = machine.desktop.issue_invitation(Role::Owner).unwrap();
+    let agent = machine.desktop.issue_invitation(Role::Agent).unwrap();
+    let viewer = Viewer::connect(
+        &client,
+        &owner,
+        relay_only(),
+        ViewerConfig::new(vec![VideoCodec::Jpeg]),
+    )
+    .await
+    .unwrap();
+    let sink = viewer.video_sink().attach().unwrap();
+    let video = tokio::task::spawn_blocking(move || {
+        loop {
+            match sink.next(Duration::from_millis(200), 4 << 20) {
+                Pull::Unit(unit) => {
+                    sink.presented(unit.generation, unit.frame_id);
+                }
+                Pull::Closed => break,
+                _ => {}
+            }
+        }
+    });
+    let mut native = machine.computer.invitation().clone();
+    native.token = agent.token_text();
+    native.desktop = Some(agent.encode());
+    let driver = Arc::new(Driver::new(client.clone(), relay_only(), Some(native), None).unwrap());
+    let mut changes = viewer.watch(Duration::from_millis(25));
+    let manage = async |action, expected| {
+        let receipt = Viewer::manage(
+            &client,
+            &owner,
+            relay_only(),
+            Command {
+                action,
+                expected,
+                request: expected,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(receipt.outcome, Outcome::Applied, "{receipt:?}");
+        receipt.access.revision
+    };
+    let paused = |reason| {
+        move |s: &pb_mapper_desktop_viewer::ViewerStatus| {
+            s.access
+                .and_then(|a| a.collaboration)
+                .is_some_and(|c| c.paused == Some(reason) && !c.draining)
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(25), async {
+        let revision = changes
+            .wait_for(|s| s.fresh && s.access.is_some())
+            .await
+            .unwrap()
+            .access
+            .unwrap()
+            .revision;
+        // Hidden owners cannot start supervised input via a separate
+        // management connection. Resume video before authorizing a turn.
+        viewer.pause();
+        while !machine.desktop.status().viewer.is_some_and(|v| v.paused) {
+            tokio::task::yield_now().await;
+        }
+        let hidden = Viewer::manage(
+            &client,
+            &owner,
+            relay_only(),
+            Command {
+                action: Manage::Share { seconds: 120 },
+                expected: revision,
+                request: 67,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(hidden.outcome, Outcome::Conflict);
+        viewer.resume();
+        drop(changes.wait_for(|s| s.fresh).await.unwrap());
+        let shared = manage(Manage::Share { seconds: 120 }, revision).await;
+        drop(
+            changes
+                .wait_for(|s| {
+                    s.access
+                        .is_some_and(|a| a.revision == shared && a.controls())
+                })
+                .await
+                .unwrap(),
+        );
+        viewer.request_control(true).unwrap();
+        drop(
+            changes
+                .wait_for(|s| s.fresh && s.controlling)
+                .await
+                .unwrap(),
+        );
+        let before = driver
+            .screenshot(Default::default(), Via::Native)
+            .await
+            .unwrap();
+        let (captured, _) = driver
+            .remote()
+            .unwrap()
+            .call::<Captured>(
+                &Request::Screenshot(Default::default()),
+                &[],
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+        let pending = driver.clone();
+        let press = |down| Action::Button {
+            button: MouseButton::Left,
+            down,
+        };
+        let typing = tokio::spawn(async move {
+            pending
+                .remote()
+                .unwrap()
+                .call::<InputReply>(
+                    &Request::InputAt {
+                        target: captured.target.unwrap(),
+                        input: InputRequest {
+                            actions: vec![
+                                press(true),
+                                Action::Wait { ms: 10_000 },
+                                Action::Type {
+                                    text: "never append this".into(),
+                                },
+                            ],
+                        },
+                    },
+                    &[],
+                    Duration::from_secs(15),
+                )
+                .await
+        });
+        while machine.seen.actions.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        viewer
+            .input(viewer.view().generation, &[Input::Move { x: 411, y: 202 }])
+            .unwrap();
+        let paused_at = changes
+            .wait_for(paused(PauseReason::Input))
+            .await
+            .unwrap()
+            .access
+            .unwrap()
+            .revision;
+        assert!(typing.await.unwrap().is_err());
+        assert_eq!(
+            *machine.seen.actions.lock().unwrap(),
+            [press(true), press(false)]
+        );
+        while !machine
+            .desktop_input
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|i| matches!(i, Input::Move { x: 411, y: 202 }))
+        {
+            tokio::task::yield_now().await;
+        }
+        let click = async |id| {
+            driver
+                .click(
+                    Target::Pixel { x: 20.0, y: 10.0 },
+                    MouseButton::Left,
+                    1,
+                    Some(id),
+                )
+                .await
+        };
+        assert_eq!(
+            click(before.capture).await.unwrap_err().kind,
+            FailureKind::ControlDenied
+        );
+        manage(Manage::Resume, paused_at).await;
+        assert_eq!(
+            click(before.capture).await.unwrap_err().kind,
+            FailureKind::Stale
+        );
+        let fresh = driver
+            .screenshot(Default::default(), Via::Native)
+            .await
+            .unwrap();
+        click(fresh.capture).await.unwrap();
+        machine.seen.focus_changed.store(true, Ordering::Release);
+        assert_eq!(
+            click(fresh.capture).await.unwrap_err().kind,
+            FailureKind::Stale
+        );
+        assert_eq!(machine.seen.actions.lock().unwrap().len(), 3);
+        let focus = changes
+            .wait_for(paused(PauseReason::Focus))
+            .await
+            .unwrap()
+            .access
+            .unwrap()
+            .revision;
+        manage(Manage::Resume, focus).await;
+        machine.seen.secure.store(true, Ordering::Release);
+        assert_eq!(
+            driver
+                .screenshot(Default::default(), Via::Native)
+                .await
+                .unwrap_err()
+                .kind,
+            FailureKind::SecureDesktop
+        );
+        let secure = changes
+            .wait_for(paused(PauseReason::SecureDesktop))
+            .await
+            .unwrap()
+            .access
+            .unwrap()
+            .revision;
+        machine.seen.secure.store(false, Ordering::Release);
+        manage(Manage::Share { seconds: 1 }, secure).await;
+        let expired = changes
+            .wait_for(paused(PauseReason::Expired))
+            .await
+            .unwrap()
+            .access
+            .unwrap()
+            .revision;
+        manage(Manage::Share { seconds: 120 }, expired).await;
+        // The other input lane is in a modified drag when the owner
+        // leaves. Both the key and the button must be released.
+        let stills = Viewer::connect_stills(&client, &agent, relay_only())
+            .await
+            .unwrap();
+        let frames = stills.video_sink().attach().unwrap();
+        let mut events = stills.watch(Duration::from_millis(25));
+        stills.request_control(true).unwrap();
+        drop(events.wait_for(|s| s.controlling).await.unwrap());
+        stills.request_still().unwrap();
+        let Pull::Unit(frame) = frames.next(Duration::from_secs(5), 4 << 20) else {
+            panic!("missing still")
+        };
+        assert!(frames.presented(frame.generation, frame.frame_id));
+        drop(events.wait_for(|s| s.controlling && s.fresh).await.unwrap());
+        stills
+            .input(
+                frame.generation,
+                &[
+                    Input::Move { x: 40, y: 70 },
+                    Input::Key {
+                        key: pb_mapper_desktop_host::Key::Shift,
+                        down: true,
+                    },
+                    Input::Button {
+                        button: pb_mapper_desktop_host::Button::Left,
+                        down: true,
+                        drag_start: true,
+                    },
+                    Input::Move { x: 400, y: 240 },
+                ],
+            )
+            .unwrap();
+        while machine.seen.desktop_pressed.load(Ordering::Acquire) != 3 {
+            tokio::task::yield_now().await;
+        }
+        viewer.stop().await.unwrap();
+        video.await.unwrap();
+        let guest = Viewer::connect(
+            &client,
+            machine.desktop.invitation(),
+            relay_only(),
+            ViewerConfig::new(vec![VideoCodec::Jpeg]),
+        )
+        .await
+        .unwrap();
+        let mut observe = guest.watch(Duration::from_millis(25));
+        drop(
+            observe
+                .wait_for(paused(PauseReason::Disconnected))
+                .await
+                .unwrap(),
+        );
+        assert_eq!(
+            driver.keys("enter".into()).await.unwrap_err().kind,
+            FailureKind::ControlDenied
+        );
+        assert_eq!(machine.seen.desktop_pressed.load(Ordering::Acquire), 0);
+        stills.stop().await.unwrap();
+        guest.stop().await.unwrap();
+    })
+    .await
+    .unwrap();
+    driver.close().await;
+    machine.stop().await;
+}

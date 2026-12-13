@@ -253,6 +253,12 @@ impl WinDesktop {
 }
 impl Desktop for WinDesktop {
     type Scope = DpiScope;
+    fn focus_marker(&self) -> Option<u64> {
+        // SAFETY: this call takes no arguments and borrows a window
+        // handle that is compared only as an opaque identity.
+        let window = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+        (!window.0.is_null()).then_some(window.0 as usize as u64)
+    }
     fn scope(&self) -> DpiScope {
         DpiScope::enter()
     }
