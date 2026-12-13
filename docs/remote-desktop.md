@@ -5958,7 +5958,8 @@ routing; QUIC carrier and independent cross-network UI acceptance remain separat
 | Pre-login boot, SAS, control across user switching | Unsupported; service waits for its approved owner's login |
 | Rotated displays on a Windows host | Turned upright by the video processor where it has the rotation cap; each angle upright, clicks landing where aimed, the converter's ignored GPU test and a GPU without the cap outstanding on a device |
 | Linux hosts, macOS before 12.3, Android before 11, Windows hosts without Media Foundation | Unsupported |
-| Audio, clipboard, file transfer, recording, multiple viewers | Not implemented |
+| Concurrent viewing | Four seats, including still viewers. See [operator cursors](#operator-cursors) for the separate control limits. |
+| Desktop audio, clipboard, file transfer and recording | Not implemented |
 
 Background operation follows each platform's own constraints. Linux needs its
 own host capture/input backend and user-session service integration. macOS

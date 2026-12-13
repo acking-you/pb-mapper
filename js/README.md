@@ -41,7 +41,10 @@ await reg.stop();
 
 ## Computer use
 
-Use the local gateway in the app or `pb-mapper-computer gateway`. The
+Use the local gateway in the app or install it separately with
+`cargo install pb-mapper-computer-cli --locked`. Run `pb-mapper-computer gateway`
+with `PB_MAPPER_SERVER`, `MSG_HEADER_KEY` and the comma-separated invitations
+in `PB_MAPPER_GATEWAY_COMPUTERS`. Keep secrets out of command arguments. The
 `pb-mapper/computer` entry point connects only to 127.0.0.1. It works
 independently of the native addon. Pass the gateway token as a secret.
 Owner invitations stay with the person operating the viewer.

@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Install the standalone local gateway with `cargo install pb-mapper-computer-cli --locked` and run `pb-mapper-computer gateway`.
+
 - Render transparent pointer overlays locally with the Rust or Node SDK. Choose whether to show your own pointer, labels, coordinates and action hints. Full-display pictures include the display ID.
 
 - Manage operators and save limits in the app, including Windows background sharing. Identify each person and agent by colour, number and pointer. The computer CLI applies the same limits across native and desktop control. Update the Windows helper in the app to use protocol 17.

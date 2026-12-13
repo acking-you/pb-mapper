@@ -114,7 +114,11 @@ Fetch and follow instructions from https://raw.githubusercontent.com/acking-you/
 
 **在你自己的应用里：** `pb-mapper = { version = "0.18", features = ["desktop"] }` 提供主机、交给你自己解码器的编码画面、输入、状态流（`Host::watch`、`Viewer::watch`）、让查看端保持连接的 `supervisor::Supervisor`，以及让主机的邀请在重启后依然有效的 `trust::TrustFile`。`cargo run -p pb-mapper --features desktop --example desktop_loopback` 在任意系统上于一个进程内跑起 relay、主机和查看端。API 与解码方法见 SDK 的 [Remote desktop 一节](crates/pb-mapper/README.md#remote-desktop)，辅助服务、视频管线与实测数据见 [docs/remote-desktop.md](docs/remote-desktop.md)（英文）。
 
-暂不支持：Linux、iPhone 或 iPad 作主机、共享 Mac 的锁屏、音频、剪贴板、文件传输，以及同时多个查看端。补齐主机正是通向「每台设备」的路：每种主机只是接在现有接口后面的一个后端，[Platforms](docs/remote-desktop.md#platforms)（英文）一节就是给 Linux 写后端的指南。Android 主机还没有在真机上运行过，它的[真机验收](scripts/test/android-host-acceptance.md)（英文）尚未完成；辅助服务在 Windows 默认安全桌面策略下的 UAC 验收，以及锁屏时输入密码的验收，也都还未完成。
+同一块屏幕最多可供四人观看。Agent 按需取图与真人观看 H.264 或 H.265 视频可以共存，加入顺序不限。
+应用默认仅观看。在「操作成员与人数上限」中分别设置总人数、真人和 Agent 上限，为每位 Agent 签发单独的邀请。
+[共同操作](docs/computer-use.zh-CN.md#操控人数和多-agent-指针)时能看到各个指针的位置、身份和编号。
+
+暂不支持 Linux、iPhone 或 iPad 作主机、共享 Mac 的锁屏、桌面音频、剪贴板和文件传输。补齐主机正是通向「每台设备」的路：每种主机只是接在现有接口后面的一个后端，[Platforms](docs/remote-desktop.md#platforms)（英文）一节就是给 Linux 写后端的指南。Android 主机还没有在真机上运行过，它的[真机验收](scripts/test/android-host-acceptance.md)（英文）尚未完成；辅助服务在 Windows 默认安全桌面策略下的 UAC 验收，以及锁屏时输入密码的验收，也都还未完成。
 
 ## SDK
 
@@ -122,6 +126,8 @@ Rust 的 [`computer-use`](crates/pb-mapper/README.md#computer-use) 功能提供�
 所有者与 Agent 分角色邀请、截图与操作、会话路径查询和接管。加上
 `computer-gateway` 可嵌入本机 REST 和 MCP 服务。
 [Node.js 和 Bun](js/README.md#computer-use) 可从 `pb-mapper/computer` 导入本机网关客户端。
+两套 SDK 都能设置操控人数、签发和撤销 Agent 邀请，以及在本地渲染 SVG 指针图层。
+网关可用应用内的版本，或用 `cargo install pb-mapper-computer-cli --locked` 单独安装。
 详见[电脑操控指南](docs/computer-use.zh-CN.md#sdk)。
 
 CLI、应用和 Node 包跑的是同一个 Rust 客户端。在你自己的程序里：

@@ -212,8 +212,15 @@ The API and how to decode are in the SDK's
 helper, the video pipeline and measurements are in
 [docs/remote-desktop.md](docs/remote-desktop.md).
 
-Not yet: hosts on Linux, iPhones or iPads, a Mac's lock screen, audio,
-clipboard, file transfer, and more than one viewer at a time. The hosts are
+Up to four viewers can share the display. A one-shot picture for an
+agent can coexist with live H.264 or H.265 video in either join order.
+The app opens in view mode. Set combined, human and agent limits under
+**Operators and limits** and issue a separate invitation to each agent.
+[Shared control](docs/remote-desktop.md#operator-cursors) shows each
+operator's last position, role and number.
+
+Linux, iPhones and iPads cannot host a desktop yet. Sharing a Mac's lock
+screen, desktop audio, clipboard and file transfer are pending. The hosts are
 the way to every device: each is one backend behind a seam that already
 exists, and [Platforms](docs/remote-desktop.md#platforms) is the guide to
 writing the one for Linux. The Android host has run on an emulator in CI and on no phone yet; its
@@ -229,7 +236,10 @@ in Rust. Host a desktop, issue separate agent and owner invitations, drive
 the agent, inspect the live paths and take over. The optional
 `computer-gateway` feature adds the local REST and MCP servers.
 [Node.js and Bun](js/README.md#computer-use) can import
-`pb-mapper/computer` to work through a local gateway.
+`pb-mapper/computer` to work through a local gateway. Both SDKs support
+device limits, agent invitations, revocation and local SVG cursor layers.
+Run the gateway in the app or install the [standalone gateway](crates/pb-mapper-computer-cli/README.md)
+with `cargo install pb-mapper-computer-cli --locked`.
 
 The CLI, the app and the Node package all run the same Rust client. In your
 own program:

@@ -239,7 +239,8 @@ jobs:
             crates/pb-mapper-computer-mcp \
             crates/pb-mapper-computer-gateway \
             crates/pb-mapper \
-            crates/pb-mapper-cli
+            crates/pb-mapper-cli \
+            crates/pb-mapper-computer-cli
 
   publish-node:
     name: Publish Node SDK to npm

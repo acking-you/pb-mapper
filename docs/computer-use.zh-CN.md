@@ -295,6 +295,10 @@ Agent 须重新取图。选择「交给 Agent 独立操作」会结束共同操�
 
 ## 使用
 
+应用内置网关。也可以单独运行 `cargo install pb-mapper-computer-cli --locked`，
+安装 `pb-mapper-computer`，其中包括 `gateway` 和 `mcp`。
+中继程序仍由 `pb-mapper-cli` 单独提供。
+
 被操作的机器（macOS 或 Windows，需在用户的交互会话中运行）：
 
 ```sh
@@ -613,4 +617,4 @@ macOS 27.0，Apple M6，debug 构建，本机 relay（`--relay-only`），同一
    `would_be_silently_dropped` 矩阵选择。
 5. 控件树增量（`since`）与 `run_steps` 批处理，减少模型往返。
 6. Windows 控制端的文字识别（`Windows.Media.Ocr`）。
-7. 发布：把 `pb-mapper-computer` 加入发布流水线与安装脚本。
+7. 预编译的 `pb-mapper-computer` 二进制归档和安装脚本。
