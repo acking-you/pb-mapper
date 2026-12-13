@@ -41,9 +41,9 @@ use pb_mapper_android_bridge::calls::{CallError, CallErrorKind, Calls};
 use pb_mapper_android_bridge::capture::{Capture, Still};
 use pb_mapper_computer_backend::{BackendInfo, ComputerBackend, Picture, plan_capture};
 use pb_mapper_computer_proto::{
-    CaptureMeta, DisplayInfo, Failure, FailureKind, FocusRequest, ImageFormat, InputRequest,
-    LaunchReply, LaunchRequest, Outcome, Permissions, Point, Rect, ScreenshotRequest, UiActReply,
-    UiActRequest, UiTree, UiTreeRequest, WindowInfo, WindowsRequest,
+    Action, CaptureMeta, DisplayInfo, Failure, FailureKind, FocusRequest, ImageFormat,
+    InputRequest, LaunchReply, LaunchRequest, Outcome, Permissions, Point, Rect, ScreenshotRequest,
+    UiActReply, UiActRequest, UiTree, UiTreeRequest, WindowInfo, WindowsRequest,
 };
 use serde::de::DeserializeOwned;
 use std::sync::Arc;
@@ -308,6 +308,7 @@ impl AndroidComputer {
         request: &InputRequest,
         mut check: impl FnMut(&mut Self) -> Result<(), Failure>,
         while_waiting: impl Fn() -> Result<(), Failure>,
+        mut accepted: impl FnMut(&mut Self, &Action),
     ) -> Result<u32, Failure> {
         let geometry = geometry(&self.device()?)?;
         self.input_size = Some((geometry.width as u32, geometry.height as u32));
@@ -317,7 +318,7 @@ impl AndroidComputer {
         let mut applied = false;
         let run = || -> Result<u32, Failure> {
             let mut performed = 0;
-            for action in planned {
+            for (action, original) in planned.into_iter().zip(&request.actions) {
                 check(self)?;
                 for (index, step) in action.steps.iter().enumerate() {
                     if index != 0 {
@@ -343,6 +344,7 @@ impl AndroidComputer {
                 // Only now: an action that failed left the finger where the one
                 // before it did.
                 self.pointer = action.pointer;
+                accepted(self, original);
                 performed += 1;
             }
             Ok(performed)
@@ -464,7 +466,7 @@ impl ComputerBackend for AndroidComputer {
     }
 
     fn input(&mut self, request: &InputRequest) -> Result<u32, Failure> {
-        self.run_plan(request, |_| Ok(()), || Ok(()))
+        self.run_plan(request, |_| Ok(()), || Ok(()), |_, _| {})
     }
 
     fn planned_input(
@@ -472,8 +474,9 @@ impl ComputerBackend for AndroidComputer {
         request: &InputRequest,
         check: impl FnMut(&mut Self) -> Result<(), Failure>,
         while_waiting: impl Fn() -> Result<(), Failure>,
+        accepted: impl FnMut(&mut Self, &Action),
     ) -> Option<Result<u32, Failure>> {
-        Some(self.run_plan(request, check, while_waiting))
+        Some(self.run_plan(request, check, while_waiting, accepted))
     }
 
     fn windows(&mut self, request: &WindowsRequest) -> Result<Vec<WindowInfo>, Failure> {
@@ -676,17 +679,32 @@ mod tests {
         assert_eq!(windows[0].app, "Settings");
 
         seen.lock().unwrap().clear();
+        // A complete planned gesture reports its pointer to the shared
+        // roster even when the batch ends on a different kind of input.
+        let batch = InputRequest {
+            actions: vec![
+                click(100.0, 200.0),
+                Action::Move {
+                    at: Point::new(320.0, 470.0),
+                },
+                Action::Keys {
+                    chord: "back".into(),
+                },
+                Action::Wait { ms: 1 },
+            ],
+        };
+        let mut accepted = Vec::new();
         let performed = computer
-            .input(&InputRequest {
-                actions: vec![
-                    click(100.0, 200.0),
-                    Action::Keys {
-                        chord: "back".into(),
-                    },
-                ],
-            })
+            .planned_input(
+                &batch,
+                |_| Ok(()),
+                || Ok(()),
+                |_, action| accepted.push(action.clone()),
+            )
+            .unwrap()
             .unwrap();
-        assert_eq!(performed, 2);
+        assert_eq!(performed as usize, batch.actions.len());
+        assert_eq!(accepted, batch.actions);
         assert_eq!(ops(&seen), ["info", "gesture", "global"]);
 
         // A tree's ids reach its nodes' actions; a press is a click.

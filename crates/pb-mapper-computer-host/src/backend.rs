@@ -689,8 +689,19 @@ impl GuiScope {
                 check()
             },
             check,
+            |backend, action| {
+                if let Some(activity) = self.record(backend, action) {
+                    feedback = Some(activity);
+                }
+            },
         ) {
-            return self.applied(backend, &request, result?, performed);
+            if result? as usize != request.actions.len() {
+                return Err(Failure::new(
+                    FailureKind::Partial,
+                    "input stopped before the whole batch completed",
+                ));
+            }
+            return self.applied(performed, feedback);
         }
         let mut applied = false;
         let run = || -> Result<(), Failure> {
@@ -768,6 +779,10 @@ impl GuiScope {
             }
             return Err(failure);
         }
+        self.applied(performed, feedback)
+    }
+
+    fn applied(&self, performed: u32, feedback: Option<Activity>) -> Result<Reply, Failure> {
         Reply::ok(&Observed {
             access: self.permit.as_ref().map(Permit::access),
             reply: InputReply { performed },
@@ -810,33 +825,6 @@ impl GuiScope {
             access: self.permit.as_ref().map(Permit::access),
             reply,
             agent_activity: Some(self.publish(kind, None)),
-        })
-    }
-
-    fn applied(
-        &self,
-        backend: &mut impl ComputerBackend,
-        request: &InputRequest,
-        applied: u32,
-        performed: u32,
-    ) -> Result<Reply, Failure> {
-        if applied as usize != request.actions.len() {
-            return Err(Failure::new(
-                FailureKind::Partial,
-                "input stopped before the whole batch completed",
-            ));
-        }
-        let agent_activity = request
-            .actions
-            .iter()
-            .take(applied as usize)
-            .rev()
-            .take_while(|a| !matches!(a, Action::Wait { .. }))
-            .find_map(|a| self.record(backend, a));
-        Reply::ok(&Observed {
-            access: self.permit.as_ref().map(Permit::access),
-            reply: InputReply { performed },
-            agent_activity,
         })
     }
 

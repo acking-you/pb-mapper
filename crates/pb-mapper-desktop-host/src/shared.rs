@@ -134,7 +134,7 @@ pub(crate) fn room_info<'a>(
 
 impl SessionShared {
     pub fn sync_presence(&self, installed: Option<bool>) {
-        let Some(permit) = self.access.as_ref().filter(|_| self.collaboration) else {
+        let Some(permit) = self.access.as_ref() else {
             return;
         };
         let mut supervision = self.supervision.lock();
@@ -145,9 +145,13 @@ impl SessionShared {
             && !self.targets.paused.load(Ordering::Acquire)
             && !self.cancel.is_cancelled()
         {
-            supervision
-                .watching
-                .get_or_insert_with(|| permit.presence());
+            supervision.watching.get_or_insert_with(|| {
+                if self.collaboration {
+                    permit.presence()
+                } else {
+                    permit.scoped_presence()
+                }
+            });
         } else {
             supervision.watching = None;
         }

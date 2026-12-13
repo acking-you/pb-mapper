@@ -65,6 +65,7 @@ struct Grant {
     active: AtomicU32,
     viewers: AtomicU32,
     watching: AtomicU32,
+    scoped: AtomicU32,
     native: AtomicU32,
     require_target: AtomicBool,
     uncertain: AtomicBool,
@@ -84,6 +85,7 @@ impl Grant {
             active: AtomicU32::new(0),
             viewers: AtomicU32::new(0),
             watching: AtomicU32::new(0),
+            scoped: AtomicU32::new(0),
             native: AtomicU32::new(0),
             require_target: AtomicBool::new(false),
             uncertain: AtomicBool::new(false),
@@ -109,7 +111,9 @@ impl Grant {
     fn sync_presence(&self, operators: &Operators) {
         operators.connected(
             self.id,
-            self.native.load(Ordering::Acquire) != 0 || self.watching.load(Ordering::Acquire) != 0,
+            self.native.load(Ordering::Acquire) != 0
+                || self.watching.load(Ordering::Acquire) != 0
+                || self.scoped.load(Ordering::Acquire) != 0,
         );
     }
 
@@ -773,12 +777,18 @@ impl Drop for Writing {
 
 /// Only a primary actually installed on the GUI thread can sponsor a
 /// shared session. Management connections and idle standbys never count.
-pub struct Presence(Permit);
+pub struct Presence {
+    permit: Permit,
+    scoped_only: bool,
+}
 
 impl Drop for Presence {
     fn drop(&mut self) {
-        let permit = &self.0;
-        let last = if permit.0.channel == Channel::Native {
+        let permit = &self.permit;
+        let last = if self.scoped_only {
+            permit.0.grant.scoped.fetch_sub(1, Ordering::AcqRel);
+            false
+        } else if permit.0.channel == Channel::Native {
             permit.0.grant.native.fetch_sub(1, Ordering::AcqRel) == 1
         } else {
             permit.0.grant.watching.fetch_sub(1, Ordering::AcqRel) == 1
@@ -827,7 +837,21 @@ impl Permit {
             self.0.grant.watching.fetch_add(1, Ordering::AcqRel);
         }
         self.sync_presence();
-        Presence(self.clone())
+        Presence {
+            permit: self.clone(),
+            scoped_only: false,
+        }
+    }
+
+    /// An older installed primary can move a pointer and appear online.
+    /// It cannot supervise a shared turn or keep one alive on its own.
+    pub fn scoped_presence(&self) -> Presence {
+        self.0.grant.scoped.fetch_add(1, Ordering::AcqRel);
+        self.sync_presence();
+        Presence {
+            permit: self.clone(),
+            scoped_only: true,
+        }
     }
 
     fn sync_presence(&self) {

@@ -12,9 +12,9 @@ pub use picture::{CapturePlan, MAX_IMAGE, plan_capture};
 pub use unsupported::Unsupported;
 
 use pb_mapper_computer_proto::{
-    CaptureMeta, DisplayInfo, Failure, FocusRequest, ImageFormat, InputRequest, LaunchReply,
-    LaunchRequest, Permissions, ScreenshotRequest, UiActReply, UiActRequest, UiTree, UiTreeRequest,
-    WindowInfo, WindowsRequest,
+    Action, CaptureMeta, DisplayInfo, Failure, FocusRequest, ImageFormat, InputRequest,
+    LaunchReply, LaunchRequest, Permissions, ScreenshotRequest, UiActReply, UiActRequest, UiTree,
+    UiTreeRequest, WindowInfo, WindowsRequest,
 };
 
 /// An encoded screenshot and where it sits on screen.
@@ -64,12 +64,15 @@ pub trait ComputerBackend: 'static {
     fn screenshot(&mut self, request: &ScreenshotRequest) -> Result<Picture, Failure>;
     /// Backends that must plan a whole gesture before starting any of
     /// it can execute that plan here. Check the target before each
-    /// independent delivery. Other backends use the host's input steps.
+    /// independent delivery. Call `accepted` after each action completes,
+    /// before advancing to the next step, even when a later step can fail.
+    /// Other backends use the host's input steps.
     fn planned_input(
         &mut self,
         _request: &InputRequest,
         _check: impl FnMut(&mut Self) -> Result<(), Failure>,
         _while_waiting: impl Fn() -> Result<(), Failure>,
+        _accepted: impl FnMut(&mut Self, &Action),
     ) -> Option<Result<u32, Failure>>
     where
         Self: Sized,
