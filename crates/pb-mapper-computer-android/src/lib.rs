@@ -307,6 +307,7 @@ impl AndroidComputer {
         &mut self,
         request: &InputRequest,
         mut check: impl FnMut(&mut Self) -> Result<(), Failure>,
+        while_waiting: impl Fn() -> Result<(), Failure>,
     ) -> Result<u32, Failure> {
         let geometry = geometry(&self.device()?)?;
         self.input_size = Some((geometry.width as u32, geometry.height as u32));
@@ -325,7 +326,15 @@ impl AndroidComputer {
                         let extra = Duration::from_millis(step.duration_ms());
                         self.ask::<Done>(call, extra)?;
                     }
-                    Step::Wait(ms) => std::thread::sleep(Duration::from_millis(u64::from(*ms))),
+                    Step::Wait(ms) => {
+                        let mut left = *ms;
+                        while left > 0 {
+                            while_waiting()?;
+                            let slice = left.min(25);
+                            std::thread::sleep(Duration::from_millis(u64::from(slice)));
+                            left -= slice;
+                        }
+                    }
                 }
             }
             // Only now: an action that failed left the finger where the one
@@ -441,15 +450,16 @@ impl ComputerBackend for AndroidComputer {
     }
 
     fn input(&mut self, request: &InputRequest) -> Result<u32, Failure> {
-        self.run_plan(request, |_| Ok(()))
+        self.run_plan(request, |_| Ok(()), || Ok(()))
     }
 
     fn planned_input(
         &mut self,
         request: &InputRequest,
         check: impl FnMut(&mut Self) -> Result<(), Failure>,
+        while_waiting: impl Fn() -> Result<(), Failure>,
     ) -> Option<Result<u32, Failure>> {
-        Some(self.run_plan(request, check))
+        Some(self.run_plan(request, check, while_waiting))
     }
 
     fn windows(&mut self, request: &WindowsRequest) -> Result<Vec<WindowInfo>, Failure> {

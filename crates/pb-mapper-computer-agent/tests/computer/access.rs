@@ -401,6 +401,27 @@ async fn shared_input_requires_a_new_turn_and_a_new_picture() {
             .access
             .unwrap()
             .revision;
+        // Hidden owners cannot start supervised input via a separate
+        // management connection. Resume video before authorizing a turn.
+        viewer.pause();
+        while !machine.desktop.status().viewer.is_some_and(|v| v.paused) {
+            tokio::task::yield_now().await;
+        }
+        let hidden = Viewer::manage(
+            &client,
+            &owner,
+            relay_only(),
+            Command {
+                action: Manage::Share { seconds: 120 },
+                expected: revision,
+                request: 67,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(hidden.outcome, Outcome::Conflict);
+        viewer.resume();
+        drop(changes.wait_for(|s| s.fresh).await.unwrap());
         let shared = manage(Manage::Share { seconds: 120 }, revision).await;
         drop(
             changes

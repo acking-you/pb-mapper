@@ -409,13 +409,18 @@ impl Session {
 
     fn store_targets(&self, values: TargetValues) -> bool {
         let targets = &self.shared.targets;
+        let visibility_changed =
+            targets.paused.swap(values.paused, Ordering::AcqRel) != values.paused;
+        if visibility_changed {
+            self.shared.sync_presence(None);
+        }
         (targets.pace_fps.swap(values.pace_fps, Ordering::AcqRel) != values.pace_fps)
             | (targets
                 .encoder_bps
                 .swap(values.encoder_bps, Ordering::AcqRel)
                 != values.encoder_bps)
             | (targets.min_fps.swap(values.min_fps, Ordering::AcqRel) != values.min_fps)
-            | (targets.paused.swap(values.paused, Ordering::AcqRel) != values.paused)
+            | visibility_changed
     }
 
     /// The QoS tick: the rate-model latch, unresponsiveness, startup expiry

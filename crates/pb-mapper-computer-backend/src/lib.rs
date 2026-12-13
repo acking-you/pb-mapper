@@ -69,6 +69,7 @@ pub trait ComputerBackend: 'static {
         &mut self,
         _request: &InputRequest,
         _check: impl FnMut(&mut Self) -> Result<(), Failure>,
+        _while_waiting: impl Fn() -> Result<(), Failure>,
     ) -> Option<Result<u32, Failure>>
     where
         Self: Sized,

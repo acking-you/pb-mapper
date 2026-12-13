@@ -55,7 +55,16 @@ impl Policy {
     }
 }
 
+/// Both the GUI thread installing a primary and the receiver changing
+/// its pause state contribute to one presence. A standby never watches.
+#[derive(Default)]
+struct Supervision {
+    installed: bool,
+    watching: Option<pb_mapper_desktop_access::Presence>,
+}
+
 pub(crate) struct SessionShared {
+    supervision: parking_lot::Mutex<Supervision>,
     /// Session start, for the host status's `since_ms`.
     pub epoch: Instant,
     pub offered: crate::protocol::Codecs,
@@ -115,6 +124,26 @@ pub(crate) fn room_info<'a>(
 }
 
 impl SessionShared {
+    pub fn sync_presence(&self, installed: Option<bool>) {
+        let Some(permit) = self.access.as_ref().filter(|_| self.collaboration) else {
+            return;
+        };
+        let mut supervision = self.supervision.lock();
+        if let Some(installed) = installed {
+            supervision.installed = installed;
+        }
+        if supervision.installed
+            && !self.targets.paused.load(Ordering::Acquire)
+            && !self.cancel.is_cancelled()
+        {
+            supervision
+                .watching
+                .get_or_insert_with(|| permit.presence());
+        } else {
+            supervision.watching = None;
+        }
+    }
+
     pub fn enqueue(&self, command: LaneCommand) -> bool {
         let mut revision = 0;
         if let Some(permit) = &self.access {
@@ -245,6 +274,7 @@ impl SessionShared {
             access: None,
             scoped: false,
             collaboration: false,
+            supervision: Default::default(),
             auth: parking_lot::Mutex::new(AuthLedger::new(EngineState::FIRST_GENERATION)),
             lane: InputLane::new(wake.clone()),
             outgoing: Outgoing::new(),

@@ -9,7 +9,6 @@ pub(super) struct ViewerSlot {
     pub color: PeerColor,
     pub shared: Arc<SessionShared>,
     pub writing: Option<pb_mapper_desktop_access::Writing>,
-    _presence: Option<pb_mapper_desktop_access::Presence>,
     pub limits: VideoLimits,
     pub cursor_shapes: bool,
     pub peer_cursors: bool,
@@ -43,6 +42,12 @@ pub(super) struct ViewerSlot {
     pub activity_seq: u64,
     pub notice_serial: u64,
     pub notice_until: Option<Instant>,
+}
+
+impl Drop for ViewerSlot {
+    fn drop(&mut self) {
+        self.shared.sync_presence(Some(false));
+    }
 }
 
 impl<B: Backend, K: Clock> Engine<B, K> {
@@ -137,16 +142,11 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                 // resume asks for one.
                 let paused = cfg.shared.targets.paused.load(Ordering::Acquire);
                 let starts_video = !paused && !cfg.shared.stills;
+                cfg.shared.sync_presence(Some(true));
                 self.slots[idx] = Some(ViewerSlot {
                     conn_id,
                     slot: cfg.shared.slot,
                     color: cfg.color,
-                    _presence: cfg
-                        .shared
-                        .access
-                        .as_ref()
-                        .filter(|_| cfg.shared.collaboration)
-                        .map(|p| p.presence()),
                     writing: None,
                     shared: cfg.shared,
                     limits: cfg.limits,

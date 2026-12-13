@@ -441,13 +441,17 @@ impl GuiScope {
                 Ok(())
             }
         };
-        if let Some(result) = backend.planned_input(&request, |backend| {
-            check()?;
-            if let Some(screen) = screen {
-                screen.check(backend, permit)?;
-            }
-            check()
-        }) {
+        if let Some(result) = backend.planned_input(
+            &request,
+            |backend| {
+                check()?;
+                if let Some(screen) = screen {
+                    screen.check(backend, permit)?;
+                }
+                check()
+            },
+            check,
+        ) {
             return self.applied(backend, &request, result?);
         }
         let mut step = |action| {
