@@ -45,14 +45,6 @@ pub(crate) struct Shown {
     desktop: DesktopKind,
     pub revision: Option<u64>,
     pub generation: u64,
-    frame_id: u64,
-}
-
-/// Only a deliberate first control request can advance the generation
-/// associated with this capture. An ordinary stream change invalidates it.
-struct Anchor {
-    issued: (u64, u64),
-    generation: u64,
 }
 
 fn changed() -> Failure {
@@ -66,7 +58,10 @@ fn changed() -> Failure {
 pub struct DesktopLink {
     pub(crate) viewer: Arc<Viewer>,
     latest: Arc<Mutex<Option<Frame>>>,
-    anchor: tokio::sync::Mutex<Option<Anchor>>,
+    /// Serialize observation and input. The sole permitted change in
+    /// generation is the one induced by our own first control request.
+    /// It applies to all unexpired captures from that uninterrupted view.
+    transition: tokio::sync::Mutex<Option<(u64, u64)>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -180,7 +175,7 @@ impl DesktopLink {
         let link = Self {
             viewer: Arc::new(viewer),
             latest,
-            anchor: tokio::sync::Mutex::new(None),
+            transition: tokio::sync::Mutex::new(None),
         };
         if link
             .viewer
@@ -228,14 +223,8 @@ impl DesktopLink {
     /// screen sent nothing new within a moment, of the current generation
     /// either way; and what it shows.
     pub(crate) async fn picture(&self, fresh: bool) -> Result<(Frame, Shown), Failure> {
-        let mut anchor = self.anchor.lock().await;
-        *anchor = None;
-        let (frame, shown) = self.read_picture(fresh).await?;
-        *anchor = Some(Anchor {
-            issued: (frame.generation, frame.frame_id),
-            generation: frame.generation,
-        });
-        Ok((frame, shown))
+        let _observation = self.transition.lock().await;
+        self.read_picture(fresh).await
     }
 
     async fn read_picture(&self, fresh: bool) -> Result<(Frame, Shown), Failure> {
@@ -252,7 +241,6 @@ impl DesktopLink {
                 desktop: status.desktop,
                 revision: status.access.map(|a| a.revision),
                 generation: status.generation,
-                frame_id: frame.frame_id,
             };
             (frame, shown)
         };
@@ -388,13 +376,16 @@ impl DesktopLink {
         shown: Option<&Shown>,
         make: impl FnOnce(&DesktopView) -> Result<Vec<Input>, Failure>,
     ) -> Result<(), Failure> {
-        let mut anchor = self.anchor.lock().await;
+        let mut transition = self.transition.lock().await;
         let before = self.viewer.status();
+        if !before.controlling {
+            *transition = None;
+        }
         if let Some(shown) = shown {
             self.showing(shown)?;
-            if !anchor.as_ref().is_some_and(|a| {
-                a.issued == (shown.generation, shown.frame_id) && a.generation == before.generation
-            }) {
+            if shown.generation != before.generation
+                && *transition != Some((shown.generation, before.generation))
+            {
                 return Err(changed());
             }
         }
@@ -419,8 +410,8 @@ impl DesktopLink {
         {
             return Err(changed());
         }
-        if let Some(a) = anchor.as_mut() {
-            a.generation = generation;
+        if generation != before.generation {
+            *transition = Some((before.generation, generation));
         }
         let inputs = make(&view)?;
         for (index, batch) in inputs.chunks(BATCH).enumerate() {

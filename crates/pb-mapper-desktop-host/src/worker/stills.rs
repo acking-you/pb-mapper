@@ -196,12 +196,12 @@ impl<B: Backend, K: Clock> Engine<B, K> {
             };
             slot.still_error = None;
             if slot.still_focus.is_none_or(|(_, old)| old != batch.focus) {
-                if slot.still_focus.is_some() && slot.state.record.controlling {
+                if slot.still_focus.is_some() {
                     slot.shared
                         .interrupt(pb_mapper_desktop_access::PauseReason::Focus);
-                    // This may be a control refresh for an older click.
-                    // Invalidate that generation even outside timed sharing,
-                    // then satisfy the same read in the new generation.
+                    // A second caller can request a still before the
+                    // first asks for control. Invalidate all old targets
+                    // even while viewing, then serve the new generation.
                     slot.still_served = recipient.request.saturating_sub(1);
                     self.release_slot_control(idx);
                     continue;
