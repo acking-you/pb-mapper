@@ -1406,6 +1406,9 @@ class DesktopStore {
   /// Running for a second after control was asked for; no second request
   /// goes out meanwhile.
   Timer? _controlCooldown;
+  // An explicit retry can be queued while the previous refusal is still
+  // being displayed. Each new host decision advances the generation.
+  (int, String?)? _priorRefusal;
 
   /// A stop seen while hidden, acted on when the viewer is visible again.
   String? _stoppedWhileHidden;
@@ -1789,10 +1792,14 @@ class DesktopStore {
         } else {
           _hasPicture = true;
         }
-        if (status.reason == 'input_failed' ||
-            status.reason == 'control_denied') {
-          // Never ask again after a refusal without a new user gesture.
-          _controlWanted = false;
+        if (status.controlling ||
+            _priorRefusal != (status.generation, status.reason)) {
+          _priorRefusal = null;
+          if (!status.controlling &&
+              (status.reason == 'input_failed' ||
+                  status.reason == 'control_denied')) {
+            _controlWanted = false;
+          }
         }
         if (_phase() == DesktopPhase.live) {
           _resetRetries();
@@ -1870,6 +1877,7 @@ class DesktopStore {
   void _cancelControlCooldown() {
     _controlCooldown?.cancel();
     _controlCooldown = null;
+    _priorRefusal = null;
   }
 
   /// At most once a second, while [stats] has listeners (D14).
@@ -2764,6 +2772,10 @@ class DesktopStore {
   /// for once the picture is fresh; ending it is immediate and local first.
   void control(bool enabled) {
     if (_disposed || _target == null) return;
+    final current = _status;
+    _priorRefusal = enabled && current != null
+        ? (current.generation, current.reason)
+        : null;
     _controlWanted = enabled;
     _controlSuppressed = !enabled;
     if (!enabled) _invalidateInput();

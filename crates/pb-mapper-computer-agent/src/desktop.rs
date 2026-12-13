@@ -300,6 +300,7 @@ impl DesktopLink {
                 "the remote desktop is shared view-only: share it with control allowed",
             ));
         }
+        let generation = status.generation;
         self.viewer
             .request_control(true)
             .map_err(|e| Failure::failed(format!("cannot ask for control: {e}")))?;
@@ -309,7 +310,8 @@ impl DesktopLink {
             if status.controlling {
                 return Ok(());
             }
-            if status.reason == Some(pb_mapper_desktop_viewer::ViewerReason::ControlDenied)
+            if (status.generation != generation
+                && status.reason == Some(pb_mapper_desktop_viewer::ViewerReason::ControlDenied))
                 || !status.control_allowed
             {
                 return Err(Failure::new(
