@@ -134,7 +134,18 @@ async fn mapped_endpoint_changes_recover_without_replay() {
 
     *network.test_mapping.lock() = None;
     network.resume_quic();
+    let since = consumer.generation();
+    let changed = consumer.direct_changed(since);
+    tokio::pin!(changed);
+    tokio::select! {
+        biased;
+        () = &mut changed => panic!("the old exit is still in use"),
+        () = std::future::ready(()) => {}
+    }
     route(&network, 1, false);
+    tokio::time::timeout(Duration::from_secs(5), changed)
+        .await
+        .unwrap();
     let recovered = prepare(&consumer, "mapping").await;
     assert_eq!(recovered.grant.consumer.candidates[0], original);
     assert!(matches!(recovered.path, DataPath::Direct { .. }));

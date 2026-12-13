@@ -170,6 +170,10 @@ impl RelayEndpoint {
         self.0.network.direct_generation()
     }
     #[cfg(feature = "p2p")]
+    pub(crate) async fn direct_changed(&self, since: u64) {
+        self.0.network.direct_changed(since).await;
+    }
+    #[cfg(feature = "p2p")]
     pub(crate) fn watch_direct(&self) {
         self.0.network.watch_direct();
     }

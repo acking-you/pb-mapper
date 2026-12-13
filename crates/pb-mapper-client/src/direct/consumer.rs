@@ -134,12 +134,19 @@ impl Consumer {
             policy,
         })
     }
-    fn generation(&self) -> u64 {
+    pub(crate) fn generation(&self) -> u64 {
         #[cfg(test)]
         if let Some(epoch) = self.network.get().and_then(|network| network.fixed_epoch()) {
             return epoch;
         }
         self.remote.direct_generation()
+    }
+    pub(crate) async fn direct_changed(&self, since: u64) {
+        #[cfg(test)]
+        if let Some(network) = self.network.get().filter(|n| n.fixed_epoch().is_some()) {
+            return network.exits.changed(since).await;
+        }
+        self.remote.direct_changed(since).await;
     }
     /// The pauses as they stand on the relay's network now.
     fn pauses(&self) -> MutexGuard<'_, Pauses> {

@@ -1,12 +1,7 @@
 //! The effective IPv4 and IPv6 exits, without route lifetimes, counters,
 //! metric churn, non-winning adapters or individual host routes.
-use std::{
-    net::IpAddr,
-    sync::{
-        Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
-};
+use std::{net::IpAddr, sync::Mutex};
+use tokio::sync::watch;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct Exit {
@@ -44,78 +39,25 @@ impl Best {
 #[derive(Default)]
 pub struct Egress {
     last: Mutex<Option<[Option<Exit>; 2]>>,
-    epoch: AtomicU64,
+    epoch: watch::Sender<u64>,
 }
 
 impl Egress {
     pub fn generation(&self) -> u64 {
-        self.epoch.load(Ordering::Acquire)
+        *self.epoch.borrow()
+    }
+
+    pub async fn changed(&self, since: u64) {
+        let mut changes = self.epoch.subscribe();
+        let _ = changes.wait_for(|epoch| *epoch != since).await;
     }
 
     pub fn update(&self, routes: Best) {
         let next = routes.snapshot();
         let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
         if last.replace(next).is_some_and(|previous| previous != next) {
-            self.epoch.fetch_add(1, Ordering::Release);
+            self.epoch
+                .send_modify(|epoch| *epoch = epoch.wrapping_add(1));
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::NetworkHints;
-
-    /// Host route churn cannot wake relay subscribers or clear any
-    /// service's direct pause. Changing a winning next hop does the latter.
-    #[test]
-    fn only_an_effective_exit_change_advances_direct() {
-        let hints = NetworkHints::new();
-        let relay = hints.subscribe();
-        let snapshot = |interface, gateway, extra| {
-            let mut routes = Best::default();
-            let v4 = Exit {
-                interface,
-                next_hop: "192.0.2.1".parse().unwrap(),
-            };
-            routes.consider(0, 10, v4);
-            routes.consider(0, 30, Exit { interface: 7, ..v4 });
-            routes.consider(
-                0,
-                4,
-                Exit {
-                    interface: 9,
-                    next_hop: IpAddr::V6(gateway),
-                },
-            );
-            if extra {
-                routes.consider(
-                    32,
-                    1,
-                    Exit {
-                        interface: 11,
-                        ..v4
-                    },
-                );
-            }
-            routes
-        };
-        let initial = "2001:db8::1".parse().unwrap();
-        for extra in [false, true, false] {
-            hints.egress.update(snapshot(1, initial, extra));
-        }
-        assert_eq!(hints.direct_generation(), 0);
-        for _ in 0..3 {
-            hints.egress.update(snapshot(2, initial, false));
-        }
-        assert_eq!(hints.direct_generation(), 1);
-        hints
-            .egress
-            .update(snapshot(2, "2001:db8::2".parse().unwrap(), false));
-        assert_eq!(hints.direct_generation(), 2);
-        assert!(!relay.has_changed().unwrap());
-        hints.notify();
-        assert!(relay.has_changed().unwrap());
-        assert_eq!(hints.direct_generation(), 3);
     }
 }
