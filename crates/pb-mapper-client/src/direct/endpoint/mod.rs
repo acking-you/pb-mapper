@@ -92,6 +92,10 @@ pub(super) struct Network {
     lan_tcp: std::sync::OnceLock<Option<tcp::Acceptor>>,
     local_tcp: std::sync::OnceLock<Option<tcp::Acceptor>>,
     cached: Mutex<Option<Discovery>>,
+    #[cfg(test)]
+    pub(super) test_mapping: parking_lot::Mutex<Option<SocketAddr>>,
+    #[cfg(test)]
+    pub(super) exits: crate::network::egress::Egress,
     generation: AtomicU64,
     network: Arc<crate::network::NetworkHints>,
     pub(super) interfaces: InterfaceSource,
@@ -164,6 +168,7 @@ impl Network {
             transports.push(Transport { socket, endpoint });
         }
         let network = crate::network::NetworkHints::shared();
+        network.watch_direct();
         #[cfg(feature = "port-mapping")]
         let mapper = (port_mapping != crate::sdk::PortMapping::Off)
             .then(|| {
@@ -194,6 +199,10 @@ impl Network {
             lan_tcp: std::sync::OnceLock::new(),
             local_tcp: std::sync::OnceLock::new(),
             cached: Mutex::new(None),
+            #[cfg(test)]
+            test_mapping: parking_lot::Mutex::default(),
+            #[cfg(test)]
+            exits: Default::default(),
             generation: AtomicU64::new(0),
             network,
             interfaces: InterfaceSource::System,
@@ -230,9 +239,19 @@ impl Network {
         self.lan_tcp.get().is_some() || self.local_tcp.get().is_some()
     }
     #[cfg(test)]
+    pub fn fixed_epoch(&self) -> Option<u64> {
+        matches!(self.interfaces, InterfaceSource::Fixed(_)).then(|| self.exits.generation())
+    }
+    #[cfg(test)]
     pub fn block_quic(&self) {
         for Transport { socket, .. } in &self.transports {
             socket.block_quic();
+        }
+    }
+    #[cfg(test)]
+    pub fn resume_quic(&self) {
+        for Transport { socket, .. } in &self.transports {
+            socket.resume_quic();
         }
     }
     pub fn authorize(

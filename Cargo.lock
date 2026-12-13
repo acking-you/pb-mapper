@@ -3681,6 +3681,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "windows 0.62.2",
 ]
 
 [[package]]

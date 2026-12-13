@@ -99,7 +99,7 @@ impl Client {
         let pauses = self.inner.direct_memory.lock().pauses(
             &key,
             tokio::time::Instant::now(),
-            endpoint.network_generation(),
+            endpoint.direct_generation(),
         );
         let policy = crate::direct_policy::DirectPolicy {
             port_mapping: if cfg!(feature = "port-mapping") {

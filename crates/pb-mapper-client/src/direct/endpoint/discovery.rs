@@ -42,12 +42,36 @@ pub(in crate::direct) struct Discovered {
 
 impl Network {
     pub async fn peer(&self, stun: SocketAddr) -> Discovered {
+        self.discover(stun, async {
+            let transport = self.transport_for(stun.is_ipv4())?;
+            #[cfg(test)]
+            if let Some(mapped) = *self.test_mapping.lock() {
+                return Some(Ok(mapped));
+            }
+            Some(transport.socket.mapped_addr(stun).await)
+        })
+        .await
+    }
+
+    /// The lookup is lazy. A hit does no work on the UDP socket.
+    pub(in crate::direct) async fn discover(
+        &self,
+        stun: SocketAddr,
+        lookup: impl Future<Output = Option<io::Result<SocketAddr>>>,
+    ) -> Discovered {
         let mut cached = self.cached.lock().await;
-        let generation = (
-            self.generation.load(Ordering::Acquire),
-            self.network.generation(),
-        );
-        let mapped = self.mapped_addr();
+        let direct_epoch = || {
+            #[cfg(test)]
+            if let Some(epoch) = self.fixed_epoch() {
+                return epoch;
+            }
+            self.network.direct_generation()
+        };
+        let epoch = || (self.generation.load(Ordering::Acquire), direct_epoch());
+        let generation = epoch();
+        let usable =
+            |addr: &SocketAddr| stun.ip().is_loopback() || !addr.ip().to_canonical().is_loopback();
+        let mapped = self.mapped_addr().filter(usable);
         if let Some(discovery) = &*cached
             && discovery.server == stun
             && discovery.generation == generation
@@ -58,11 +82,17 @@ impl Network {
         let mut reflexive = None;
         let mut stun_outcome = StunOutcome::Unavailable;
         let started = Instant::now();
-        if let Some(transport) = self.transport_for(stun.is_ipv4()) {
-            match transport.socket.mapped_addr(stun).await {
-                Ok(addr) => {
+        if let Some(result) = lookup.await {
+            match result {
+                Ok(addr) if usable(&addr) => {
                     reflexive = Some(addr);
                     stun_outcome = StunOutcome::Ok;
+                }
+                Ok(_) => {
+                    tracing::debug!(
+                        event = "direct_loopback_observed",
+                        "non-local STUN returned loopback"
+                    );
                 }
                 Err(error) => {
                     tracing::debug!(%error, "STUN discovery unavailable");
@@ -74,14 +104,14 @@ impl Network {
         }
         let stun_ms = (stun_outcome != StunOutcome::Unavailable).then(|| ms(started.elapsed()));
         let interfaces = match &self.interfaces {
-            InterfaceSource::System => Interfaces::system(self.network.generation()),
+            InterfaceSource::System => Interfaces::system(direct_epoch()),
             #[cfg(test)]
             InterfaceSource::Fixed(table) => table.clone(),
         };
         let mut hosts = Vec::new();
         for (index, interface) in interfaces.iter().enumerate() {
             for &(ip, _) in &interface.addrs {
-                if ip.is_loopback() && !stun.ip().is_loopback() {
+                if ip.to_canonical().is_loopback() && !stun.ip().is_loopback() {
                     continue;
                 }
                 if let Some(transport) = self.transport_for(ip.is_ipv4()) {
@@ -107,7 +137,11 @@ impl Network {
         };
         let discovered = self.discovered(&discovery, mapped, stun_outcome, stun_ms);
         tracing::debug!(%stun, candidates = ?discovered.peer.candidates, "direct candidates discovered");
-        *cached = Some(discovery);
+        // A route notification can arrive while this socket waits for STUN.
+        // No result of the old lookup is installed for the next setup.
+        if generation == epoch() {
+            *cached = Some(discovery);
+        }
         discovered
     }
     fn discovered(

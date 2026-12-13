@@ -330,6 +330,8 @@ impl Serialize for AttemptId {
 #[non_exhaustive]
 pub struct DirectDecision {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub lan_tcp_miss: Option<super::LanTcpMiss>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub stage: Option<super::DirectStage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<super::FallbackReason>,
@@ -351,6 +353,8 @@ pub struct PathSnapshot {
     pub path: Option<&'static str>,
     pub transport: Option<&'static str>,
     pub family: Option<AddressFamily>,
+    /// A non-local peer with a loopback source, without an attribution.
+    pub local_loopback: bool,
     pub direct: DirectDecision,
 }
 
@@ -362,6 +366,7 @@ impl PathSnapshot {
             path: None,
             transport: None,
             family: None,
+            local_loopback: false,
             direct: DirectDecision {
                 skipped: (policy == crate::sdk::PathPolicy::RelayOnly).then_some("policy"),
                 ..Default::default()
@@ -372,6 +377,12 @@ impl PathSnapshot {
     pub(super) fn sample(mut self, metrics: &TunnelMetrics) -> Self {
         if metrics.sessions.active_direct > 0 {
             self.path = Some("direct");
+            self.local_loopback = metrics.link.is_some_and(|link| {
+                !link.peer.ip().to_canonical().is_loopback()
+                    && link
+                        .local_ip
+                        .is_some_and(|ip| ip.to_canonical().is_loopback())
+            });
             self.family = metrics.link.map(|link| link.family);
             self.transport = metrics.link.map(|link| link.transport.as_str());
         } else if metrics.sessions.active_relay > 0 {

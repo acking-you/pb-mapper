@@ -389,6 +389,11 @@ impl Socket {
         self.block_quic
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
+    #[cfg(test)]
+    pub fn resume_quic(&self) {
+        self.block_quic
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+    }
     pub fn local_addr(&self) -> SocketAddr {
         self.local
     }

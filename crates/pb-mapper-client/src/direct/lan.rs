@@ -479,8 +479,8 @@ fn tier(
 /// What netdev last said each interface is. It is read on a thread of its
 /// own, never on a setup's path: for each gateway netdev asks Windows for
 /// its MAC address and may wait on ARP, which took 1.2 to 3.2 s on a PC whose
-/// VPN gateway does not answer. A reading ranks the interfaces it knows
-/// until one taken on the current network replaces it.
+/// VPN gateway does not answer. A reading only ranks interfaces on
+/// the network it was taken on.
 struct Kinds {
     generation: u64,
     known: Vec<Known>,
@@ -498,12 +498,15 @@ struct Known {
 struct KindsState {
     /// The latest reading.
     latest: Option<Arc<Kinds>>,
+    /// The generation the newest discovery asked for.
+    wanted: u64,
     /// Whether a new one is being taken.
     reading: bool,
 }
 
 static KINDS: Mutex<KindsState> = Mutex::new(KindsState {
     latest: None,
+    wanted: 0,
     reading: false,
 });
 
@@ -512,6 +515,7 @@ impl Kinds {
     /// there is none or it was taken on another network.
     fn current(generation: u64) -> Option<Arc<Self>> {
         let mut state = KINDS.lock().unwrap_or_else(|e| e.into_inner());
+        state.wanted = generation;
         let stale = state
             .latest
             .as_ref()
@@ -527,7 +531,9 @@ impl Kinds {
                     impl Drop for Reading {
                         fn drop(&mut self) {
                             let mut state = KINDS.lock().unwrap_or_else(|e| e.into_inner());
-                            if let Some(kinds) = self.0.take() {
+                            if let Some(kinds) = self.0.take()
+                                && state.wanted == kinds.generation
+                            {
                                 state.latest = Some(Arc::new(kinds));
                             }
                             state.reading = false;
@@ -540,7 +546,10 @@ impl Kinds {
                 state.reading = false;
             }
         }
-        state.latest.clone()
+        state
+            .latest
+            .clone()
+            .filter(|kinds| kinds.generation == generation)
     }
 
     /// The tier netdev gave the interface with this index, or this name.

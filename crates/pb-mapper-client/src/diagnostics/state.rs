@@ -164,6 +164,9 @@ impl State {
         }
         if let Some(path) = &mut self.owned {
             match &kind {
+                TunnelEventKind::LanTcpMissed { reason, .. } => {
+                    path.direct.lan_tcp_miss = Some(*reason)
+                }
                 TunnelEventKind::DirectStageChanged { stage } => path.direct.stage = Some(*stage),
                 TunnelEventKind::DirectFallback { stage, reason } => {
                     path.direct.stage = Some(*stage);

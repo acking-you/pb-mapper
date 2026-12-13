@@ -39,6 +39,7 @@ if-addrs = { workspace = true, optional = true }
 netdev = { workspace = true, optional = true }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 pb-mapper-server = { workspace = true, features = ["p2p"] }
 
 [features]
