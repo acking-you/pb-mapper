@@ -67,6 +67,9 @@ pub struct AndroidComputer {
     capture: Arc<Capture>,
     /// Where the last touch left the finger.
     pointer: Option<Point>,
+    /// Geometry of the input just planned. Reporting its position
+    /// must never wait on a second accessibility service call.
+    input_size: Option<(u32, u32)>,
     snapshots: Snapshots,
 }
 
@@ -89,6 +92,7 @@ impl AndroidComputer {
             calls,
             capture,
             pointer: None,
+            input_size: None,
             snapshots: Snapshots::default(),
         }
     }
@@ -300,7 +304,10 @@ fn rect([left, top, right, bottom]: [i32; 4]) -> Rect {
 
 impl ComputerBackend for AndroidComputer {
     fn input_displays(&mut self) -> Vec<DisplayInfo> {
-        self.displays().unwrap_or_default()
+        self.input_size
+            .into_iter()
+            .map(|(width, height)| display_info(DEFAULT_DISPLAY, "", width, height))
+            .collect()
     }
 
     fn info(&mut self) -> BackendInfo {
@@ -396,6 +403,7 @@ impl ComputerBackend for AndroidComputer {
 
     fn input(&mut self, request: &InputRequest) -> Result<u32, Failure> {
         let geometry = geometry(&self.device()?)?;
+        self.input_size = Some((geometry.width as u32, geometry.height as u32));
         // Plan every action before performing any: one the phone cannot do
         // changes nothing.
         let planned = input::plan(&request.actions, self.pointer, &geometry)?;

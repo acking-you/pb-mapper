@@ -515,12 +515,13 @@ pub enum HostMessage {
     /// record: its straight RGBA8 bitmap. Only when both ends listed
     /// `cursor_shape`, and before the first `Cursor` naming that slot.
     CursorShape(ShapeRecord),
-    /// Another controlling viewer's pointer, in the display's physical pixels.
-    /// Only when both ends listed `agent_activity`. None removes the marker.
+    /// Latest agent input, only when both ends listed `agent_activity`.
+    /// None removes the marker.
     AgentActivity {
         generation: u64,
         activity: Option<crate::activity::Activity>,
     },
+    /// Another controlling viewer's pointer, in the display's physical pixels.
     /// Only when both ends listed `peer_cursors`.
     PeerCursor {
         generation: u64,

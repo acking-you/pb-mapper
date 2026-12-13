@@ -487,8 +487,21 @@ pub struct InputReply {
 pub struct Observed<T> {
     #[serde(flatten)]
     pub reply: T,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "feedback"
+    )]
     pub agent_activity: Option<crate::activity::Activity>,
+}
+
+// Consume all of an optional hint even when a future peer adds a kind
+// or a field. Only the actual write reply decides whether it succeeded.
+fn feedback<'de, T: serde::de::DeserializeOwned, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<T>, D::Error> {
+    let value = serde_json::Value::deserialize(input)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 // ---- windows and apps ----
@@ -869,5 +882,13 @@ mod tests {
         ));
         let kind: FailureKind = serde_json::from_str(r#""quota""#).unwrap();
         assert_eq!(kind, FailureKind::Unknown);
+        let reply: Outcome<Observed<InputReply>> = serde_json::from_str(
+            r#"{"ok":{"performed":1,"agent_activity":{"seq":2,"source":"native","kind":"tap","age_ms":0}}}"#,
+        ).unwrap();
+        let Outcome::Ok(result) = reply else {
+            panic!("a new marker must not fail a completed input")
+        };
+        assert_eq!(result.reply.performed, 1);
+        assert!(result.agent_activity.is_none());
     }
 }
