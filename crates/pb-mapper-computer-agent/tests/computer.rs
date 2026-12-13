@@ -702,10 +702,64 @@ async fn a_paired_owner_can_take_over_both_services_in_a_full_room() {
     .await
     .unwrap();
     assert_eq!(released.outcome, Outcome::Applied);
-    assert_ne!(
-        host.issue_invitation(Role::Agent).unwrap().encode(),
-        agent.encode()
+    let next = host.issue_invitation(Role::Agent).unwrap();
+    assert_ne!(next.encode(), agent.encode());
+
+    // The OS refuses a release. A second agent cannot start and no
+    // owner can type until the claimant explicitly acknowledges cleanup.
+    let mut native = machine.computer.invitation().clone();
+    native.token = next.token_text();
+    let second = Driver::new(client.clone(), relay_only(), Some(native), None).unwrap();
+    second
+        .remote()
+        .unwrap()
+        .call::<InputReply>(
+            &Request::Input(InputRequest {
+                actions: vec![Action::Button {
+                    button: MouseButton::Left,
+                    down: true,
+                }],
+            }),
+            &[],
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+    machine.seen.secure.store(true, Ordering::Release);
+    let revision = Viewer::manage(&client, winner, relay_only(), current)
+        .await
+        .unwrap()
+        .access
+        .revision;
+    let claim = Command {
+        action: Manage::TakeOver,
+        expected: revision,
+        request: 19,
+    };
+    let failed = Viewer::manage(&client, winner, relay_only(), claim)
+        .await
+        .unwrap();
+    assert_eq!(failed.outcome, Outcome::Unconfirmed);
+    assert!(!failed.access.controls());
+    assert!(host.issue_invitation(Role::Agent).is_err());
+    let ack = Command {
+        action: Manage::Release,
+        expected: failed.access.revision,
+        request: 20,
+    };
+    let recovered = Viewer::manage(&client, winner, relay_only(), ack)
+        .await
+        .unwrap();
+    assert_eq!(recovered.access.phase, Phase::Watching);
+    assert_eq!(
+        Viewer::manage(&client, winner, relay_only(), claim)
+            .await
+            .unwrap()
+            .outcome,
+        Outcome::Unconfirmed
     );
+    assert!(host.issue_invitation(Role::Agent).is_ok());
+    second.close().await;
     driver.close().await;
     viewer.stop().await.unwrap();
     for guest in guests {

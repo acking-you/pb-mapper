@@ -617,6 +617,12 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                 slot.writing = permit.writing();
             } else if !write && slot.writing.is_some() {
                 self.release_slot_control(idx);
+                // Scope changes do not advance the global policy. Keep
+                // the writing guard through restoration, even while
+                // other viewers keep the room alive.
+                if allowed {
+                    self.restore_mode(now);
+                }
                 if let Some(slot) = &mut self.slots[idx] {
                     slot.shared.lane.drain_into(&mut slot.drained);
                     slot.drained.clear();

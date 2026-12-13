@@ -424,6 +424,7 @@
   "ownerClaim": "接管控制",
   "ownerRelease": "释放控制权",
   "ownerRecheck": "重新查询状态",
+  "ownerReviewed": "已核实收尾，释放控制权",
   "ownerUnconfirmed": "接管尚未确认",
   "ownerChecking": "正在确认控制状态…",
   "ownerConflict": "控制权已变化，请重新查询。",

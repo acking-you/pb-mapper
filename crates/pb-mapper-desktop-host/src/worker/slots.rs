@@ -222,6 +222,14 @@ impl<B: Backend, K: Clock> Engine<B, K> {
             self.last_pointer_owner = None;
         }
         self.hide_peer_cursor(idx);
+        // sync_slots can detach a scoped writer before iterate sees
+        // the revoked permit. Restore before dropping its guard.
+        if self.slots[idx]
+            .as_ref()
+            .is_some_and(|s| s.writing.is_some())
+        {
+            self.restore_mode(self.clock.now());
+        }
         self.slots[idx] = None;
         self.sync_lease();
         self.cursor_shapes = self

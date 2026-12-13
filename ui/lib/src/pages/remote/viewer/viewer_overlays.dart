@@ -1264,6 +1264,12 @@ class _AccessBar extends StatelessWidget {
                 onPressed: actions.desktop.askOwner,
                 child: Text(l10n.ownerRequest),
               ),
+            if (owner &&
+                !busy &&
+                access != null &&
+                access.phase == 'unconfirmed' &&
+                (access.owner == null || access.owner == access.participant))
+              command('release', l10n.ownerReviewed),
             if (owner && !busy)
               if (uncertain || access?.owner != null && !mine)
                 command('status', l10n.ownerRecheck)

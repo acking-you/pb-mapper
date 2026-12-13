@@ -3,7 +3,7 @@
 //! addressed by absolute offsets, so a reader that falls behind learns what
 //! it missed instead of reading it twice.
 
-use crate::exec::{DRAIN_AFTER_EXIT, Tree, command, lock, pump, spawn_failure};
+use crate::exec::{Completion, DRAIN_AFTER_EXIT, Tree, command, lock, pump, spawn_failure};
 use pb_mapper_computer_proto::{
     Failure, FailureKind, JobInfo, JobOutputReply, JobOutputRequest, SpawnReply, SpawnRequest,
 };
@@ -150,6 +150,7 @@ impl Jobs {
         )?;
         command.stdin(Stdio::null());
         let mut child = command.spawn().map_err(spawn_failure)?;
+        let completion = Completion::new(finished);
         let pid = child.id();
         let tree = match Tree::adopt(&child) {
             Ok(tree) => Arc::new(tree),
@@ -218,7 +219,7 @@ impl Jobs {
                 let confirmed = status.is_ok();
                 shared.exit_code = status.ok().and_then(|status| status.code());
                 drop(shared);
-                finished(cancelled, confirmed && cleaned);
+                completion.report(cancelled, confirmed && cleaned);
             });
         }
         table.next += 1;

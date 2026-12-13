@@ -531,13 +531,12 @@ async fn dispatch(
             let Some(permit) = permit else {
                 return Reply::ok(&exec(request).await?);
             };
-            let mut cancelled = false;
-            let result = pb_mapper_computer_shell::exec_until(request, async {
-                permit.cancelled().await;
-                cancelled = true;
-            })
+            let result = pb_mapper_computer_shell::exec_until(
+                request,
+                permit.cancelled(),
+                |cancelled, confirmed| permit.task_ended(cancelled, confirmed),
+            )
             .await;
-            permit.task_ended(cancelled, result.is_ok() || permit.live());
             Reply::ok(&result?)
         }
         Request::Spawn(request) => {

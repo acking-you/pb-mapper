@@ -141,14 +141,14 @@ pub(crate) enum DesktopShare {
 impl HostSlot {
     fn share(&self, background: bool) -> DesktopShare {
         match (self.host.as_ref(), self.identity.as_ref()) {
-            (Some(host), Some(local)) => DesktopShare::Local(Box::new(LocalShare {
+            (Some(host), Some(_local)) => DesktopShare::Local(Box::new(LocalShare {
                 identity: host.identity().clone(),
                 invitation: host.invitation().clone(),
                 control_allowed: host.status().control_allowed,
                 allow_direct: host.options().allow_direct,
                 lan_first: host.options().lan_first,
                 #[cfg(any(target_os = "macos", windows, target_os = "android"))]
-                relay: local.relay.clone(),
+                relay: _local.relay.clone(),
             })),
             _ if background => DesktopShare::Background,
             _ => DesktopShare::Nothing,

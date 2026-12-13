@@ -241,10 +241,20 @@ impl State {
             };
             return self.receipt(grant, command, outcome);
         }
-        if command.request == 0 || command.expected != self.revision || self.retiring.is_some() {
+        if command.request == 0 || command.expected != self.revision {
             return self.receipt(grant, command, Outcome::Conflict);
         }
         match command.action {
+            // Explicit acknowledgement after the owner checked locally.
+            // Never skip pending cleanup, grant control, or revive a token.
+            Action::Release
+                if self.phase() == Phase::Unconfirmed
+                    && self.owner.is_none_or(|id| id == grant.id) =>
+            {
+                self.retiring = None;
+                self.owner = None;
+            }
+            _ if self.retiring.is_some() => return self.receipt(grant, command, Outcome::Conflict),
             Action::TakeOver if self.owner.is_none() => {
                 self.owner = Some(grant.id);
                 self.retire();

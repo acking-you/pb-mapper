@@ -576,7 +576,11 @@ the current participant and phase before enabling input. A video viewer
 still needs a fresh presentation and an explicit control request.
 
 `stopping` includes an outstanding count. `unconfirmed` keeps the agent
-disabled if cleanup could not be verified. Owners see aggregate counts of
+disabled if cleanup could not be verified. After checking the machine,
+the claiming owner (any paired owner if there is no claimant) can explicitly
+acknowledge with `release` at this revision. This returns to viewing only,
+without overriding pending cleanup or changing the original receipt.
+Owners see aggregate counts of
 finished, cancelled and unconfirmed commands and jobs. Previously delivered
 images and actions already performed by the OS cannot be withdrawn. The
 agent cannot regain its grant on another path. An owner can `release`

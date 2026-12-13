@@ -489,6 +489,7 @@
   "ownerClaim": "Take control",
   "ownerRelease": "Release control",
   "ownerRecheck": "Check status",
+  "ownerReviewed": "I checked cleanup · Release control",
   "ownerUnconfirmed": "Takeover unconfirmed",
   "ownerChecking": "Checking control…",
   "ownerConflict": "Control changed. Check again.",

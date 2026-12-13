@@ -233,7 +233,31 @@ pub(crate) fn spawn_failure(error: std::io::Error) -> Failure {
 }
 
 pub async fn exec(request: ExecRequest) -> Result<ExecReply, Failure> {
-    exec_until(request, std::future::pending()).await
+    exec_until(request, std::future::pending(), |_, _| {}).await
+}
+
+/// Created only after spawn succeeds. A failed adoption, an early return
+/// or a dropped task cannot silently signal that cleanup was confirmed.
+pub(crate) struct Completion<F: FnOnce(bool, bool)>(Option<F>);
+
+impl<F: FnOnce(bool, bool)> Completion<F> {
+    pub(crate) fn new(report: F) -> Self {
+        Self(Some(report))
+    }
+
+    pub(crate) fn report(mut self, cancelled: bool, confirmed: bool) {
+        if let Some(report) = self.0.take() {
+            report(cancelled, confirmed);
+        }
+    }
+}
+
+impl<F: FnOnce(bool, bool)> Drop for Completion<F> {
+    fn drop(&mut self) {
+        if let Some(report) = self.0.take() {
+            report(false, false);
+        }
+    }
 }
 
 /// Stop the entire process tree when the caller loses its grant. Do not
@@ -241,6 +265,7 @@ pub async fn exec(request: ExecRequest) -> Result<ExecReply, Failure> {
 pub async fn exec_until(
     request: ExecRequest,
     cancelled: impl Future<Output = ()>,
+    finished: impl FnOnce(bool, bool),
 ) -> Result<ExecReply, Failure> {
     let timeout = Duration::from_millis(
         request
@@ -266,6 +291,7 @@ pub async fn exec_until(
     });
     let started = Instant::now();
     let mut child = command.spawn().map_err(spawn_failure)?;
+    let completion = Completion::new(finished);
     let tree = match Tree::adopt(&child) {
         Ok(tree) => tree,
         Err(failure) => {
@@ -301,11 +327,15 @@ pub async fn exec_until(
     // it to be read before it can exit. Dropping the set aborts them.
     let mut reading = tokio::task::JoinSet::new();
     reading.spawn(readers);
-    let (status, timed_out) = tokio::select! {
+    let (status, timed_out, interrupted) = tokio::select! {
         biased;
-        status = child.wait() => (status.ok(), false),
-        () = cancelled => (None, true),
-        () = tokio::time::sleep(timeout) => (None, true),
+        status = child.wait() => (
+            Some(status.map_err(|e| Failure::failed(format!("cannot confirm process exit: {e}")))?),
+            false,
+            false,
+        ),
+        () = cancelled => (None, true, true),
+        () = tokio::time::sleep(timeout) => (None, true, false),
     };
     if timed_out {
         tree.kill();
@@ -328,6 +358,7 @@ pub async fn exec_until(
     if !tree.finish() {
         return Err(Failure::failed("could not confirm command cleanup"));
     }
+    completion.report(interrupted, true);
     let take = |capture: Arc<Mutex<Capture>>| {
         let capture = std::mem::replace(&mut *lock(&capture), Capture::new(0));
         capture.finish()
