@@ -9,6 +9,11 @@
       "types": "./index.d.ts",
       "require": "./index.js",
       "default": "./index.js"
+    },
+    "./computer": {
+      "types": "./computer.d.ts",
+      "require": "./computer.js",
+      "default": "./computer.js"
     }
   },
   "license": "MIT",
@@ -34,6 +39,8 @@
   "files": [
     "index.js",
     "index.d.ts",
+    "computer.js",
+    "computer.d.ts",
     "README.md",
     "pb-mapper.win32-x64-msvc.node"
   ],

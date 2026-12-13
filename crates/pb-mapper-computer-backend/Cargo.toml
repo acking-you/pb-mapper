@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 description = "The seam between pb-mapper's computer-use host and an OS: the native backend trait, what it reports, and screenshot sizing"
-publish = false
+publish = ["crates-io"]
 
 [dependencies]
 pb-mapper-computer-proto.workspace = true

@@ -17,8 +17,8 @@ are in [AGENTS.md](../AGENTS.md). Pages marked 中文 are written in Chinese.
 
 | Page | Covers |
 | --- | --- |
-| [Rust SDK](../crates/pb-mapper/README.md) | tunnels, administration, diagnostics, and the remote desktop behind the `desktop` feature |
-| [Node SDK](../js/README.md) | the same client for Node.js and Bun |
+| [Rust SDK](../crates/pb-mapper/README.md) | tunnels, administration, diagnostics, remote desktop and optional computer use |
+| [Node SDK](../js/README.md) | tunnels and the local computer gateway for Node.js and Bun |
 | [Relay library](../crates/pb-mapper-server/README.md) | the relay embedded in your own process |
 
 ## Remote desktop

@@ -7,8 +7,8 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "The controller side of pb-mapper's computer use: a client of the computer host, the remote desktop as its fallback, text recognition, and an MCP server for agents"
-publish = false
+description = "The controller side of pb-mapper's computer use: a client of the computer host, the remote desktop as its fallback, text recognition"
+publish = ["crates-io"]
 
 [dependencies]
 pb-mapper-client = { workspace = true, features = ["p2p"] }
@@ -29,7 +29,8 @@ tracing.workspace = true
 
 [dev-dependencies]
 pb-mapper-computer-host.workspace = true
-pb-mapper-computer-mcp.workspace = true
+# Test the tools over the driver without a registry dependency cycle.
+pb-mapper-computer-mcp = { path = "../pb-mapper-computer-mcp" }
 pb-mapper-desktop-host.workspace = true
 pb-mapper-testkit.workspace = true
 

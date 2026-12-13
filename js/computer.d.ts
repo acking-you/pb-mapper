@@ -1,0 +1,108 @@
+export interface ComputerOptions {
+  /** Token from the local gateway. Keep it private. */
+  token: string;
+  /** Loopback only. Defaults to 47391. */
+  port?: number;
+  /** Total request deadline in milliseconds. Defaults to 90,000. */
+  timeoutMs?: number;
+}
+
+export class ComputerError extends Error {
+  constructor(kind: string, message: string, status?: number);
+  readonly kind: string;
+  /** HTTP status, or zero if no response arrived. */
+  readonly status: number;
+}
+
+export interface Computer {
+  id: string;
+  name: string;
+  source: "this" | "remembered" | "added";
+  native: boolean;
+  desktop: boolean;
+  connected: boolean;
+}
+
+export interface PathSnapshot {
+  attempt: string;
+  policy: string;
+  path: string | null;
+  transport: string | null;
+  family: string | null;
+  local_loopback: boolean;
+  direct: {
+    lan_tcp_miss?: string;
+    stage?: string;
+    reason?: string;
+    skipped?: string;
+    origin?: string;
+    retry_in_ms?: number;
+  };
+}
+
+export type Participant = (PathSnapshot | { path: null }) & {
+  id: string;
+  tier: string;
+  source: "viewer" | "agent_desktop" | "agent_native";
+  generation: number;
+  /** Unix milliseconds. */
+  observed_at: number;
+  age_ms: number;
+  standby: PathSnapshot | null;
+  previous: PathSnapshot | null;
+  switch_reason: string | null;
+};
+
+export interface SessionState {
+  state: "connected" | "idle";
+  participants: Participant[];
+  history: (Participant & { seq: number; closed: boolean; at: number })[];
+  gap: boolean;
+  sample_age_ms: number | null;
+}
+
+type Failed = { ok: false; error: { kind: string; message: string } };
+
+export interface Check {
+  ok: true;
+  path: "native" | "desktop" | "none";
+  native: { ok: true; os: string; hostname: string; version: string } | Failed;
+  desktop: { ok: true } | Failed;
+}
+
+export interface Tool {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
+export interface ToolReply<Result = unknown> {
+  ok: true;
+  result: Result;
+  text: string;
+  /** Base64 data, without a data URL prefix. */
+  images: { mime: string; data: string }[];
+}
+
+export interface Picture {
+  capture: number;
+  width: number;
+  height: number;
+  tier: "native" | "desktop";
+  format: string;
+  fallback: string | null;
+}
+
+export class ComputerClient {
+  constructor(options: ComputerOptions);
+  computers(): Promise<Computer[]>;
+  tools(): Promise<Tool[]>;
+  /** Local observations only. Does not open a connection or reset its idle timer. */
+  sessionState(computer: string): Promise<SessionState>;
+  /** Active probe. May open a connection and capture a picture. */
+  check(computer: string): Promise<Check>;
+  call(computer: string, tool: "computer_session_state"): Promise<ToolReply<SessionState>>;
+  call(computer: string, tool: "screenshot", args?: Record<string, unknown>): Promise<ToolReply<Picture>>;
+  /** Never retries a request. Do not replay writes after an uncertain outcome. */
+  call<Result = unknown>(computer: string, tool: string, args?: Record<string, unknown>): Promise<ToolReply<Result>>;
+}

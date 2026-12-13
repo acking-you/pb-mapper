@@ -65,7 +65,7 @@ jobs:
         shell: bash
         run: |
           rustup toolchain install 1.99.1 --profile minimal
-          cargo +1.99.1 check --locked -p pb-mapper
+          cargo +1.99.1 check --locked -p pb-mapper --all-features
 
       # On the first registry release, Cargo cannot package a higher layer
       # before its lower path dependency exists on crates.io. The workspace
@@ -73,7 +73,7 @@ jobs:
       # publish graph here, then the publish job verifies every higher layer in
       # dependency order as each lower crate reaches the index.
       - name: Validate foundational crate archives
-        run: cargo package --locked -p pb-mapper-core -p pb-mapper-timing-wheel -p pb-mapper-network-hints -p pb-mapper-android-bridge
+        run: cargo package --locked -p pb-mapper-core -p pb-mapper-timing-wheel -p pb-mapper-network-hints -p pb-mapper-android-bridge -p pb-mapper-computer-proto
 
   node-bindings:
     name: Build ${{ matrix.target }}
@@ -135,7 +135,9 @@ jobs:
 
       - name: Build relay for full N-API end-to-end tests
         if: matrix.full-e2e
-        run: cargo build --bin pb-mapper
+        run: |
+          cargo build --bin pb-mapper
+          cargo build --locked -p pb-mapper --features computer-gateway --example computer_loopback
 
       - name: Run full N-API end-to-end tests
         if: matrix.full-e2e
@@ -143,6 +145,7 @@ jobs:
         env:
           CI: true
           PB_MAPPER_BIN: ${{ github.workspace }}/target/debug/pb-mapper
+          PB_MAPPER_COMPUTER_EXAMPLE: ${{ github.workspace }}/target/debug/examples/computer_loopback
         run: bun test
 
       - name: Upload native addon
@@ -218,6 +221,19 @@ jobs:
             crates/pb-mapper-desktop-host \
             crates/pb-mapper-desktop-viewer \
             crates/pb-mapper-desktop \
+            crates/pb-mapper-computer-proto \
+            crates/pb-mapper-computer-backend \
+            crates/pb-mapper-computer-shell \
+            crates/pb-mapper-computer-mac \
+            crates/pb-mapper-computer-win \
+            crates/pb-mapper-computer-android \
+            crates/pb-mapper-computer-host \
+            crates/pb-mapper-computer-ocr \
+            crates/pb-mapper-computer-sessions \
+            crates/pb-mapper-computer-agent \
+            crates/pb-mapper-computer-fleet \
+            crates/pb-mapper-computer-mcp \
+            crates/pb-mapper-computer-gateway \
             crates/pb-mapper \
             crates/pb-mapper-cli
 

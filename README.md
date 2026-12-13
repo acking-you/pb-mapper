@@ -224,6 +224,13 @@ locked screen.
 
 ## SDKs
 
+For computer use, enable [`computer-use`](crates/pb-mapper/README.md#computer-use)
+in Rust. Host a desktop, issue separate agent and owner invitations, drive
+the agent, inspect the live paths and take over. The optional
+`computer-gateway` feature adds the local REST and MCP servers.
+[Node.js and Bun](js/README.md#computer-use) can import
+`pb-mapper/computer` to work through a local gateway.
+
 The CLI, the app and the Node package all run the same Rust client. In your
 own program:
 

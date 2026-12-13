@@ -7,7 +7,7 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "pb-mapper's computer-use fleet: the computers agents may use, each reached by its invitation through a driver made when an agent first works it"
-publish = false
+publish = ["crates-io"]
 
 [dependencies]
 pb-mapper-client = { workspace = true, features = ["p2p"] }

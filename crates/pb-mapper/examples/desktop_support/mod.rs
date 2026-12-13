@@ -99,6 +99,7 @@ pub const MODES: [Mode; 3] = [
 pub struct Panel {
     /// Every input the host applied, in order.
     pub inputs: Mutex<Vec<Input>>,
+    pub applied: tokio::sync::Notify,
     /// Times the host released held input.
     pub releases: AtomicU32,
     /// While set, capture yields nothing, as a capture that hangs would.
@@ -109,6 +110,7 @@ impl Default for Panel {
     fn default() -> Self {
         Self {
             inputs: Mutex::default(),
+            applied: tokio::sync::Notify::new(),
             releases: AtomicU32::new(0),
             frozen: AtomicBool::new(false),
             mode: Mutex::new(MODES[0]),
@@ -141,14 +143,23 @@ pub struct Synthetic {
     panel: Arc<Panel>,
     h265: bool,
     frames: u64,
+    still: Option<Vec<u8>>,
 }
 impl Synthetic {
+    /// A pre-encoded picture for a fixed-mode still subscription.
+    #[allow(dead_code, reason = "only the computer example subscribes to stills")]
+    pub fn with_still(mut self, jpeg: Vec<u8>) -> Self {
+        self.still = Some(jpeg);
+        self
+    }
+
     /// `h265`: the encoder also makes H.265, for viewers that decode it.
     pub fn new(panel: Arc<Panel>, h265: bool) -> Self {
         Self {
             panel,
             h265,
             frames: 0,
+            still: None,
         }
     }
 }
@@ -174,9 +185,9 @@ impl Backend for Synthetic {
         })
     }
     fn capture(&mut self) -> Result<Vec<u8>> {
-        Err(std::io::Error::other(
-            "this desktop sends H.264 or H.265 only",
-        ))
+        self.still
+            .clone()
+            .ok_or_else(|| std::io::Error::other("this desktop sends H.264 or H.265 only"))
     }
     fn capture_video(
         &mut self,
@@ -204,6 +215,7 @@ impl Backend for Synthetic {
     fn input(&mut self, input: &Input) -> Result<()> {
         if let Ok(mut inputs) = self.panel.inputs.lock() {
             inputs.push(input.clone());
+            self.panel.applied.notify_one();
         }
         Ok(())
     }

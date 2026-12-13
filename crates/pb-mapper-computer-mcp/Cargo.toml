@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 description = "The MCP tools of pb-mapper's computer-use agent: their catalogue, structured answers, and JSON-RPC over stdio or any other transport"
-publish = false
+publish = ["crates-io"]
 
 [dependencies]
 pb-mapper-computer-agent.workspace = true

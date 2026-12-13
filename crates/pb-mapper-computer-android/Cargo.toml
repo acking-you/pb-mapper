@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 description = "pb-mapper's computer-use backend for Android: requests planned into the calls the app's accessibility service serves over pb-mapper-android-bridge"
-publish = false
+publish = ["crates-io"]
 
 # No OS API here: the Kotlin accessibility service names Android's. The crate
 # builds and tests on every OS, and only an Android host selects it.

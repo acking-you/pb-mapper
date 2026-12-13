@@ -7,7 +7,7 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "pb-mapper's computer-use gateway: a fleet of computers served to agents on this machine as MCP (Streamable HTTP) and REST on loopback"
-publish = false
+publish = ["crates-io"]
 
 [dependencies]
 pb-mapper-computer-fleet.workspace = true

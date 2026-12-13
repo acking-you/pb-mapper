@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- The Rust SDK now exposes computer use and an optional local gateway. Node.js and Bun can access that gateway through `pb-mapper/computer`, including passive session state, on-demand pictures and capture-bound input.
+
 - Windows now refreshes the next direct attempt when a tunnel redirects either half of IPv4 through a /1 route, even if the physical default route stays in place. An active relay keeps carrying traffic.
 
 - Computer use now honors each saved computer’s relay-only setting for agent sessions, active checks and previews. Changing the setting closes that computer’s old connections and invalidates its captures. Renaming a computer keeps the session open.
