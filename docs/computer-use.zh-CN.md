@@ -9,6 +9,22 @@
 更改选路会关闭这台电脑原有的 Agent 连接并作废旧截图。仅更名不影响连接。
 仅为 Agent 添加的电脑继续沿用全局设置，已有邀请与 `Fleet::replace` 调用仍可使用。
 
+## SDK
+
+Rust 开启 `computer-use` 后可用 `pb_mapper::computer` 下的 `Driver`、`Fleet`、
+`ComputerHost` 和协议类型。通过 `pb_mapper::desktop::access` 管理分角色邀请，
+只把 Agent 邀请交给驱动。需要嵌入本机 REST 和 MCP 服务时开启 `computer-gateway`。
+这些功能默认关闭。运行以下示例可以在合成桌面上完成截图、点击、旁观和接管。
+
+```sh
+cargo run -p pb-mapper --features computer-use --example computer_loopback
+```
+
+Node.js 与 Bun 使用 [`pb-mapper/computer`](../js/README.md#computer-use)。
+`ComputerClient` 只连本机网关。`computers()`、`tools()` 和 `sessionState(id)`
+只读本机记录。`check(id)` 会主动连接并可能取图，`call(id, tool, args)`
+调用相同的 Agent 工具。客户端不会重复下发丢失回执的操作。
+
 ## 借鉴 cua 的什么
 
 [trycua/cua](https://github.com/trycua/cua) 的 Cua Driver 与 cua-spacesd 是这一设计的参照，

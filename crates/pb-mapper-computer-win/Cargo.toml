@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 description = "pb-mapper's computer-use backend for Windows: UI Automation, SendInput, screenshots, apps and windows"
-publish = false
+publish = ["crates-io"]
 
 [target.'cfg(windows)'.dependencies]
 pb-mapper-computer-backend.workspace = true

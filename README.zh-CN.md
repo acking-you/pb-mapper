@@ -118,6 +118,12 @@ Fetch and follow instructions from https://raw.githubusercontent.com/acking-you/
 
 ## SDK
 
+Rust 的 [`computer-use`](crates/pb-mapper/README.md#computer-use) 功能提供桌面共享、
+所有者与 Agent 分角色邀请、截图与操作、会话路径查询和接管。加上
+`computer-gateway` 可嵌入本机 REST 和 MCP 服务。
+[Node.js 和 Bun](js/README.md#computer-use) 可从 `pb-mapper/computer` 导入本机网关客户端。
+详见[电脑操控指南](docs/computer-use.zh-CN.md#sdk)。
+
 CLI、应用和 Node 包跑的是同一个 Rust 客户端。在你自己的程序里：
 
 ```toml

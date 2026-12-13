@@ -3088,8 +3088,16 @@ checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
 name = "pb-mapper"
 version = "0.19.0"
 dependencies = [
+ "image",
  "pb-mapper-auth",
  "pb-mapper-client",
+ "pb-mapper-computer-agent",
+ "pb-mapper-computer-fleet",
+ "pb-mapper-computer-gateway",
+ "pb-mapper-computer-host",
+ "pb-mapper-computer-mcp",
+ "pb-mapper-computer-proto",
+ "pb-mapper-computer-sessions",
  "pb-mapper-desktop",
  "pb-mapper-server",
  "serde_json",

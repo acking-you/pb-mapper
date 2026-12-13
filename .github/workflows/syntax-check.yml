@@ -200,6 +200,8 @@ jobs:
       - name: Run the desktop loopback example
         if: ${{ !cancelled() }}
         run: cargo run -p pb-mapper --features desktop --example desktop_loopback
+      - name: Exercise the public computer-use SDK on a synthetic desktop
+        run: cargo run --locked -p pb-mapper --features computer-use --example computer_loopback
 
       # The SDK release refuses to publish unless the docs build cleanly, so
       # a broken doc link has to fail here, not on the release tag.
@@ -326,13 +328,16 @@ jobs:
           bun-version: "1.3.9"
 
       - name: Build relay binary for N-API e2e
-        run: cargo build --bin pb-mapper
+        run: |
+          cargo build --bin pb-mapper
+          cargo build --locked -p pb-mapper --features computer-gateway --example computer_loopback
 
       - name: Build addon and run N-API tests
         working-directory: js
         env:
           CI: true
           PB_MAPPER_BIN: ${{ github.workspace }}/target/debug/pb-mapper
+          PB_MAPPER_COMPUTER_EXAMPLE: ${{ github.workspace }}/target/debug/examples/computer_loopback
         run: |
           bun install --frozen-lockfile
           bun run build:release

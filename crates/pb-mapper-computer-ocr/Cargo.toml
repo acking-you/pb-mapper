@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 description = "Text recognition for pb-mapper's computer-use agent: where text is drawn in a picture, and which match a click may take"
-publish = false
+publish = ["crates-io"]
 
 [dependencies]
 pb-mapper-computer-proto.workspace = true

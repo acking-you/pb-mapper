@@ -39,6 +39,37 @@ await conn.stop();
 await reg.stop();
 ```
 
+## Computer use
+
+Use the local gateway in the app or `pb-mapper-computer gateway`. The
+`pb-mapper/computer` entry point connects only to 127.0.0.1. It works
+independently of the native addon. Pass the gateway token as a secret.
+Owner invitations stay with the person operating the viewer.
+
+```ts
+import { ComputerClient } from "pb-mapper/computer";
+
+const agent = new ComputerClient({ token: process.env.PB_MAPPER_GATEWAY_TOKEN! });
+const [machine] = await agent.computers();
+if (machine) {
+  const state = await agent.sessionState(machine.id);
+  console.log(state.state, state.participants.length);
+  // This explicitly requests a picture from the authorized machine.
+  const shot = await agent.call(machine.id, "screenshot");
+  console.log(shot.result.width, shot.result.height, shot.result.tier);
+}
+```
+
+`computers()`, `tools()` and `sessionState(id)` read local information.
+`check(id)` actively probes and can take a picture. Use `tools()` for the
+available argument schemas. Each `call(id, tool, args)` returns a structured
+`result`, `text` and base64 `images`. Pass the picture's `capture` with
+pixel coordinates. A transport failure or timeout after a write can
+leave its outcome unknown. The client never replays a request.
+
+The default port is 47391. Set `port` for a different local gateway and
+`timeoutMs` for commands that need more than the default 90 seconds.
+
 ## Paths
 
 The relay carrier remains TCP by default. Set `relayTransport: "quic"` in

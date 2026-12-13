@@ -11,10 +11,11 @@
 //!                                                             └─ forward (ssh's ProxyCommand)
 //! ```
 //!
-//! The service shares the desktop host's identity, so one certificate and one
-//! token cover both; the `pbc1.` invitation carries the desktop's `pbd1.`
-//! along, for the agent's fallback when the native path fails (UAC, a lock
-//! screen, a permission). This crate names no OS API: the GUI backend is
+//! The service shares the running desktop host's identity. In paired mode
+//! use a short-lived agent invitation issued by that host for both paths.
+//! With a legacy identity one token covers both services. A `pbc1.` invitation
+//! can include the desktop invitation for fallback.
+//! This crate names no OS API. The GUI backend is
 //! `pb-mapper-computer-mac`, `pb-mapper-computer-win` or, through the app's
 //! accessibility service, `pb-mapper-computer-android`, chosen at compile
 //! time, and commands, jobs and files are `pb-mapper-computer-shell`'s.

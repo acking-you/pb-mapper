@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 description = "The computer-use host of pb-mapper: this computer's screenshots, input, accessibility tree, shell and files, served to an agent over pinned TLS through a relay or peer to peer"
-publish = false
+publish = ["crates-io"]
 
 [dependencies]
 pb-mapper-desktop-access.workspace = true

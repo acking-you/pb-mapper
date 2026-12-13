@@ -205,7 +205,10 @@ impl ComputerHost {
         })
     }
 
-    /// The invitation a controller needs. Attach the desktop's own with
+    /// The legacy invitation. In paired mode its token is view-only and
+    /// cannot authenticate here. Use the desktop host's agent invitation
+    /// and the SDK's `computer_from_desktop` with matching service names.
+    /// Attach the legacy desktop's own invitation with
     /// `with_desktop` when this screen is also shared for the fallback.
     pub fn invitation(&self) -> &ComputerInvitation {
         &self.invitation

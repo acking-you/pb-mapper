@@ -47,21 +47,21 @@ pb-mapper-desktop-transport = { path = "crates/pb-mapper-desktop-transport", ver
 pb-mapper-desktop-viewer = { path = "crates/pb-mapper-desktop-viewer", version = "0.19.0" }
 pb-mapper-core = { path = "crates/pb-mapper-core", version = "0.19.0" }
 pb-mapper-network-hints = { path = "crates/pb-mapper-network-hints", version = "0.19.0" }
-# Computer use: not published yet, so path only.
-pb-mapper-computer-proto = { path = "crates/pb-mapper-computer-proto" }
-pb-mapper-computer-host = { path = "crates/pb-mapper-computer-host" }
-pb-mapper-computer-agent = { path = "crates/pb-mapper-computer-agent" }
-pb-mapper-computer-android = { path = "crates/pb-mapper-computer-android" }
+# Optional computer-use SDK.
+pb-mapper-computer-proto = { path = "crates/pb-mapper-computer-proto", version = "0.19.0" }
+pb-mapper-computer-host = { path = "crates/pb-mapper-computer-host", version = "0.19.0" }
+pb-mapper-computer-agent = { path = "crates/pb-mapper-computer-agent", version = "0.19.0" }
+pb-mapper-computer-android = { path = "crates/pb-mapper-computer-android", version = "0.19.0" }
 pb-mapper-phone-probe = { path = "crates/pb-mapper-phone-probe" }
-pb-mapper-computer-backend = { path = "crates/pb-mapper-computer-backend" }
-pb-mapper-computer-sessions = { path = "crates/pb-mapper-computer-sessions" }
-pb-mapper-computer-fleet = { path = "crates/pb-mapper-computer-fleet" }
-pb-mapper-computer-gateway = { path = "crates/pb-mapper-computer-gateway" }
-pb-mapper-computer-mac = { path = "crates/pb-mapper-computer-mac" }
-pb-mapper-computer-mcp = { path = "crates/pb-mapper-computer-mcp" }
-pb-mapper-computer-ocr = { path = "crates/pb-mapper-computer-ocr" }
-pb-mapper-computer-shell = { path = "crates/pb-mapper-computer-shell" }
-pb-mapper-computer-win = { path = "crates/pb-mapper-computer-win" }
+pb-mapper-computer-backend = { path = "crates/pb-mapper-computer-backend", version = "0.19.0" }
+pb-mapper-computer-sessions = { path = "crates/pb-mapper-computer-sessions", version = "0.19.0" }
+pb-mapper-computer-fleet = { path = "crates/pb-mapper-computer-fleet", version = "0.19.0" }
+pb-mapper-computer-gateway = { path = "crates/pb-mapper-computer-gateway", version = "0.19.0" }
+pb-mapper-computer-mac = { path = "crates/pb-mapper-computer-mac", version = "0.19.0" }
+pb-mapper-computer-mcp = { path = "crates/pb-mapper-computer-mcp", version = "0.19.0" }
+pb-mapper-computer-ocr = { path = "crates/pb-mapper-computer-ocr", version = "0.19.0" }
+pb-mapper-computer-shell = { path = "crates/pb-mapper-computer-shell", version = "0.19.0" }
+pb-mapper-computer-win = { path = "crates/pb-mapper-computer-win", version = "0.19.0" }
 pb-mapper-protocol = { path = "crates/pb-mapper-protocol", version = "0.19.0" }
 pb-mapper-server = { path = "crates/pb-mapper-server", version = "0.19.0" }
 pb-mapper-galaxy = { path = "ui/native/pb_mapper_galaxy" }

@@ -7,7 +7,7 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Passive, bounded observations of computer-use and desktop sessions"
-publish = false
+publish = ["crates-io"]
 
 [dependencies]
 pb-mapper-client = { workspace = true, features = ["p2p"] }

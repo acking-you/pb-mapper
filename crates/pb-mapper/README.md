@@ -72,6 +72,7 @@ Requires a Tokio runtime. The `pb-mapper` CLI and relay live in the
 | Inspect a namespace | `list_keys`, `service_status`, `sessions`, `remote_id` |
 | Manage credentials (administrator key) | `admin()`: `issue_key`, `show_key`, `reveal_key`, `renew_key`, `revoke_key`, `list_keys_all`, `gc_keys`, `auth_status` |
 | Operate the relay | `admin()`: `list_services_all`, `list_connections_all`, `retire_connections`, `set_legacy_protocol`, `rotate_root_key_to_file` |
+| Operate a computer or serve agents | [Computer use](#computer-use) |
 | Share or view a remote desktop | the `desktop` feature: [Remote desktop](#remote-desktop) |
 
 Each row has a runnable example in
@@ -195,6 +196,41 @@ namespace-scoped observations, never authorization.
 To stay on the relay, pass `RegisterOptions { allow_direct: false, .. }` or
 `ConnectOptions { path: PathPolicy::RelayOnly }`, or build with
 `default-features = false`, which also drops quinn, rcgen and stun-proto.
+
+## Computer use
+
+Enable the `computer-use` feature. It includes `desktop` and `p2p` and exposes
+`pb_mapper::computer`. The ordinary tunnel client keeps its original defaults.
+No desktop or computer service starts automatically.
+
+Run the [synthetic desktop](https://github.com/acking-you/pb-mapper/blob/master/crates/pb-mapper/examples/computer_loopback.rs)
+with `cargo run -p pb-mapper --features computer-use --example computer_loopback`.
+The agent subscribes to stills before the owner connects over H.264.
+The example waits for an actual click in its synthetic backend, transfers
+control and verifies that the agent can no longer obtain pictures.
+
+1. On the host, start `desktop::Host` with `HostIdentity::generate_paired()`
+   and control allowed. The ordinary invitation is view-only. Call
+   `host.issue_invitation(Role::Agent)` and `host.issue_invitation(Role::Owner)`
+   separately. Deliver each privately to its intended recipient.
+2. For native access, start `computer::ComputerHost` with the running
+   `host.identity()` and a matching service name (`desktop:work` and
+   `computer:work`). Use `computer::computer_from_desktop` on the agent
+   invitation to connect to both. Stop the computer service before
+   disabling desktop control. Only enable the services you intend to share.
+3. Use `computer::Driver` for one machine or `computer::Fleet` for several.
+   `Via::Auto` prefers the native service when configured. Pass the returned
+   `Shot::capture` to pixel actions. `Driver::session_state` is passive.
+   Call `Driver::close` when finished.
+4. Only the owner uses `desktop::Viewer::manage` with the owner invitation
+   and `desktop::access::Command`. Read the revision with `Status` before
+   submitting `TakeOver` with a unique request number. If the response
+   is lost, query again and verify the participant and phase before typing.
+
+To embed the local REST and MCP servers, enable `computer-gateway`. It
+includes `computer-use`, `computer::gateway` and `computer::mcp`.
+The [Node client](https://github.com/acking-you/pb-mapper/blob/master/js/README.md#computer-use)
+uses this same loopback gateway. Keep the gateway token out of logs.
 
 ## Remote desktop
 

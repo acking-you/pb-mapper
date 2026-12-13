@@ -79,6 +79,14 @@
 //! relay.
 //! `cargo run -p pb-mapper --features desktop --example desktop_loopback`
 //! runs a host and a viewer in one process on any OS.
+//!
+//! # Computer use
+//!
+//! Enable `computer-use` to embed an agent driver, a fleet or a native
+//! host. The optional `computer-gateway` feature also exposes the MCP and
+//! loopback REST servers. Neither service starts on its own.
+//! Run `cargo run -p pb-mapper --features computer-use --example computer_loopback`
+//! to exercise an agent and a paired owner with no access to a real screen.
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 pub use pb_mapper_client::sdk::*;
@@ -88,3 +96,28 @@ pub use pb_mapper_client::sdk::*;
 #[cfg(feature = "desktop")]
 #[cfg_attr(docsrs, doc(cfg(feature = "desktop")))]
 pub use pb_mapper_desktop as desktop;
+
+/// Control a shared computer and observe its sessions. Start with
+/// [`Driver`](computer::Driver) for a single invitation or [`Fleet`](computer::Fleet) for multiple machines.
+/// Owners use [`crate::desktop::Viewer::manage`] independently of the agent.
+#[cfg(feature = "computer-use")]
+#[cfg_attr(docsrs, doc(cfg(feature = "computer-use")))]
+pub mod computer {
+    pub use pb_mapper_computer_agent as agent;
+    pub use pb_mapper_computer_fleet as fleet;
+    pub use pb_mapper_computer_host as host;
+    pub use pb_mapper_computer_proto as proto;
+    pub use pb_mapper_computer_sessions as sessions;
+
+    pub use agent::{ActionReport, Driver, Gesture, Shot, Target, Tier, Via};
+    pub use fleet::{Fleet, Reach, computer_from_desktop};
+    pub use host::{ComputerBackend, ComputerHost, ComputerOptions};
+    pub use sessions::{SessionState, Sessions};
+
+    #[cfg(feature = "computer-gateway")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "computer-gateway")))]
+    pub use pb_mapper_computer_gateway as gateway;
+    #[cfg(feature = "computer-gateway")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "computer-gateway")))]
+    pub use pb_mapper_computer_mcp as mcp;
+}
