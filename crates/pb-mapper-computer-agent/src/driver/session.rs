@@ -92,15 +92,32 @@ impl Driver {
     /// took it, for as long as it stays open, and idle connections to the
     /// computer service. The next call connects again.
     pub async fn release_idle(&self, idle: Duration) {
-        if let Some(remote) = &self.inner.remote {
-            remote.release_idle(idle);
-        }
+        let gui = self
+            .inner
+            .remote
+            .as_ref()
+            .is_some_and(|remote| remote.release_idle(idle));
         let link = {
             let mut state = self.state();
-            match state.link_used {
-                Some(used) if used.elapsed() >= idle => state.link.take(),
-                _ => None,
+            let link = if state.link_used.is_some_and(|used| used.elapsed() >= idle) {
+                state.link_used = None;
+                state.link.take()
+            } else {
+                None
+            };
+            if gui || link.is_some() {
+                state.needs_picture = true;
+                state.captures.retain(|(_, capture)| match capture.source {
+                    super::Source::Native { .. } => !gui,
+                    super::Source::Desktop { .. } => link.is_none(),
+                });
+                if gui {
+                    state.elements.clear();
+                    self.inner.sessions.native_control(None);
+                    self.inner.sessions.native_activity(None);
+                }
             }
+            link
         };
         if let Some(link) = link {
             link.close().await;

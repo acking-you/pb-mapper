@@ -45,6 +45,14 @@ pub(crate) struct Shown {
     desktop: DesktopKind,
     pub revision: Option<u64>,
     pub generation: u64,
+    frame_id: u64,
+}
+
+/// Only a deliberate first control request can advance the generation
+/// associated with this capture. An ordinary stream change invalidates it.
+struct Anchor {
+    issued: (u64, u64),
+    generation: u64,
 }
 
 fn changed() -> Failure {
@@ -58,6 +66,7 @@ fn changed() -> Failure {
 pub struct DesktopLink {
     pub(crate) viewer: Arc<Viewer>,
     latest: Arc<Mutex<Option<Frame>>>,
+    anchor: tokio::sync::Mutex<Option<Anchor>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -171,6 +180,7 @@ impl DesktopLink {
         let link = Self {
             viewer: Arc::new(viewer),
             latest,
+            anchor: tokio::sync::Mutex::new(None),
         };
         if link
             .viewer
@@ -217,7 +227,18 @@ impl DesktopLink {
     /// A picture taken after this call began, or the newest one when the
     /// screen sent nothing new within a moment, of the current generation
     /// either way; and what it shows.
-    pub(crate) async fn picture(&self) -> Result<(Frame, Shown), Failure> {
+    pub(crate) async fn picture(&self, fresh: bool) -> Result<(Frame, Shown), Failure> {
+        let mut anchor = self.anchor.lock().await;
+        *anchor = None;
+        let (frame, shown) = self.read_picture(fresh).await?;
+        *anchor = Some(Anchor {
+            issued: (frame.generation, frame.frame_id),
+            generation: frame.generation,
+        });
+        Ok((frame, shown))
+    }
+
+    async fn read_picture(&self, fresh: bool) -> Result<(Frame, Shown), Failure> {
         let asked = Instant::now();
         let request = self.viewer.request_still();
         if request.is_none() {
@@ -231,6 +252,7 @@ impl DesktopLink {
                 desktop: status.desktop,
                 revision: status.access.map(|a| a.revision),
                 generation: status.generation,
+                frame_id: frame.frame_id,
             };
             (frame, shown)
         };
@@ -248,12 +270,25 @@ impl DesktopLink {
             {
                 return Ok(shown(frame.clone(), &status));
             }
+            if status.state == ViewerState::Stopped {
+                if status.reason == Some(pb_mapper_desktop_viewer::ViewerReason::Revoked) {
+                    return Err(Failure::new(
+                        FailureKind::Revoked,
+                        "the agent invitation was revoked",
+                    ));
+                }
+                return Err(Failure::new(
+                    FailureKind::Unreachable,
+                    "the desktop session ended",
+                ));
+            }
             if waited > Duration::from_millis(700) {
                 // An older picture stands for the screen only while the
                 // session streams and it is recent: a capture that stopped
                 // (a lock screen, the secure desktop) must not be hidden
                 // behind the last picture before it.
-                if request.is_none()
+                if !fresh
+                    && request.is_none()
                     && let Some(frame) = current
                     && status.state == ViewerState::Streaming
                     && frame.at.elapsed() < RECENT
@@ -287,7 +322,7 @@ impl DesktopLink {
     }
 
     /// Whether the screen still shows what `shown` did.
-    pub(crate) fn showing(&self, shown: &Shown) -> Result<(), Failure> {
+    fn showing(&self, shown: &Shown) -> Result<(), Failure> {
         let status = self.viewer.status();
         if status.display == shown.display
             && status.desktop == shown.desktop
@@ -346,39 +381,69 @@ impl DesktopLink {
         ))
     }
 
-    /// Send what `make` builds from the current view, in batches, waiting
-    /// out a moment without a fresh picture.
+    /// A refresh for authorization must not silently adopt another
+    /// capture, display, foreground interval or participant's turn.
     async fn send(
         &self,
-        make: impl Fn(&DesktopView) -> Result<Vec<Input>, Failure>,
+        shown: Option<&Shown>,
+        make: impl FnOnce(&DesktopView) -> Result<Vec<Input>, Failure>,
     ) -> Result<(), Failure> {
-        let revision = self.viewer.status().access.map(|a| a.revision);
-        if !self.viewer.status().fresh {
-            self.picture().await?;
-        }
-        self.control().await?;
-        let deadline = Instant::now() + Duration::from_secs(6);
-        let mut sent = 0;
-        loop {
-            let view = self.viewer.view();
-            if self.viewer.status().access.map(|a| a.revision) != revision {
+        let mut anchor = self.anchor.lock().await;
+        let before = self.viewer.status();
+        if let Some(shown) = shown {
+            self.showing(shown)?;
+            if !anchor.as_ref().is_some_and(|a| {
+                a.issued == (shown.generation, shown.frame_id) && a.generation == before.generation
+            }) {
                 return Err(changed());
             }
-            let inputs = make(&view)?;
-            let Some(batch) = inputs.get(sent..(sent + BATCH).min(inputs.len())) else {
-                return Ok(());
+        }
+        let revision = before.access.map(|a| a.revision);
+        self.control().await?;
+        let granted = self.viewer.status();
+        let generation = granted.generation;
+        if generation != before.generation
+            && (before.controlling || generation != before.generation.wrapping_add(1))
+        {
+            return Err(changed());
+        }
+        if !granted.fresh {
+            self.read_picture(true).await?;
+        }
+        if let Some(shown) = shown {
+            self.showing(shown)?;
+        }
+        let view = self.viewer.view();
+        if view.generation != generation
+            || self.viewer.status().access.map(|a| a.revision) != revision
+        {
+            return Err(changed());
+        }
+        if let Some(a) = anchor.as_mut() {
+            a.generation = generation;
+        }
+        let inputs = make(&view)?;
+        for (index, batch) in inputs.chunks(BATCH).enumerate() {
+            let status = self.viewer.status();
+            let result = if status.generation != generation
+                || status.access.map(|a| a.revision) != revision
+            {
+                Err(changed())
+            } else {
+                self.viewer.input(generation, batch).map_err(input_failure)
             };
-            if batch.is_empty() {
-                return Ok(());
-            }
-            match self.viewer.input(view.generation, batch) {
-                Ok(()) => sent += batch.len(),
-                Err(InputError::NotFresh) if sent == 0 && Instant::now() < deadline => {
-                    self.picture().await?;
+            if let Err(failure) = result {
+                if index == 0 || failure.kind == FailureKind::Revoked {
+                    return Err(failure);
                 }
-                Err(error) => return Err(input_failure(error)),
+                let _ = self.viewer.release_input();
+                return Err(Failure::new(
+                    FailureKind::Partial,
+                    "only part of the input was queued; inspect the desktop",
+                ));
             }
         }
+        Ok(())
     }
 
     fn point(view: &DesktopView, shown: &Shown, x: f64, y: f64) -> Result<Input, Failure> {
@@ -414,8 +479,7 @@ impl DesktopLink {
         button: MouseButton,
         count: u8,
     ) -> Result<(), Failure> {
-        self.showing(shown)?;
-        self.send(|view| {
+        self.send(Some(shown), |view| {
             let mut inputs = vec![Self::point(view, shown, x, y)?];
             for _ in 0..count {
                 for down in [true, false] {
@@ -432,9 +496,10 @@ impl DesktopLink {
     }
 
     pub(crate) async fn moved(&self, shown: &Shown, x: f64, y: f64) -> Result<(), Failure> {
-        self.showing(shown)?;
-        self.send(|view| Ok(vec![Self::point(view, shown, x, y)?]))
-            .await
+        self.send(Some(shown), |view| {
+            Ok(vec![Self::point(view, shown, x, y)?])
+        })
+        .await
     }
 
     pub(crate) async fn drag(
@@ -444,8 +509,7 @@ impl DesktopLink {
         to: (f64, f64),
         button: MouseButton,
     ) -> Result<(), Failure> {
-        self.showing(shown)?;
-        self.send(|view| {
+        self.send(Some(shown), |view| {
             let mut inputs = vec![
                 Self::point(view, shown, from.0, from.1)?,
                 Input::Button {
@@ -476,16 +540,14 @@ impl DesktopLink {
     /// A scroll at a point of a picture, or where the pointer is.
     pub(crate) async fn scroll(
         &self,
-        at: Option<(&Shown, (f64, f64))>,
+        shown: Option<&Shown>,
+        at: Option<(f64, f64)>,
         dx: i32,
         dy: i32,
     ) -> Result<(), Failure> {
-        if let Some((shown, _)) = at {
-            self.showing(shown)?;
-        }
-        self.send(|view| {
+        self.send(shown, |view| {
             let mut inputs = Vec::new();
-            if let Some((shown, (x, y))) = at {
+            if let Some((shown, (x, y))) = shown.zip(at) {
                 inputs.push(Self::point(view, shown, x, y)?);
             }
             inputs.push(Input::Wheel {
@@ -497,12 +559,12 @@ impl DesktopLink {
         .await
     }
 
-    pub(crate) async fn text(&self, text: &str) -> Result<(), Failure> {
+    pub(crate) async fn text(&self, shown: Option<&Shown>, text: &str) -> Result<(), Failure> {
         let chunks: Vec<Input> = Input::text_chunks(text).collect();
-        self.send(|_| Ok(chunks.clone())).await
+        self.send(shown, |_| Ok(chunks)).await
     }
 
-    pub(crate) async fn chord(&self, chord: &str) -> Result<(), Failure> {
+    pub(crate) async fn chord(&self, shown: Option<&Shown>, chord: &str) -> Result<(), Failure> {
         let status = self.viewer.status();
         let mac = status.host_os == Some(HostOs::Macos);
         let chord = Chord::parse(chord, mac).map_err(|e| Failure::invalid(e.to_string()))?;
@@ -520,11 +582,12 @@ impl DesktopLink {
             })?;
             press_all(&keys, |key, down| Input::Key { key, down })
         };
-        self.send(|_| Ok(inputs.clone())).await
+        self.send(shown, |_| Ok(inputs)).await
     }
 
     pub async fn close(&self) {
         let _ = self.viewer.release_input();
+        let _ = self.viewer.request_control(false);
         let _ = self.viewer.stop().await;
     }
 }

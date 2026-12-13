@@ -642,6 +642,25 @@ impl Driver {
     /// A new native host retains up to six targets for at most 30 s.
     /// Also refresh before typing if a click changed the foreground.
     pub async fn screenshot(&self, request: ScreenshotRequest, via: Via) -> Result<Shot, Failure> {
+        self.take_picture(request, via, false).await
+    }
+
+    /// Require a new frame for a post-action observation. A cached
+    /// picture of a static legacy stream cannot satisfy this request.
+    pub async fn fresh_screenshot(
+        &self,
+        request: ScreenshotRequest,
+        via: Via,
+    ) -> Result<Shot, Failure> {
+        self.take_picture(request, via, true).await
+    }
+
+    async fn take_picture(
+        &self,
+        request: ScreenshotRequest,
+        via: Via,
+        fresh: bool,
+    ) -> Result<Shot, Failure> {
         let asked = Instant::now();
         let reason = match self
             .try_native::<Captured>(via, Request::Screenshot(request), true, GUI_WAIT, None)
@@ -676,7 +695,7 @@ impl Driver {
             .await
             .map_err(|failure| joined(&reason, failure))?;
         let (frame, shown) = link
-            .picture()
+            .picture(fresh)
             .await
             .map_err(|failure| joined(&reason, failure))?;
         let meta = CaptureMeta {
@@ -711,9 +730,10 @@ impl Driver {
         // whichever path works, whatever path took the last capture.
         if let Gesture::Scroll { at: None, dx, dy } = gesture {
             return self
-                .unanchored(Action::Scroll { at: None, dx, dy }, |link| async move {
-                    link.scroll(None, dx, dy).await
-                })
+                .unanchored(
+                    Action::Scroll { at: None, dx, dy },
+                    |link, shown| async move { link.scroll(shown.as_ref(), None, dx, dy).await },
+                )
                 .await;
         }
         let (id, record) = self.capture(capture)?;
@@ -802,9 +822,7 @@ impl Driver {
                     Gesture::Drag { from, to, button } => {
                         link.drag(&shown, from, to, button).await?
                     }
-                    Gesture::Scroll { at, dx, dy } => {
-                        link.scroll(at.map(|at| (&shown, at)), dx, dy).await?
-                    }
+                    Gesture::Scroll { at, dx, dy } => link.scroll(Some(&shown), at, dx, dy).await?,
                 }
                 Ok(ActionReport::new(
                     Tier::Desktop,
@@ -831,7 +849,7 @@ impl Driver {
     /// An action without coordinates: native, else the remote desktop.
     async fn unanchored<F, Fut>(&self, action: Action, desktop: F) -> Result<ActionReport, Failure>
     where
-        F: FnOnce(Arc<DesktopLink>) -> Fut,
+        F: FnOnce(Arc<DesktopLink>, Option<Shown>) -> Fut,
         Fut: Future<Output = Result<(), Failure>>,
     {
         self.check_grant()?;
@@ -842,13 +860,21 @@ impl Driver {
                 .iter()
                 .rev()
                 .find(|(_, c)| c.caller == self.caller);
-            if state.needs_picture && recent.is_none()
+            if (state.needs_picture || !state.captures.is_empty()) && recent.is_none()
                 || recent.is_some_and(|(_, c)| c.observed.elapsed() >= CAPTURE_LIFETIME)
             {
                 return Err(stale());
             }
             recent.map(|(_, c)| c.source.clone())
         };
+        if let Some(Source::Desktop { shown, link }) = previous {
+            desktop(self.live_desktop(&link)?, Some(shown)).await?;
+            return Ok(ActionReport::new(
+                Tier::Desktop,
+                "remote desktop input",
+                Some("using the desktop shown by the last capture".into()),
+            ));
+        }
         let (target, session) = match &previous {
             Some(Source::Native {
                 target, session, ..
@@ -862,18 +888,14 @@ impl Driver {
         {
             Ok(_) => Ok(ActionReport::new(Tier::Native, "input", None)),
             Err(reason) => {
-                let link = if let Some(Source::Desktop { shown, link }) = previous {
-                    let link = self.live_desktop(&link)?;
-                    link.showing(&shown)?;
-                    link
-                } else if session.is_some() {
+                if session.is_some() {
                     return Err(stale());
-                } else {
-                    self.desktop()
-                        .await
-                        .map_err(|failure| joined(&reason, failure))?
-                };
-                desktop(link)
+                }
+                let link = self
+                    .desktop()
+                    .await
+                    .map_err(|failure| joined(&reason, failure))?;
+                desktop(link, None)
                     .await
                     .map_err(|failure| joined(&reason, failure))?;
                 Ok(ActionReport::new(
@@ -1003,8 +1025,8 @@ impl Driver {
 
     pub async fn keys(&self, chord: String) -> Result<ActionReport, Failure> {
         let for_desktop = chord.clone();
-        self.unanchored(Action::Keys { chord }, |link| async move {
-            link.chord(&for_desktop).await
+        self.unanchored(Action::Keys { chord }, |link, shown| async move {
+            link.chord(shown.as_ref(), &for_desktop).await
         })
         .await
     }
@@ -1059,8 +1081,8 @@ impl Driver {
 
     async fn type_plain(&self, text: String) -> Result<ActionReport, Failure> {
         let for_desktop = text.clone();
-        self.unanchored(Action::Type { text }, |link| async move {
-            link.text(&for_desktop).await
+        self.unanchored(Action::Type { text }, |link, shown| async move {
+            link.text(shown.as_ref(), &for_desktop).await
         })
         .await
     }

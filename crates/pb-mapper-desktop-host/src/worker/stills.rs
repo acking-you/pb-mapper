@@ -199,6 +199,12 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                 if slot.still_focus.is_some() && slot.state.record.controlling {
                     slot.shared
                         .interrupt(pb_mapper_desktop_access::PauseReason::Focus);
+                    // This may be a control refresh for an older click.
+                    // Invalidate that generation even outside timed sharing,
+                    // then satisfy the same read in the new generation.
+                    slot.still_served = recipient.request.saturating_sub(1);
+                    self.release_slot_control(idx);
+                    continue;
                 }
                 slot.still_focus = Some((recipient.request, batch.focus));
             }
