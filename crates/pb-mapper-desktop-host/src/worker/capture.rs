@@ -53,6 +53,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
         }
         if self.context.is_some() || recovered {
             if changed && self.context.is_some() {
+                self.interrupt_shared(context.desktop != crate::DesktopKind::Ordinary);
                 self.invalidate_all();
             }
             self.keyframe = true;
@@ -83,6 +84,17 @@ impl<B: Backend, K: Clock> Engine<B, K> {
         true
     }
 
+    fn interrupt_shared(&self, secure: bool) {
+        use pb_mapper_desktop_access::PauseReason;
+        for slot in self.slots.iter().flatten() {
+            slot.shared.interrupt(if secure {
+                PauseReason::SecureDesktop
+            } else {
+                PauseReason::Display
+            });
+        }
+    }
+
     /// Capture is unavailable until a retry succeeds. A failure that ends
     /// streaming may be a desktop switch: it starts a new generation and is
     /// retried at once. Any other, such as a capture failing again right
@@ -111,6 +123,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
             self.fatal = Some(failure);
             return;
         }
+        self.interrupt_shared(failure_kind(&failure) == Some(FailureKind::SecureDesktop));
         self.context_due = if self.unavailable.is_none() && self.streaming {
             self.invalidate_all();
             now

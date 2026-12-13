@@ -74,6 +74,12 @@ a position in physical display pixels. Scale `x` and `y` by the display
 missing sample and after 2400 ms minus the reported age. No keys, typed
 text or window names are present.
 
+A paired agent can also read `(await agent.sessionState(id)).agent_control`.
+Its optional `collaboration` records `paused`, `draining` and
+`remaining_secs` at the observation time. Allow for `age_ms` when
+showing a countdown. If paused, wait for the owner to resume, then
+take a new picture. The local gateway cannot authorize an owner action.
+
 The default port is 47391. Set `port` for a different local gateway and
 `timeoutMs` for commands that need more than the default 90 seconds.
 

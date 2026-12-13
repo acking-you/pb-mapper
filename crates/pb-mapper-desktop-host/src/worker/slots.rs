@@ -9,6 +9,7 @@ pub(super) struct ViewerSlot {
     pub color: PeerColor,
     pub shared: Arc<SessionShared>,
     pub writing: Option<pb_mapper_desktop_access::Writing>,
+    _presence: Option<pb_mapper_desktop_access::Presence>,
     pub limits: VideoLimits,
     pub cursor_shapes: bool,
     pub peer_cursors: bool,
@@ -21,6 +22,9 @@ pub(super) struct ViewerSlot {
     /// A frame was produced for this slot since the last desktop change.
     pub streaming: bool,
     pub still_served: u64,
+    /// First frame id in the current uninterrupted focus interval.
+    /// A newly produced frame may not have reached the viewer yet.
+    pub still_focus: Option<(u64, Option<u64>)>,
     pub still_error: Option<(StateReason, String)>,
     pub paused: bool,
     /// The last input sequence taken off the lane, applied or not.
@@ -137,7 +141,13 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                     conn_id,
                     slot: cfg.shared.slot,
                     color: cfg.color,
-                    writing: cfg.shared.access.as_ref().and_then(|p| p.writing()),
+                    _presence: cfg
+                        .shared
+                        .access
+                        .as_ref()
+                        .filter(|_| cfg.shared.collaboration)
+                        .map(|p| p.presence()),
+                    writing: None,
                     shared: cfg.shared,
                     limits: cfg.limits,
                     cursor_shapes: cfg.cursor_shapes,
@@ -147,6 +157,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                     control_note: None,
                     streaming: false,
                     still_served: 0,
+                    still_focus: None,
                     still_error: None,
                     paused,
                     sequence: 0,

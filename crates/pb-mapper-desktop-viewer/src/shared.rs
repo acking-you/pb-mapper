@@ -9,6 +9,7 @@ pub(super) struct ViewerStateSlot {
     pub(super) quality: QualityPreset,
     /// The last host `State`.
     pub(super) host: Option<StateRecord>,
+    pub(super) host_at: Option<Instant>,
     pub(super) activity: Option<(u64, pb_mapper_desktop_proto::activity::Sample)>,
     pub(super) network: ViewerNetwork,
     pub(super) route: Option<Route>,

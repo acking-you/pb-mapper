@@ -47,6 +47,15 @@ pub trait ComputerBackend: 'static {
     fn input_displays(&mut self) -> Vec<DisplayInfo> {
         self.info().displays
     }
+    /// Foreground window and process. No title or accessibility contents.
+    fn input_focus(&mut self) -> Result<Option<(u64, u32)>, Failure> {
+        self.windows(&WindowsRequest::default()).map(|windows| {
+            windows
+                .into_iter()
+                .find(|w| w.focused)
+                .map(|w| (w.id, w.pid))
+        })
+    }
     fn screenshot(&mut self, request: &ScreenshotRequest) -> Result<Picture, Failure>;
     /// Perform the actions in order; how many were performed.
     fn input(&mut self, request: &InputRequest) -> Result<u32, Failure>;

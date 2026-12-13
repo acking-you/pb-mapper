@@ -780,6 +780,16 @@ pub(crate) fn serve<B: Backend>(
             vec![]
         }
         Request::Capture {} => backend.capture_consistent(&context)?,
+        Request::FocusMarker { expected } => {
+            if expected != context || expected.desktop != crate::DesktopKind::Ordinary {
+                return Err(error("invalid focus context"));
+            }
+            backend
+                .focus_marker(&expected)?
+                .unwrap_or_default()
+                .to_le_bytes()
+                .to_vec()
+        }
         Request::PollStill { id, expected } => {
             if id == 0 || expected != context || expected.desktop != crate::DesktopKind::Ordinary {
                 return Err(error("invalid still context"));

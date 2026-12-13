@@ -1243,7 +1243,14 @@ class DesktopLink {
 }
 
 /// The host's authorization snapshot. A participant id is local to this run.
+typedef DesktopCollaboration = ({
+  int remainingSecs,
+  String? paused,
+  bool draining,
+});
+
 typedef DesktopAccess = ({
+  DesktopCollaboration? collaboration,
   int revision,
   String role,
   int participant,
@@ -1257,6 +1264,13 @@ typedef DesktopAccess = ({
   int unconfirmed,
 });
 
+extension DesktopOwner on DesktopAccess {
+  bool get holdsControl =>
+      role == 'owner' &&
+      owner == participant &&
+      (phase == 'owner' || (phase == 'agent' && collaboration != null));
+}
+
 typedef DesktopControlReceipt = ({String outcome, DesktopAccess access});
 
 DesktopAccess? desktopAccess(Object? value) {
@@ -1268,7 +1282,15 @@ DesktopAccess? desktopAccess(Object? value) {
     return null;
   }
   final tasks = value['tasks'] as Map?;
+  final shared = value['collaboration'] as Map?;
   return (
+    collaboration: shared == null
+        ? null
+        : (
+            remainingSecs: shared['remaining_secs'] as int,
+            paused: shared['paused'] as String?,
+            draining: shared['draining'] as bool,
+          ),
     revision: value['revision'] as int,
     participant: value['participant'] as int,
     role: value['role'] as String,

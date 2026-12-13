@@ -93,6 +93,11 @@ pub trait Desktop: Sized {
     /// awareness.
     type Scope;
     fn scope(&self) -> Self::Scope;
+    /// Foreground window identity for on-demand input. This value never
+    /// goes to a viewer and is never queried by normal video or input.
+    fn focus_marker(&self) -> Option<u64> {
+        None
+    }
     /// Bind to the current input desktop. Runs `on_switch` (release held
     /// input, drop the video source) before returning when the binding
     /// moved, and when the ordinary desktop is not the input desktop, which

@@ -621,15 +621,11 @@ class ViewerOverlayLayer extends StatelessWidget {
           fit: StackFit.expand,
           children: [
             ..._phase(context, s),
-            if ((s.access != null ||
-                    (s.target?.ownerInvitation == true &&
-                        s.failure?.code == 'ROOM_FULL')) &&
-                s.phase != DesktopPhase.identityChanged &&
-                s.phase != DesktopPhase.ended)
+            if (compact && _showAccess(s))
               PositionedDirectional(
                 start: 8,
                 end: 8,
-                top: compact ? 12 : kToolbarInsetExpanded + 4,
+                top: 12,
                 child: SafeArea(
                   bottom: false,
                   child: Center(
@@ -637,7 +633,7 @@ class ViewerOverlayLayer extends StatelessWidget {
                   ),
                 ),
               )
-            else if (showsViewOnly(s))
+            else if (!_showAccess(s) && showsViewOnly(s))
               const PositionedDirectional(
                 start: 12,
                 bottom: 34,
@@ -1185,8 +1181,44 @@ class _MacUnlockFormState extends State<_MacUnlockForm> {
 
 /// Kept visible independently of the auto-hiding video toolbar. An owner
 /// can still use it while a full room is waiting to reconnect.
+bool _showAccess(DesktopSessionView s) =>
+    (s.access != null ||
+        s.target?.ownerInvitation == true && s.failure?.code == 'ROOM_FULL') &&
+    s.phase != DesktopPhase.identityChanged &&
+    s.phase != DesktopPhase.ended;
+
+/// Reserve space outside the video and its input surface. Updating a
+/// countdown or a pause reason does not rebuild the texture.
+class ViewerAccessRow extends StatelessWidget {
+  const ViewerAccessRow({
+    super.key,
+    required this.session,
+    required this.actions,
+  });
+  final ValueListenable<DesktopSessionView> session;
+  final ViewerActions actions;
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: session,
+    builder: (context, s, _) => !_showAccess(s)
+        ? const SizedBox.shrink()
+        : ColoredBox(
+            color: ViewerPalette.card,
+            child: Center(
+              child: _AccessBar(session: s, actions: actions, docked: true),
+            ),
+          ),
+  );
+}
+
 class _AccessBar extends StatelessWidget {
-  const _AccessBar({required this.session, required this.actions});
+  const _AccessBar({
+    required this.session,
+    required this.actions,
+    this.docked = false,
+  });
+  final bool docked;
   final DesktopSessionView session;
   final ViewerActions actions;
 
@@ -1195,11 +1227,28 @@ class _AccessBar extends StatelessWidget {
     final l10n = context.l10n;
     final access = session.access;
     final owner = session.target?.ownerInvitation == true;
-    final mine =
-        owner &&
-        access != null &&
-        access.owner == access.participant &&
-        access.phase == 'owner';
+    final mine = owner && access != null && access.holdsControl;
+    final shared = access?.collaboration;
+    final available =
+        session.phase == DesktopPhase.live &&
+        session.capabilities.contains('shared_control');
+    final seconds = shared?.remainingSecs ?? 0;
+    final time =
+        "${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}";
+    final turn = switch (shared?.paused) {
+      _ when shared == null => null,
+      _ when shared.draining => l10n.ownerTurnReleasing,
+      _ when seconds == 0 => l10n.ownerTurnExpired,
+      'input' => l10n.ownerTurnInput,
+      'network' || 'disconnected' => l10n.ownerTurnNetwork,
+      'focus' => l10n.ownerTurnFocus,
+      'display' => l10n.ownerTurnScreen,
+      'secure_desktop' => l10n.ownerTurnSecure,
+      'confirmation' => l10n.ownerTurnCheck,
+      'cleanup' => l10n.ownerUnconfirmed,
+      null => null,
+      _ => l10n.ownerTurnPaused,
+    };
     final pending = session.management;
     final busy = pending == 'stopping' || pending == 'checking';
     final uncertain =
@@ -1218,6 +1267,14 @@ class _AccessBar extends StatelessWidget {
       _ when access?.phase == 'stopping' => l10n.ownerPending(
         access!.outstanding,
       ),
+      _ when shared != null && access?.agent == null => l10n.ownerReadyToInvite(
+        time,
+      ),
+      _ when shared != null && access?.owner != null => l10n.ownerTogether(
+        access!.owner!,
+        access.agent!,
+        time,
+      ),
       _ when mine =>
         session.controlling ? l10n.ownerControlling : l10n.ownerWaiting,
       _ when access?.owner != null => l10n.ownerWatchingOther(access!.owner!),
@@ -1225,14 +1282,27 @@ class _AccessBar extends StatelessWidget {
       _ => l10n.ownerObserving,
     };
     Widget command(String op, String label) => FilledButton(
+      style: FilledButton.styleFrom(
+        backgroundColor: op == 'take_over'
+            ? ViewerPalette.danger
+            : ViewerPalette.fillStrong,
+        foregroundColor: op == 'take_over'
+            ? ViewerPalette.ground
+            : ViewerPalette.text,
+        padding: const EdgeInsets.symmetric(horizontal: 13),
+        minimumSize: const Size(0, 34),
+        tapTargetSize: docked
+            ? MaterialTapTargetSize.shrinkWrap
+            : MaterialTapTargetSize.padded,
+      ),
       onPressed: busy
           ? null
           : () => unawaited(actions.desktop.manageControl(op)),
       child: Text(label),
     );
     return Material(
-      elevation: 3,
-      color: Theme.of(context).colorScheme.surface,
+      elevation: docked ? 0 : 3,
+      color: ViewerPalette.card,
       borderRadius: BorderRadius.circular(14),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
@@ -1244,8 +1314,28 @@ class _AccessBar extends StatelessWidget {
           children: [
             Semantics(
               liveRegion: true,
-              child: Text(text, style: Theme.of(context).textTheme.labelLarge),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    access?.agent == null ? AppIcons.control : AppIcons.agent,
+                    color: access?.agent == null
+                        ? ViewerPalette.signal
+                        : const Color(0xFFC5B3FE),
+                    size: 18,
+                  ),
+                  const SizedBox(width: 7),
+                  Flexible(
+                    child: Text(
+                      text,
+                      style: Theme.of(context).textTheme.labelLarge,
+                    ),
+                  ),
+                ],
+              ),
             ),
+            if (turn != null && access?.agent != null && pending == null)
+              Text(turn, style: Theme.of(context).textTheme.labelLarge),
             if (access != null &&
                 access.completed + access.cancelled + access.unconfirmed > 0)
               Text(
@@ -1273,6 +1363,13 @@ class _AccessBar extends StatelessWidget {
             if (owner && !busy)
               if (uncertain || access?.owner != null && !mine)
                 command('status', l10n.ownerRecheck)
+              else if (mine && shared != null)
+                command(
+                  'take_over',
+                  access.agent == null
+                      ? l10n.ownerEndTogether
+                      : l10n.ownerTakeOver,
+                )
               else if (mine)
                 command('release', l10n.ownerRelease)
               else
@@ -1282,9 +1379,33 @@ class _AccessBar extends StatelessWidget {
                       ? l10n.ownerClaim
                       : l10n.ownerTakeOver,
                 ),
+            if (available &&
+                owner &&
+                !uncertain &&
+                access != null &&
+                (mine || access.owner == null))
+              if (shared == null)
+                command('share', l10n.ownerShareFive)
+              else if (mine &&
+                  !shared.draining &&
+                  shared.paused != 'cleanup') ...[
+                if (seconds == 0)
+                  command('share', l10n.ownerRenewFive)
+                else if (access.agent != null)
+                  if (shared.paused == null)
+                    command('pause', l10n.ownerPauseAgent)
+                  else
+                    command('resume', l10n.ownerResumeAgent),
+                if (access.agent != null && seconds > 0)
+                  TextButton(
+                    onPressed: () =>
+                        unawaited(actions.desktop.manageControl('hand_over')),
+                    child: Text(l10n.ownerHandOver),
+                  ),
+              ],
             TextButton(
               onPressed: () => unawaited(actions.onDisconnect()),
-              child: Text(l10n.ownerExit),
+              child: Text(mine ? l10n.viewerDisconnect : l10n.ownerExit),
             ),
           ],
         ),

@@ -4,6 +4,16 @@
 use super::*;
 
 impl Viewer {
+    /// Most recent host control state, with the local time it arrived.
+    /// Reading this opens no session and sends no probe.
+    pub fn access_snapshot(&self) -> Option<(pb_mapper_desktop_proto::access::Access, Instant)> {
+        let state = self.shared.state.lock();
+        if state.stopped.is_some() {
+            return None;
+        }
+        Some((state.host.as_ref()?.access?, state.host_at?))
+    }
+
     /// The per-vsync view: no allocation, no waiting.
     pub fn view(&self) -> DesktopView {
         let now = Instant::now();

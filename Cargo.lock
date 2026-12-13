@@ -3312,6 +3312,7 @@ dependencies = [
  "pb-mapper-computer-win",
  "pb-mapper-desktop-access",
  "pb-mapper-desktop-transport",
+ "rand 0.10.2",
  "serde",
  "serde_json",
  "tokio",
@@ -3371,7 +3372,7 @@ name = "pb-mapper-computer-proto"
 version = "0.19.0"
 dependencies = [
  "base64 0.23.1",
- "pb-mapper-desktop-activity",
+ "pb-mapper-desktop-proto",
  "serde",
  "serde_json",
 ]
@@ -3382,7 +3383,7 @@ version = "0.19.0"
 dependencies = [
  "parking_lot",
  "pb-mapper-client",
- "pb-mapper-desktop-activity",
+ "pb-mapper-desktop-proto",
  "pb-mapper-desktop-viewer",
  "rand 0.10.2",
  "serde",

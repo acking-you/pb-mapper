@@ -280,6 +280,7 @@ class _DesktopViewerState extends State<DesktopViewer> with WindowListener {
         children: [
           if (!_fullscreen)
             ViewerTitleBar(title: widget.title, onBack: widget.onBack),
+          ViewerAccessRow(session: _desktop.session, actions: _actions),
           Expanded(
             child: Stack(
               children: [

@@ -2,7 +2,10 @@
 //! neither a driver nor a connection open and cannot start or refresh one.
 use parking_lot::Mutex;
 use pb_mapper_client::sdk::{Connection, PathSnapshot, TunnelStatus};
-use pb_mapper_desktop_activity::{Activity, Sample};
+use pb_mapper_desktop_proto::{
+    access::{Access, Role},
+    activity::{Activity, Sample},
+};
 use pb_mapper_desktop_viewer::Viewer;
 use serde::Serialize;
 use std::{
@@ -21,8 +24,21 @@ pub enum Source {
     AgentNative,
 }
 
+/// A previously received agent view, never an authorization decision.
+/// The countdown is the value at observation. Owner-only task details
+/// are never forwarded through the agent gateway.
+#[derive(Clone, Debug, Serialize)]
+pub struct AgentControl {
+    pub source: Source,
+    pub observed_at: u64,
+    pub age_ms: u64,
+    #[serde(flatten)]
+    pub access: Access,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct SessionState {
+    pub agent_control: Option<AgentControl>,
     /// Current GUI input only. Never included in the path history.
     pub agent_activity: Option<Activity>,
     /// The agent can be idle while a human is watching.
@@ -140,6 +156,7 @@ impl Entry {
 #[derive(Default)]
 struct Book {
     native_activity: Option<Sample>,
+    native_control: Option<(Access, Instant)>,
     entries: Vec<Entry>,
     history: VecDeque<Change>,
     seq: u64,
@@ -261,6 +278,13 @@ impl Sessions {
         self.0.lock().native_activity = activity.map(|a| Sample::received(a, Instant::now()));
     }
 
+    /// Only a paired agent can publish this snapshot.
+    pub fn native_control(&self, access: Option<Access>) {
+        self.0.lock().native_control = access
+            .filter(|a| a.role == Role::Agent)
+            .map(|a| (a, Instant::now()));
+    }
+
     pub fn snapshot(&self) -> SessionState {
         let mut book = self.0.lock();
         book.refresh();
@@ -273,7 +297,33 @@ impl Sessions {
         let now = Instant::now();
         if !participants.iter().any(|p| p.source == Source::AgentNative) {
             book.native_activity = None;
+            book.native_control = None;
         }
+        let agent_control = book
+            .entries
+            .iter()
+            .filter_map(|entry| {
+                let Watch::Desktop(viewer) = &entry.watch else {
+                    return None;
+                };
+                let (access, at) = viewer.upgrade()?.access_snapshot()?;
+                (access.role == Role::Agent).then_some((Source::AgentDesktop, access, at))
+            })
+            .chain(
+                book.native_control
+                    .map(|(access, at)| (Source::AgentNative, access, at)),
+            )
+            .max_by_key(|(_, access, at)| (access.revision, *at))
+            .map(|(source, mut access, at)| {
+                let age_ms = ms(now.saturating_duration_since(at));
+                access.tasks = None;
+                AgentControl {
+                    source,
+                    age_ms,
+                    observed_at: unix_ms().saturating_sub(age_ms),
+                    access,
+                }
+            });
         let native = book.native_activity.and_then(|s| s.current(now));
         let agent_activity = book
             .entries
@@ -285,8 +335,16 @@ impl Sessions {
                 viewer.upgrade()?.view().agent_activity
             })
             .chain(native)
+            .filter(|a| {
+                agent_control.as_ref().is_none_or(|control| {
+                    control.access.controls()
+                        && a.access_revision == Some(control.access.revision)
+                        && a.participant == Some(control.access.participant)
+                })
+            })
             .min_by_key(|a| a.age_ms);
         SessionState {
+            agent_control,
             agent_activity,
             state: if connected { "connected" } else { "idle" },
             sample_age_ms: participants

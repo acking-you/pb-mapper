@@ -64,7 +64,29 @@ export interface AgentActivity {
   age_ms: number;
 }
 
+export interface AgentControl {
+  source: "agent_desktop" | "agent_native";
+  observed_at: number;
+  age_ms: number;
+  revision: number;
+  participant: number;
+  role: "agent";
+  phase: "watching" | "agent" | "owner" | "stopping" | "unconfirmed";
+  owner: number | null;
+  agent: number | null;
+  outstanding: number;
+  expires_in_secs: number;
+  /** Measured at observed_at. Only the paired owner can resume input. */
+  collaboration?: {
+    remaining_secs: number;
+    paused: "owner" | "input" | "expired" | "disconnected" | "network" | "display" |
+      "secure_desktop" | "focus" | "confirmation" | "cleanup" | null;
+    draining: boolean;
+  };
+}
+
 export interface SessionState {
+  agent_control?: AgentControl | null;
   agent_activity?: AgentActivity | null;
   state: "connected" | "idle";
   participants: Participant[];

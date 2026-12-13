@@ -48,6 +48,11 @@ impl ComputerBackend for WinComputer {
         }
     }
 
+    fn input_focus(&mut self) -> Result<Option<(u64, u32)>, Failure> {
+        desktop::ordinary()?;
+        Ok(apps::input_focus())
+    }
+
     fn input_displays(&mut self) -> Vec<pb_mapper_computer_proto::DisplayInfo> {
         desktop::displays()
     }

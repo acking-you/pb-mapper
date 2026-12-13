@@ -634,6 +634,7 @@ impl Reader<'_> {
                 );
                 self.shared.state.lock().update(Instant::now(), |slot| {
                     slot.host = Some(host);
+                    slot.host_at = Some(at);
                     if slot.activity(at).is_none() {
                         slot.activity = None;
                     }

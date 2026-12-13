@@ -293,6 +293,26 @@ fn read_geometry(
 impl Desktop for MacDesktop {
     type Scope = ();
     fn scope(&self) {}
+    fn focus_marker(&self) -> Option<u64> {
+        use objc2_core_foundation::{CFArray, CFDictionary};
+        use objc2_core_graphics::{
+            CGWindowListCopyWindowInfo, CGWindowListOption, kCGWindowLayer, kCGWindowNumber,
+        };
+        // On-screen windows, front to back, excluding desktop items.
+        let windows = CGWindowListCopyWindowInfo(CGWindowListOption(1 | 16), 0)?;
+        // SAFETY: the window list consists of dictionaries. Both keys
+        // are Core Graphics constants with process lifetime.
+        let windows: CFRetained<CFArray<CFDictionary>> =
+            unsafe { CFRetained::cast_unchecked(windows) };
+        let (layer, number) = unsafe { (kCGWindowLayer, kCGWindowNumber) };
+        for i in 0..windows.len() {
+            let info = windows.get(i)?;
+            if cf::value::<CFNumber>(&info, layer).and_then(|n| n.as_i64()) == Some(0) {
+                return u64::try_from(cf::value::<CFNumber>(&info, number)?.as_i64()?).ok();
+            }
+        }
+        None
+    }
     fn prepare(&mut self, on_switch: impl FnOnce()) -> Result<()> {
         self.session(false, on_switch)
     }

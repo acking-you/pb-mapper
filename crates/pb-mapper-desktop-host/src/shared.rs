@@ -70,6 +70,7 @@ pub(crate) struct SessionShared {
     pub policy: Arc<Policy>,
     pub access: Option<pb_mapper_desktop_access::Permit>,
     pub scoped: bool,
+    pub collaboration: bool,
     pub auth: parking_lot::Mutex<AuthLedger>,
     pub lane: InputLane,
     pub outgoing: Outgoing,
@@ -117,8 +118,20 @@ impl SessionShared {
     pub fn enqueue(&self, command: LaneCommand) -> bool {
         let mut revision = 0;
         if let Some(permit) = &self.access {
-            let access = permit.access();
+            let access = if self.collaboration
+                && matches!(
+                    command,
+                    LaneCommand::Input(_)
+                        | LaneCommand::Unlock(_)
+                        | LaneCommand::DisplayMode(_)
+                        | LaneCommand::SelectDisplay(_)
+                ) {
+                permit.human_input()
+            } else {
+                permit.access()
+            };
             if !permit.live()
+                || !self.collaboration && access.collaboration.is_some()
                 || !access.controls()
                     && !matches!(
                         command,
@@ -128,6 +141,32 @@ impl SessionShared {
                     )
             {
                 return false;
+            }
+            if access.role == pb_mapper_desktop_access::Role::Agent
+                && access.collaboration.is_some()
+            {
+                let confirm = match &command {
+                    LaneCommand::Input(event) => matches!(
+                        event.input,
+                        crate::Input::Lock {}
+                            | crate::Input::Key {
+                                key: crate::Key::Delete,
+                                down: true
+                            }
+                            | crate::Input::PhysicalKey {
+                                usage: 0x4c,
+                                down: true
+                            }
+                    ),
+                    LaneCommand::Unlock(_)
+                    | LaneCommand::DisplayMode(_)
+                    | LaneCommand::SelectDisplay(_) => true,
+                    _ => false,
+                };
+                if confirm {
+                    self.interrupt(pb_mapper_desktop_access::PauseReason::Confirmation);
+                    return false;
+                }
             }
             revision = access.revision;
         }
@@ -147,7 +186,20 @@ impl SessionShared {
     }
 
     pub fn can_write(&self) -> bool {
-        self.policy.allowed() && self.access.as_ref().is_none_or(|grant| grant.may_write())
+        self.policy.allowed()
+            && self.access.as_ref().is_none_or(|grant| {
+                let access = grant.access();
+                grant.live()
+                    && access.controls()
+                    && (self.collaboration || access.collaboration.is_none())
+            })
+    }
+
+    pub fn interrupt(&self, reason: pb_mapper_desktop_access::PauseReason) {
+        if let Some(permit) = &self.access {
+            permit.pause(reason);
+            self.wake.notify();
+        }
     }
 
     pub async fn revoked(&self) {
@@ -192,6 +244,7 @@ impl SessionShared {
             policy,
             access: None,
             scoped: false,
+            collaboration: false,
             auth: parking_lot::Mutex::new(AuthLedger::new(EngineState::FIRST_GENERATION)),
             lane: InputLane::new(wake.clone()),
             outgoing: Outgoing::new(),

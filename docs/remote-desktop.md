@@ -578,8 +578,8 @@ the client conveys authority. The host compares an independent random
 grant on each pinned TLS connection, including standby promotion.
 Existing unpaired identities keep their previous policy.
 
-`ViewerStatus.access` is present only on a paired host when both ends list
-`scoped_control`. It identifies the participant, authorization revision and
+A paired host sends `ViewerStatus.access` after negotiating
+`scoped_control` or its extension `shared_control`. It identifies the participant, authorization revision and
 controller. A guest can signal a request for control. The serving computer
 sees `HostViewer.control_requested` and can issue an owner invitation
 privately. The request never upgrades that guest connection.
@@ -611,6 +611,38 @@ synthetic images. Run
 It fills the room, races two owners and checks the winner, retained
 viewers, input cleanup, revocation, duplicate receipt and re-invitation.
 On Unix it also starts and cancels a background job.
+
+### Taking turns with an agent
+
+An owner watching a primary video session can send `Share { seconds }`
+through `Viewer::manage` with the latest revision and a new request number.
+The host accepts 1 to 900 seconds. The app requests five minutes. Only an
+owner can issue this command, `Pause`, `Resume` or `HandOver`. Query
+`SharedStatus` for an up-to-date receipt. These operations require
+`shared_control`. Peers with only `scoped_control` receive the original
+fields and cannot inject during collaboration. `TakeOver` still works.
+
+`Access.collaboration` carries the remaining time, a possible pause reason
+and whether input is draining. The first owner input interrupts the
+agent ahead of the ordinary lane. The old turn loses its queued work.
+Held input is released by source before the next writer starts. A change
+of primary path, loss of the watching owner, timeout, a secure desktop
+or a detected change of display or foreground pauses the agent. Wait
+for cleanup, check what was already entered, then explicitly resume or
+renew. A fresh capture is required. `HandOver` ends the time limit and
+restores the invited agent's independent scope. End collaboration this
+way only if the agent may again use its original native permissions.
+
+Native shared input names a short-lived host capture. The GUI thread
+rechecks the participant, revision, display geometry, foreground when
+available and any selected window before input and between text chunks.
+A still subscriber's input references a presented frame from the same
+desktop and foreground interval. Host checks cannot infer the business
+meaning of a click. Keep payments, destructive confirmations, credentials
+and elevation with a human.
+
+Run `cargo test -p pb-mapper-computer-agent --test computer shared_input`
+and see the [synthetic loopback run](benchmarks/2026-12-14-computer-use/README.md).
 
 ## Who is viewing, and a hidden window
 
@@ -1112,8 +1144,8 @@ refused over such a grant (`HELPER_OUTDATED`, `HELPER_FOREIGN_APP`), since
 configuring it from here would replace its view-only, relay-only or paused
 policy, and under another service name its invitation.
 
-Protocol 15 uses the pipes `pb-mapper.desktop-helper.v15` and
-`pb-mapper.desktop-background.v15`. The approved local app can enable
+Protocol 16 uses the pipes `pb-mapper.desktop-helper.v16` and
+`pb-mapper.desktop-background.v16`. The approved local app can enable
 separate invitations and request a one-time response with an owner or
 agent invitation. The status snapshot never repeats that response.
 The helper's `poll_still` asks for one

@@ -119,6 +119,9 @@ pub const CAPABILITY_STANDBY: &str = "standby";
 pub const CAPABILITY_ROOM: &str = "room_info";
 /// Per-viewer grants and control changes for paired sharing.
 pub const CAPABILITY_ACCESS: &str = "scoped_control";
+/// Includes scoped control. Never send a timed grant or a shared
+/// control command to an end that did not list this capability.
+pub const CAPABILITY_SHARED: &str = "shared_control";
 /// Owner-only connection. No slots, video or input queue.
 pub const CAPABILITY_MANAGE: &str = "manage_control";
 /// A JPEG on explicit demand, independent of the room video encoder.

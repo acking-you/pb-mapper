@@ -608,14 +608,21 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                 continue;
             };
             let access = permit.access();
+            let revised = slot
+                .state
+                .record
+                .access
+                .is_some_and(|old| old.revision != access.revision);
             if slot.shared.scoped {
                 slot.state.record.access = Some(access);
             }
-            let write = allowed && access.controls() && permit.live();
+            let write = allowed
+                && access.controls()
+                && permit.live()
+                && (slot.shared.collaboration || access.collaboration.is_none());
             slot.state.record.control_allowed = write;
-            if write && slot.writing.is_none() {
-                slot.writing = permit.writing();
-            } else if !write && slot.writing.is_some() {
+            let stale = slot.writing.as_ref().is_some_and(|w| !w.current());
+            if !write && slot.writing.is_some() {
                 self.release_slot_control(idx);
                 // Scope changes do not advance the global policy. Keep
                 // the writing guard through restoration, even while
@@ -628,6 +635,27 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                     slot.drained.clear();
                     slot.writing = None;
                 }
+                continue;
+            }
+            if stale || revised && access.role != pb_mapper_desktop_access::Role::Observer {
+                if access.role == pb_mapper_desktop_access::Role::Agent {
+                    // The new turn requires a new still and presentation.
+                    self.release_slot_control(idx);
+                } else {
+                    // A human's first event is already queued with the
+                    // new revision. Keep their live picture and input lane.
+                    self.drop_slot_held(idx);
+                    self.release_slot_inputs(idx);
+                }
+                if let Some(slot) = &mut self.slots[idx] {
+                    slot.writing = None;
+                }
+            }
+            if write
+                && let Some(slot) = &mut self.slots[idx]
+                && slot.writing.is_none()
+            {
+                slot.writing = slot.shared.access.as_ref().and_then(|p| p.writing());
             }
         }
         if self.room.restore_requested.swap(false, Ordering::AcqRel) {

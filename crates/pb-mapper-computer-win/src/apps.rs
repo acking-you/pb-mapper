@@ -31,6 +31,17 @@ unsafe extern "system" fn collect(window: HWND, list: LPARAM) -> BOOL {
     BOOL(1)
 }
 
+pub(super) fn input_focus() -> Option<(u64, u32)> {
+    // SAFETY: the returned handle is borrowed, and the out parameter
+    // points to the local process id throughout this call.
+    unsafe {
+        let window = GetForegroundWindow();
+        let mut pid = 0;
+        (GetWindowThreadProcessId(window, Some(&mut pid)) != 0)
+            .then_some((window.0 as usize as u64, pid))
+    }
+}
+
 pub(super) fn handle(id: u64) -> HWND {
     HWND(id as usize as *mut c_void)
 }

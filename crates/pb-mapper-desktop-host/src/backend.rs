@@ -33,6 +33,11 @@ pub const DRAIN_POLL: Duration = Duration::from_millis(2);
 pub trait Backend: 'static {
     /// The selected display's geometry now, in physical pixels.
     fn display(&mut self) -> Result<Display>;
+    /// Optional foreground identity. Only used for input based on
+    /// on-demand stills. It never enters media or the remote protocol.
+    fn focus_marker(&mut self, _expected: &DesktopContext) -> Result<Option<u64>> {
+        Ok(None)
+    }
     fn context(&mut self) -> Result<DesktopContext> {
         Ok(DesktopContext {
             display: self.display()?,
@@ -324,6 +329,9 @@ pub(crate) fn capture_checked<B: Backend + ?Sized>(
 impl<B: Backend + ?Sized> Backend for Box<B> {
     fn display(&mut self) -> Result<Display> {
         (**self).display()
+    }
+    fn focus_marker(&mut self, expected: &DesktopContext) -> Result<Option<u64>> {
+        (**self).focus_marker(expected)
     }
     fn context(&mut self) -> Result<DesktopContext> {
         (**self).context()

@@ -9,13 +9,15 @@ use pb_mapper_computer_proto::{
     MouseButton, ScreenshotRequest, UiActRequest, UiTreeRequest, WindowsReply, WindowsRequest,
 };
 use pb_mapper_computer_proto::{
-    Observed, Point,
+    CaptureTarget, Captured, Observed, Point, Rect,
     activity::{Activity, Kind, Position, Publisher, Source},
 };
-use pb_mapper_desktop_access::Permit;
+use pb_mapper_desktop_access::{PauseReason, Permit};
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+use std::time::Instant;
 use tokio::sync::{mpsc, oneshot};
 
 /// The JSON and binary data of one reply.
@@ -49,7 +51,7 @@ impl Reply {
 pub(crate) enum GuiCall {
     Info(Box<HostInfo>),
     Screenshot(ScreenshotRequest),
-    Input(InputRequest),
+    Input(InputRequest, Option<CaptureTarget>),
     Windows(WindowsRequest),
     Focus(FocusRequest),
     Launch(LaunchRequest),
@@ -146,25 +148,20 @@ impl GuiLane {
                             answer.send(Err(Failure::failed("the computer service is stopping")));
                         continue;
                     }
-                    let result = if let Some(permit) = permit {
-                        if permit.may_write() {
-                            scope.permit = Some(permit.clone());
-                            match call {
-                                GuiCall::Input(request) => {
-                                    scope.input(&mut backend, request, &permit, &halt)
-                                }
-                                call => scope.run(&mut backend, call),
-                            }
-                        } else {
-                            Err(revoked())
+                    let result = scope.dispatch(&mut backend, call, permit.as_ref(), &halt);
+                    if let Err(failure) = &result {
+                        if failure.kind == FailureKind::SecureDesktop
+                            && let Some(permit) = &permit
+                        {
+                            permit.pause(PauseReason::SecureDesktop);
                         }
-                    } else {
-                        scope.run(&mut backend, call)
-                    };
-                    if result.as_ref().is_err_and(|e| {
-                        matches!(e.kind, FailureKind::SecureDesktop | FailureKind::Revoked)
-                    }) {
-                        scope.activity.clear();
+                        if matches!(
+                            failure.kind,
+                            FailureKind::SecureDesktop | FailureKind::Revoked
+                        ) {
+                            scope.activity.clear();
+                            scope.frames.clear();
+                        }
                     }
                     let _ = answer.send(result);
                 }
@@ -211,19 +208,198 @@ fn revoked() -> Failure {
     )
 }
 
+fn changed() -> Failure {
+    Failure::new(
+        FailureKind::Stale,
+        "the frame or input target has changed; take another screenshot",
+    )
+}
+
+fn interrupted(permit: &Permit) -> Failure {
+    if permit.live() {
+        Failure::new(
+            FailureKind::ControlDenied,
+            "input paused before completion; verify any partial input",
+        )
+    } else {
+        revoked()
+    }
+}
+
+/// Private to this GUI thread. Never retain a title, label or frame
+/// bytes, or use a caller's claimed foreground window for authorization.
+#[derive(Clone, PartialEq)]
+struct Screen {
+    displays: Vec<(u32, Rect, f64)>,
+    focus: Option<(u64, u32)>,
+    window: Option<(u64, u32, Rect)>,
+}
+
+impl Screen {
+    fn read(backend: &mut impl ComputerBackend, window: Option<u64>) -> Result<Self, Failure> {
+        let displays = backend
+            .input_displays()
+            .into_iter()
+            .map(|d| (d.id, d.bounds, d.scale))
+            .collect();
+        let focus = match backend.input_focus() {
+            Ok(focus) => focus,
+            Err(failure)
+                if matches!(
+                    failure.kind,
+                    FailureKind::PermissionDenied | FailureKind::Unsupported
+                ) =>
+            {
+                None
+            }
+            Err(failure) => return Err(failure),
+        };
+        let window = if let Some(id) = window {
+            let w = backend
+                .windows(&WindowsRequest::default())?
+                .into_iter()
+                .find(|w| w.id == id)
+                .ok_or_else(changed)?;
+            Some((w.id, w.pid, w.bounds))
+        } else {
+            None
+        };
+        Ok(Self {
+            displays,
+            focus,
+            window,
+        })
+    }
+
+    fn check(
+        &self,
+        backend: &mut impl ComputerBackend,
+        permit: Option<&Permit>,
+    ) -> Result<(), Failure> {
+        let now = Self::read(backend, self.window.map(|w| w.0));
+        if now.as_ref().is_ok_and(|s| s == self) {
+            return Ok(());
+        }
+        if let Some(permit) = permit {
+            permit.pause(match &now {
+                Err(failure) if failure.kind == FailureKind::SecureDesktop => {
+                    PauseReason::SecureDesktop
+                }
+                Ok(s) if self.displays != s.displays => PauseReason::Display,
+                _ => PauseReason::Focus,
+            });
+        }
+        Err(now.err().unwrap_or_else(changed))
+    }
+}
+
+struct Frame {
+    target: CaptureTarget,
+    screen: Screen,
+    at: Instant,
+}
+
 #[derive(Default)]
 struct GuiScope {
+    frames: VecDeque<Frame>,
     activity: Publisher,
     permit: Option<Permit>,
     buttons: Vec<MouseButton>,
 }
 
 impl GuiScope {
+    fn dispatch(
+        &mut self,
+        backend: &mut impl ComputerBackend,
+        call: GuiCall,
+        permit: Option<&Permit>,
+        halt: &AtomicBool,
+    ) -> Result<Reply, Failure> {
+        if permit.is_some_and(|p| !p.live()) {
+            return Err(revoked());
+        }
+        match call {
+            GuiCall::Info(_) | GuiCall::Windows(_) => return self.run(backend, call),
+            GuiCall::Screenshot(request) => return self.capture(backend, request, permit),
+            _ => {}
+        }
+        if let Some(permit) = permit {
+            if !permit.may_write() {
+                return Err(interrupted(permit));
+            }
+            self.permit = Some(permit.clone());
+        }
+        if let GuiCall::Input(request, target) = call {
+            let screen = target
+                .map(|target| {
+                    self.frames
+                        .iter()
+                        .find(|frame| {
+                            frame.target == target && frame.at.elapsed() < Duration::from_secs(30)
+                        })
+                        .map(|frame| frame.screen.clone())
+                        .ok_or_else(changed)
+                })
+                .transpose()?;
+            if let Some(permit) = permit {
+                return self.input(backend, request, screen.as_ref(), permit, halt);
+            }
+            if let Some(screen) = screen {
+                screen.check(backend, None)?;
+            }
+            return self.run(backend, GuiCall::Input(request, None));
+        }
+        self.run(backend, call)
+    }
+
+    fn capture(
+        &mut self,
+        backend: &mut impl ComputerBackend,
+        request: ScreenshotRequest,
+        permit: Option<&Permit>,
+    ) -> Result<Reply, Failure> {
+        let access = permit.map(Permit::access);
+        let at = Instant::now();
+        let screen = Screen::read(backend, request.window)?;
+        let Picture {
+            meta,
+            format,
+            bytes,
+        } = backend.screenshot(&request)?;
+        if bytes.len() > MAX_IMAGE {
+            return Err(Failure::failed(
+                "the screenshot is too large to send; ask for a smaller max_size or JPEG",
+            ));
+        }
+        screen.check(backend, permit)?;
+        if access.map(|a| a.revision) != permit.map(|p| p.access().revision) {
+            return Err(changed());
+        }
+        let target = CaptureTarget {
+            nonce: rand::random(),
+            participant: access.map(|a| a.participant),
+            access_revision: access.map(|a| a.revision),
+        };
+        if self.frames.len() == 6 {
+            self.frames.pop_front();
+        }
+        self.frames.push_back(Frame { target, screen, at });
+        Reply::with_binary(
+            &Captured {
+                access,
+                screenshot: pb_mapper_computer_proto::ScreenshotReply { meta, format },
+                target: Some(target),
+            },
+            bytes,
+        )
+    }
+
     fn release(&mut self, backend: &mut impl ComputerBackend) {
         self.activity.clear_source(Source::Native);
         let Some(permit) = self.permit.take() else {
             return;
         };
+        self.frames.clear();
         backend.clear_snapshots();
         for button in self.buttons.drain(..) {
             let release = InputRequest {
@@ -245,6 +421,7 @@ impl GuiScope {
         &mut self,
         backend: &mut impl ComputerBackend,
         request: InputRequest,
+        screen: Option<&Screen>,
         permit: &Permit,
         halt: &AtomicBool,
     ) -> Result<Reply, Failure> {
@@ -255,11 +432,15 @@ impl GuiScope {
             if permit.may_write() && !halt.load(Ordering::Acquire) {
                 Ok(())
             } else {
-                Err(revoked())
+                Err(interrupted(permit))
             }
         };
         let mut step = |action| {
             check()?;
+            if let Some(screen) = screen {
+                screen.check(backend, Some(permit))?;
+                check()?;
+            }
             let button = match &action {
                 Action::Button { button, down } => Some((*button, *down)),
                 _ => None,
@@ -310,6 +491,7 @@ impl GuiScope {
             performed += 1;
         }
         Reply::ok(&Observed {
+            access: self.permit.as_ref().map(Permit::access),
             reply: InputReply { performed },
             // A trailing wait can outlive the marker. Never restart
             // its clock or pick up another source's latest input.
@@ -344,6 +526,7 @@ impl GuiScope {
 
     fn observed<T: serde::Serialize>(&self, reply: T, kind: Kind) -> Result<Reply, Failure> {
         Reply::ok(&Observed {
+            access: self.permit.as_ref().map(Permit::access),
             reply,
             agent_activity: Some(self.publish(kind, None)),
         })
@@ -365,23 +548,8 @@ impl GuiScope {
                 info.features.accessibility = accessibility;
                 Reply::ok(&*info)
             }
-            GuiCall::Screenshot(request) => {
-                let Picture {
-                    meta,
-                    format,
-                    bytes,
-                } = backend.screenshot(&request)?;
-                if bytes.len() > MAX_IMAGE {
-                    return Err(Failure::failed(
-                        "the screenshot is too large to send; ask for a smaller max_size or JPEG",
-                    ));
-                }
-                Reply::with_binary(
-                    &pb_mapper_computer_proto::ScreenshotReply { meta, format },
-                    bytes,
-                )
-            }
-            GuiCall::Input(request) => {
+            GuiCall::Screenshot(_) => Err(Failure::invalid("screenshot needs the GUI scope")),
+            GuiCall::Input(request, _) => {
                 request.validate()?;
                 let performed = backend.input(&request)?;
                 let agent_activity = request
@@ -392,6 +560,7 @@ impl GuiScope {
                     .take_while(|a| !matches!(a, Action::Wait { .. }))
                     .find_map(|a| self.record(backend, a));
                 Reply::ok(&Observed {
+                    access: self.permit.as_ref().map(Permit::access),
                     reply: InputReply { performed },
                     agent_activity,
                 })
