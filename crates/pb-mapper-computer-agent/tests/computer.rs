@@ -498,11 +498,14 @@ async fn the_native_path_serves_gui_shell_files_and_forwarding() {
             ],
         },
     };
-    assert!(
+    assert_eq!(
         remote
             .call::<InputReply>(&batch, &[], Duration::from_secs(5))
             .await
-            .is_err()
+            .unwrap_err()
+            .into_failure()
+            .kind,
+        FailureKind::Partial
     );
     assert_eq!(
         *machine.seen.actions.lock().unwrap(),

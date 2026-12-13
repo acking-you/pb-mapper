@@ -315,7 +315,7 @@ impl AndroidComputer {
         // changes nothing.
         let planned = input::plan(&request.actions, self.pointer, &geometry)?;
         let mut applied = false;
-        let mut run = || -> Result<u32, Failure> {
+        let run = || -> Result<u32, Failure> {
             let mut performed = 0;
             for action in planned {
                 check(self)?;
