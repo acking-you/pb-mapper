@@ -646,3 +646,204 @@ async fn shared_input_requires_a_new_turn_and_a_new_picture() {
     driver.close().await;
     machine.stop().await;
 }
+
+/// Two independent agents share positions across the native and desktop
+/// paths, but never share capacity, input batches, targets or jobs. Revoking
+/// one must release its held button and leave the other's capture usable.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn multiple_agents_share_positions_but_keep_separate_authority() {
+    use pb_mapper_computer_proto::{Captured, InputReply, Request};
+    use pb_mapper_desktop_proto::{
+        Invitation, VideoCodec,
+        access::{ControlLimits, OperatorView, Outcome, Role},
+    };
+    use pb_mapper_desktop_viewer::{Viewer, ViewerConfig};
+
+    let machine = with_identity(
+        "computer-multi",
+        Vec::new(),
+        HostIdentity::generate_paired().unwrap(),
+    )
+    .await;
+    let client = Client::from_credential(
+        machine._relay.addr().to_string(),
+        admin_credential(),
+        true,
+        None,
+    );
+    let host = &machine.desktop;
+    let limits = ControlLimits {
+        total: 2,
+        humans: 1,
+        agents: 2,
+    };
+    host.set_control_limits(limits).unwrap();
+    let (one, first) = host.issue_numbered(Role::Agent).unwrap();
+    let (two, second) = host.issue_numbered(Role::Agent).unwrap();
+    assert_ne!(one, two);
+    assert!(host.issue_numbered(Role::Agent).is_err());
+    assert!(
+        host.set_control_limits(ControlLimits { total: 1, ..limits })
+            .is_err()
+    );
+    let agent = |grant: &Invitation| {
+        let mut native = machine.computer.invitation().clone();
+        native.token = grant.token_text();
+        native.desktop = Some(grant.encode());
+        Driver::new(client.clone(), relay_only(), Some(native), None).unwrap()
+    };
+    let left = agent(&first);
+    let right = agent(&second);
+    let spectator = Viewer::connect(
+        &client,
+        host.invitation(),
+        relay_only(),
+        ViewerConfig::new(vec![VideoCodec::Jpeg]),
+    )
+    .await
+    .unwrap();
+    let mut changes = spectator.watch(Duration::from_millis(20));
+    let wait = Duration::from_secs(8);
+    let shot = right
+        .screenshot(Default::default(), Via::Desktop)
+        .await
+        .unwrap();
+    right
+        .click(
+            Target::Pixel { x: 800.0, y: 450.0 },
+            MouseButton::Left,
+            1,
+            Some(shot.capture),
+        )
+        .await
+        .unwrap();
+    let observe = async |d: &Driver| {
+        d.remote()
+            .unwrap()
+            .call::<Captured>(&Request::Screenshot(Default::default()), &[], wait)
+            .await
+            .unwrap()
+            .0
+            .target
+            .unwrap()
+    };
+    let a = observe(&left).await;
+    let b = observe(&right).await;
+    let input = async |d: &Driver, target, actions| {
+        d.remote()
+            .unwrap()
+            .call::<InputReply>(
+                &Request::InputAt {
+                    target,
+                    input: InputRequest { actions },
+                },
+                &[],
+                wait,
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| e.into_failure().kind)
+    };
+    let click = || {
+        vec![Action::Click {
+            at: Some(Point::new(50.0, 60.0)),
+            button: MouseButton::Left,
+            count: 1,
+        }]
+    };
+    assert_eq!(input(&right, a, click()).await, Err(FailureKind::Stale));
+    #[cfg(unix)]
+    {
+        let job = left
+            .spawn(pb_mapper_computer_proto::SpawnRequest {
+                command: "sleep 30".into(),
+                shell: pb_mapper_computer_proto::Shell::Sh,
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .job;
+        assert!(right.jobs().await.unwrap().jobs.is_empty());
+        assert_eq!(left.jobs().await.unwrap().jobs[0].job, job);
+    }
+    let press = |down| Action::Button {
+        button: MouseButton::Left,
+        down,
+    };
+    input(
+        &left,
+        a,
+        vec![
+            Action::Move {
+                at: Point::new(90.0, 120.0),
+            },
+            press(true),
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(input(&right, b, click()).await, Err(FailureKind::Busy));
+    let both = |v: &OperatorView| {
+        let at = |id| {
+            v.roster
+                .operators
+                .iter()
+                .find(|m| m.participant == id && m.connected)
+                .and_then(|m| m.position)
+                .map(|p| (p.x, p.y))
+        };
+        v.roster.limits == limits
+            && v.roster.operators.len() == 2
+            && at(one) == Some((90, 120))
+            && at(two) == Some((960, 540))
+    };
+    tokio::time::timeout(
+        wait,
+        changes.wait_for(|s| s.operators.as_ref().is_some_and(both)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    for (driver, number) in [(&left, one), (&right, two)] {
+        let view = driver.operators().await.unwrap();
+        assert_eq!(view.me, Some(number));
+        assert!(both(&view));
+        assert!(both(&driver.session_state().operators.unwrap().view));
+    }
+    input(&left, a, vec![press(false)]).await.unwrap();
+    // The physical pointer belongs to the first agent now. A relative
+    // click by the second goes back to its own desktop position.
+    input(
+        &right,
+        b,
+        vec![Action::Click {
+            at: None,
+            button: MouseButton::Left,
+            count: 1,
+        }],
+    )
+    .await
+    .unwrap();
+    assert!(matches!(machine.seen.actions.lock().unwrap().last(),
+        Some(Action::Click { at: Some(p), .. }) if *p == Point::new(960.0, 540.0)));
+    input(&left, a, vec![press(true)]).await.unwrap();
+    assert_eq!(host.revoke_agent(one).await.unwrap(), Outcome::Applied);
+    assert_eq!(
+        machine.seen.actions.lock().unwrap().last(),
+        Some(&press(false))
+    );
+    input(&right, b, click()).await.unwrap();
+    let after = right.operators().await.unwrap();
+    assert_eq!(after.roster.operators.len(), 1);
+    assert_eq!(after.roster.operators[0].participant, two);
+    assert_eq!(
+        agent(&first).info().await.unwrap_err().kind,
+        FailureKind::Revoked
+    );
+    let (three, _) = host.issue_numbered(Role::Agent).unwrap();
+    assert_ne!(three, one);
+    left.close().await;
+    right.close().await;
+    spectator.stop().await.unwrap();
+    machine.stop().await;
+}

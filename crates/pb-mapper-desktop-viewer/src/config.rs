@@ -122,7 +122,7 @@ impl ViewerConfig {
         let mut capabilities = vec![
             crate::protocol::CAPABILITY_ACTIVITY.to_owned(),
             crate::protocol::CAPABILITY_ROOM.to_owned(),
-            crate::protocol::CAPABILITY_ACCESS.to_owned(),
+            crate::protocol::CAPABILITY_OPERATORS.to_owned(),
             crate::protocol::CAPABILITY_SHARED.to_owned(),
             CAPABILITY_ENCODER_DWELL.to_owned(),
             CAPABILITY_CURSOR_SEQUENCE.to_owned(),

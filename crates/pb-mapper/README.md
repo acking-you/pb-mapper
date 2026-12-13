@@ -227,6 +227,46 @@ control and verifies that the agent can no longer obtain pictures.
    submitting `TakeOver` with a unique request number. If the response
    is lost, query again and verify the participant and phase before typing.
 
+### Several operators on one device
+
+```rust,ignore
+use pb_mapper::desktop::access::{ControlLimits, Outcome, Role};
+
+host.set_control_limits(ControlLimits { total: 3, humans: 1, agents: 2 })?;
+let (id, first) = host.issue_numbered(Role::Agent)?;
+let (_, second) = host.issue_numbered(Role::Agent)?;
+// Deliver each invitation separately. Never put either in the roster.
+let roster = host.operators();
+assert_eq!(roster.limits, host.control_limits());
+assert_eq!(host.revoke_agent(id).await?, Outcome::Applied);
+```
+
+Set `HostOptions.control_limits` before starting. The defaults are four total,
+four humans and four agents. All three bounds apply, with ranges 1–8, 1–4
+and 0–8 respectively. A reduction below existing reservations fails.
+Each paired agent invitation reserves a place until revocation, expiry or
+host shutdown. Its native, desktop and standby connections count once.
+An owner reserves a place on takeover or sharing. Only one owner can
+lead a paired session. The four desktop seats remain a separate resource.
+Legacy credentials count each controlling connection separately. Use
+paired invitations to enforce distinct operator identities.
+
+Use `Driver::operators().await` to observe the host. `Viewer::operators()`
+and `Viewer::watch` read a negotiated `operator_cursors` stream.
+`DesktopView.operator_seq` lets a renderer avoid copying an unchanged list.
+Map each member's display pixel to the displayed image. Keep its position
+between actions and remove the action hint after 2400 ms minus its age.
+`session_state().operators` is passive. Check its age, particularly on a
+native-only connection where only an explicit query refreshes the roster.
+
+Each agent should take a fresh picture before acting. All pointers share
+one OS focus. A native call conflicting with another gesture returns
+`Busy`. A desktop queue remains bounded and authorization and focus are
+checked again on use. On a partial or uncertain result, inspect the screen
+before continuing.
+
+### Supervised input
+
 To alternate input, keep the owner viewer connected and use
 `desktop::access::Action::SharedStatus` to read the revision. Send
 `Share { seconds: 300 }` with that revision and a fresh command number.

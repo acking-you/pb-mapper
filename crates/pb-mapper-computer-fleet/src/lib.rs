@@ -209,6 +209,32 @@ impl Reach {
         }
     }
 
+    /// Different host-issued agent grants have different lifetimes,
+    /// sessions and participant numbers even on the same machine.
+    pub fn same_controller(&self, other: &Self) -> bool {
+        if self.machine() != other.machine() {
+            return false;
+        }
+        let key = |reach: &Self| match reach {
+            Self::Desktop(d) => (
+                d.format() == pb_mapper_desktop_proto::invite::InvitationFormat::Agent,
+                d.token_text(),
+            ),
+            Self::Computer(c) => (
+                c.desktop
+                    .as_deref()
+                    .and_then(|text| Invitation::decode(text).ok())
+                    .is_some_and(|d| {
+                        d.format() == pb_mapper_desktop_proto::invite::InvitationFormat::Agent
+                    }),
+                c.token.clone(),
+            ),
+        };
+        let (paired, token) = key(self);
+        let (other_paired, other_token) = key(other);
+        !(paired || other_paired) || token == other_token
+    }
+
     /// The computer it reaches, listed as `id` and `name` from `source`.
     pub fn computer(self, id: String, name: String, source: Source) -> Computer {
         let (computer, desktop) = match self {

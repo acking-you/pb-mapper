@@ -336,6 +336,11 @@ pub(super) async fn add_session(
         .desktop
         .connected()
         .ok_or_else(|| CtlError::not_found("no remote desktop session is connected"))?;
+    if connected.invitation.format() == pb_mapper::desktop::InvitationFormat::Owner {
+        return Err(CtlError::invalid_argument(
+            "use a separate agent invitation for this desktop",
+        ));
+    }
     insert(handle, Reach::Desktop(connected.invitation), name).await
 }
 
@@ -359,7 +364,7 @@ async fn insert(
             .iter()
             .map(|entry| &entry.reach)
             .chain(&listed)
-            .any(|known| known.machine() == reach.machine())
+            .any(|known| known.same_controller(&reach))
         {
             return Err(CtlError::already_exists(
                 "agents may already use this computer",

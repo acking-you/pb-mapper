@@ -4,7 +4,7 @@
 //! run at once (a long `exec` beside screenshots); GUI calls still go one
 //! at a time through the GUI lane.
 
-use crate::backend::{GuiCall, GuiLane, Reply};
+use crate::backend::{GuiCall, GuiLane, GuiSession, Reply};
 use pb_mapper_client::sdk::{Client, RegisterOptions, RegisterRequest, Registration, Transport};
 use pb_mapper_computer_backend::ComputerBackend;
 use pb_mapper_computer_proto::{
@@ -110,7 +110,7 @@ struct State {
     identity: HostIdentity,
     acceptor: tokio_rustls::TlsAcceptor,
     gui: GuiLane,
-    jobs: std::sync::Mutex<(u32, Arc<Jobs>)>,
+    jobs: std::sync::Mutex<std::collections::HashMap<u32, Arc<Jobs>>>,
     options: ComputerOptions,
 }
 
@@ -156,8 +156,12 @@ impl ComputerHost {
         }
         let acceptor = identity.acceptor_for(ALPN).map_err(StartError::Identity)?;
         let (fingerprint, token) = identity.grant().map_err(StartError::Identity)?;
-        let gui =
-            GuiLane::start(factory, identity.activity().clone()).map_err(StartError::Backend)?;
+        let gui = GuiLane::start(
+            factory,
+            identity.activity().clone(),
+            identity.operators().clone(),
+        )
+        .map_err(StartError::Backend)?;
         let gui_stopped = gui.stopper();
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
@@ -306,11 +310,13 @@ impl State {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         check(permit)?;
-        let id = permit.map_or(0, |p| p.access().participant);
-        if jobs.0 != id {
-            *jobs = (id, Arc::default());
+        let id = permit.map_or(0, Permit::participant);
+        if let Some(authority) = self.identity.access() {
+            let roster = authority.roster();
+            jobs.retain(|id, _| roster.operators.iter().any(|m| m.participant == *id));
+            check(permit)?;
         }
-        Ok(jobs.1.clone())
+        Ok(jobs.entry(id).or_default().clone())
     }
 }
 
@@ -342,7 +348,7 @@ fn authorize(permit: Option<&Permit>, request: &Request) -> Result<Option<Permit
     }
     if matches!(
         request,
-        Request::Info | Request::Screenshot(_) | Request::Windows(_)
+        Request::Info | Request::Operators | Request::Screenshot(_) | Request::Windows(_)
     ) {
         return Ok(Some(permit.clone()));
     }
@@ -443,7 +449,7 @@ async fn serve(
     let permit = permit.as_ref();
     let _presence = permit.map(Permit::presence);
     // A capture is valid on precisely this authenticated GUI stream.
-    let session = rand::random::<u128>();
+    let mut session = state.gui.session(permit);
     loop {
         let header: Option<Header> = tokio::select! {
             biased;
@@ -465,7 +471,25 @@ async fn serve(
         let (json, data) = payload.split_at(json as usize);
         let admitted = serde_json::from_slice::<Request>(json)
             .map_err(|error| Failure::invalid(format!("unreadable request: {error}")))
-            .and_then(|request| Ok((authorize(permit, &request)?, request)));
+            .and_then(|request| {
+                let authorized = authorize(permit, &request)?;
+                if !matches!(
+                    request,
+                    Request::Info
+                        | Request::Operators
+                        | Request::Screenshot(_)
+                        | Request::Windows(_)
+                        | Request::UiTree(_)
+                        | Request::Jobs
+                        | Request::JobOutput(_)
+                        | Request::ReadFile(_)
+                        | Request::ListDir(_)
+                        | Request::Unknown
+                ) {
+                    session.reserve(state.identity.operators())?;
+                }
+                Ok((authorized, request))
+            });
         let reply = match admitted {
             Err(failure) => Reply::error(&failure),
             Ok((authorized, request)) => {
@@ -479,7 +503,7 @@ async fn serve(
                     };
                 }
                 let name = request.name();
-                dispatch(&state, permit, session, request, data)
+                dispatch(&state, permit, &session, request, data)
                     .await
                     .unwrap_or_else(|failure| {
                         tracing::debug!(op = name, %failure, "computer call failed");
@@ -560,18 +584,28 @@ fn allowed(enabled: bool, what: &str) -> Result<(), Failure> {
 async fn dispatch(
     state: &State,
     permit: Option<&Permit>,
-    session: u128,
+    session: &GuiSession,
     request: Request,
     data: &[u8],
 ) -> Result<Reply, Failure> {
     if !matches!(
         request,
-        Request::Info | Request::Screenshot(_) | Request::Windows(_)
+        Request::Info | Request::Operators | Request::Screenshot(_) | Request::Windows(_)
     ) {
         check(permit)?;
     }
     let options = &state.options;
     match request {
+        Request::Operators => {
+            let roster = state
+                .identity
+                .access()
+                .map_or_else(|| state.identity.operators().roster(), |a| a.roster());
+            Reply::ok(&pb_mapper_computer_proto::access::OperatorView {
+                me: session.participant(),
+                roster,
+            })
+        }
         Request::Info => {
             let info = HostInfo {
                 os: std::env::consts::OS.into(),
@@ -592,32 +626,63 @@ async fn dispatch(
                 },
                 desktop_service: options.desktop_service.clone(),
             };
-            state.gui.call(permit, GuiCall::Info(Box::new(info))).await
+            state
+                .gui
+                .call(permit, session, GuiCall::Info(Box::new(info)))
+                .await
         }
         Request::Screenshot(request) => {
             state
                 .gui
-                .call(permit, GuiCall::Screenshot(request, session))
+                .call(permit, session, GuiCall::Screenshot(request))
                 .await
         }
-        Request::Input(request) => state.gui.call(permit, GuiCall::Input(request, None)).await,
+        Request::Input(request) => {
+            state
+                .gui
+                .call(permit, session, GuiCall::Input(request, None))
+                .await
+        }
         Request::InputAt { input, target } => {
             state
                 .gui
-                .call(permit, GuiCall::Input(input, Some((target, session))))
+                .call(permit, session, GuiCall::Input(input, Some(target)))
                 .await
         }
-        Request::Windows(request) => state.gui.call(permit, GuiCall::Windows(request)).await,
-        Request::Focus(request) => state.gui.call(permit, GuiCall::Focus(request)).await,
+        Request::Windows(request) => {
+            state
+                .gui
+                .call(permit, session, GuiCall::Windows(request))
+                .await
+        }
+        Request::Focus(request) => {
+            state
+                .gui
+                .call(permit, session, GuiCall::Focus(request))
+                .await
+        }
         Request::Launch(request) => {
             // Arguments make a launch a command line (`cmd.exe /c …`).
             if !request.args.is_empty() {
                 allowed(options.shell, "launching with arguments, like the shell,")?;
             }
-            state.gui.call(permit, GuiCall::Launch(request)).await
+            state
+                .gui
+                .call(permit, session, GuiCall::Launch(request))
+                .await
         }
-        Request::UiTree(request) => state.gui.call(permit, GuiCall::UiTree(request)).await,
-        Request::UiAct(request) => state.gui.call(permit, GuiCall::UiAct(request)).await,
+        Request::UiTree(request) => {
+            state
+                .gui
+                .call(permit, session, GuiCall::UiTree(request))
+                .await
+        }
+        Request::UiAct(request) => {
+            state
+                .gui
+                .call(permit, session, GuiCall::UiAct(request))
+                .await
+        }
         Request::Exec(request) => {
             allowed(options.shell, "the shell")?;
             let Some(permit) = permit else {

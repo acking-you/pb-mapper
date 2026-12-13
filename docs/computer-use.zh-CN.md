@@ -114,7 +114,7 @@ computer 库随 SDK 发布，独立的 `pb-mapper-computer` CLI 保留为工作�
 没有切换到分角色邀请的旧共享保留原策略。
 
 邀请是持有者凭证，请私下交付。服务端只在内存保存临时授权的摘要。
-最多四份所有者授权和一份 Agent 授权，有效期一小时。停止或重启共享、
+所有者邀请最多四份，Agent 邀请数受设备操控上限约束，有效期一小时。停止或重启共享、
 改为只读或结束全部会话会使临时授权失效。旁观者「申请控制」仅通知
 被控端，仍须获得独立邀请。任何客户端自报的身份或邀请前缀都不能提权。
 
@@ -130,11 +130,43 @@ computer 库随 SDK 发布，独立的 `pb-mapper-computer` CLI 保留为工作�
 
 SDK 使用 `HostIdentity::generate_paired()`、`Host::issue_invitation` 和
 `Viewer::manage`，原生服务接收运行中桌面主机的 `host.identity()`。
-双方声明 `scoped_control` 后，`ViewerStatus.access` 提供授权版本、归属和
+双方声明 `scoped_control` 或 `shared_control` 后，`ViewerStatus.access` 提供授权版本、归属和
 清理状态。离线验收命令为
 `cargo test -p pb-mapper-computer-agent --test computer a_paired_owner`。
 测试使用合成画面和回环中继，覆盖满员接管、两位所有者竞争、延迟输入、
 旧授权被拒、保留旁观者和重新邀请，在 Unix 上还检查后台任务取消。
+
+## 操控人数和多 Agent 指针
+
+设备的 `ControlLimits` 默认总共 4 位、真人最多 4 位、Agent 最多 4 位。
+三个限制同时生效。总数可设为 1–8，真人 1–4，Agent 0–8。
+真人至少保留接管资格。分角色模式下仍由一位所有者主持，接管会先撤销 Agent。
+普通共享允许多位真人同时操控。桌面视频和静帧合用的 4 个观看席位独立计算。
+仅使用原生服务的 Agent 不占观看席位。提高操控上限不会提高视频容量。
+
+- 启动前设置 Rust `HostOptions.control_limits`，运行中用 `Host::control_limits` 和
+  `Host::set_control_limits`。小于已分配名额的调整会被拒绝，不会强行断开现有授权。
+- 每个 Agent 单独调用 `Host::issue_numbered(Role::Agent)`。返回本轮共享的编号和
+  私密邀请。签发即保留一席，直到撤销、过期或本轮共享结束。同一份邀请的桌面、
+  热备和原生连接共用一个身份。共享同一份邀请的多个客户端无法彼此独立。
+  没有分角色的旧凭证只能按操控连接计数，无法可靠识别人和 Agent，推荐先分角色。
+- 用 `Host::operators()` 查看名单。`Host::revoke_agent(participant).await` 只撤销指定
+  Agent 及其关联连接和任务。确认收尾结果后再分配名额。授权变更不复用编号。
+- `operator_cursors` 经双方协商后发送最新快照。每个编号有独立的位置和动作。
+  动作在 2.4 秒后消失，位置保留到断开、撤销、清空或切换画面。仅展示当前显示器的
+  有效位置。旧端仍按协商结果使用 `agent_activity` 或普通参与者指针。
+- `Viewer::operators()` 和 `Viewer::watch` 在本地读取；`Driver::operators().await`、
+  Node `client.operators(id)` 和 REST/MCP 工具 `computer_operators` 可主动连接。
+  `me` 是自己的操控编号，`roster.operators` 包含所有操作者。被动快照
+  `session_state.operators` 带采样时间和来源，原生快照仅在主动查询时更新。
+- 同一系统仍共用一个焦点和实际鼠标。组合键、拖拽和原生批次按来源执行，
+  原生冲突返回 `busy`。桌面输入留在有界队列，执行前再次确认授权和画面。
+  多 Agent 请先截图再操作。若其他人移动过指针，隐式点击恢复到自己的位置。
+  图片、控件和任务号不能跨 Agent 使用。网关凭证可访问其整组电脑，需要隔离的
+  调用方应使用分别配置的网关和独立的邀请。
+
+离线运行 `cargo test -p pb-mapper-computer-agent --test computer multiple_agents`
+验证双 Agent、旁观者、双通道、相对点击、上限、任务隔离与单独撤销。
 
 ## 限时共同操作
 

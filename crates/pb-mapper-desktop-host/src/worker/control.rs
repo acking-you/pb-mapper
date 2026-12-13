@@ -30,6 +30,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
 
     /// Release held OS inputs attributable exclusively to slot `idx`.
     pub(super) fn release_slot_inputs(&mut self, idx: usize) {
+        let _lease = self.slots[idx].as_mut().and_then(|s| s.input_lease.take());
         if !self.other_slots_hold_any(idx) {
             self.backend.release();
             self.last_scroll_slot = None;
@@ -168,6 +169,18 @@ impl<B: Backend, K: Clock> Engine<B, K> {
         {
             return true;
         }
+        if !slot.shared.lane.pending() {
+            return true;
+        }
+        // One batch runs without another source moving the OS pointer
+        // or modifying a held key. Never block the capture loop.
+        let Some(lease) = slot
+            .input_lease
+            .take()
+            .or_else(|| self.room.policy.operators.try_input())
+        else {
+            return true;
+        };
         let mut drained = std::mem::take(&mut slot.drained);
         slot.shared.lane.drain_through(
             &mut drained,
@@ -193,6 +206,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
         }
         if let Some(slot) = &mut self.slots[idx] {
             slot.drained = drained;
+            slot.retain_input(Some(lease));
         }
         finished
     }
@@ -293,6 +307,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
         let Some(slot) = &mut self.slots[idx] else {
             return true;
         };
+        let lease = slot.input_lease.take();
         let held = slot.hold.release();
         for command in held {
             let cancelled = self.room.cancel.is_cancelled()
@@ -303,8 +318,10 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                 return false;
             }
             let now = self.clock.now();
-            // Another controller may have clicked while this lane waited.
             self.execute_slot(idx, command, now);
+        }
+        if let Some(slot) = &mut self.slots[idx] {
+            slot.retain_input(lease);
         }
         true
     }
@@ -335,6 +352,13 @@ impl<B: Backend, K: Clock> Engine<B, K> {
             );
             return;
         }
+        let _seat = match self.reserve_operator(idx) {
+            Ok(seat) => seat,
+            Err(error) => {
+                self.notice_slot(idx, NoticeCode::UnlockFailed, error.to_string(), now);
+                return;
+            }
+        };
         if self.lease.is_none()
             && let Some(admission) = &self.admission
         {
@@ -366,6 +390,25 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                 self.notice_slot(idx, NoticeCode::UnlockFailed, failure.to_string(), after);
             }
         }
+    }
+
+    fn reserve_operator(
+        &self,
+        idx: usize,
+    ) -> std::io::Result<Option<pb_mapper_desktop_access::operators::Seat>> {
+        use pb_mapper_desktop_proto::access::OperatorKind;
+        let Some(slot) = &self.slots[idx] else {
+            return Ok(None);
+        };
+        if slot.shared.access.is_some() || slot.legacy_seat.is_some() {
+            return Ok(None);
+        }
+        let kind = if slot.shared.stills {
+            OperatorKind::Agent
+        } else {
+            OperatorKind::Human
+        };
+        self.room.policy.operators.reserve(kind, None).map(Some)
     }
 
     fn slot_control(&mut self, idx: usize, enabled: bool) {
@@ -409,6 +452,15 @@ impl<B: Backend, K: Clock> Engine<B, K> {
             }
             return;
         }
+        let legacy_seat = match self.reserve_operator(idx) {
+            Ok(seat) => seat,
+            Err(error) => {
+                if let Some(slot) = &mut self.slots[idx] {
+                    slot.control_note = Some((StateReason::ControlDenied, error.to_string()));
+                }
+                return;
+            }
+        };
         if self.lease.is_none()
             && let Some(admission) = &self.admission
         {
@@ -423,6 +475,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
             }
         }
         if let Some(slot) = &mut self.slots[idx] {
+            slot.legacy_seat = legacy_seat;
             slot.state.record.controlling = true;
         }
     }
@@ -550,12 +603,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                         }
                     }
                 }
-                if self.slots[idx]
-                    .as_ref()
-                    .is_some_and(|slot| slot.shared.stills)
-                {
-                    self.note_agent_input(idx, &event.input);
-                }
+                self.note_input(idx, &event.input);
                 if let Input::Move { x, y } = event.input {
                     self.publish_peer_cursor(
                         idx,
@@ -600,9 +648,8 @@ impl<B: Backend, K: Clock> Engine<B, K> {
         }
     }
 
-    /// A still subscriber can inject only after the usual host checks.
-    /// The marker describes that input and grants no authority of its own.
-    fn note_agent_input(&mut self, idx: usize, input: &Input) {
+    /// Publish successful input under its own host-assigned number.
+    fn note_input(&mut self, idx: usize, input: &Input) {
         use crate::input::ExhaustiveInput;
         use pb_mapper_desktop_proto::activity::{Kind, Position, Source};
         let Some(slot) = &mut self.slots[idx] else {
@@ -641,6 +688,15 @@ impl<B: Backend, K: Clock> Engine<B, K> {
             x,
             y,
         });
+        if let Some(participant) = slot.participant() {
+            self.room
+                .policy
+                .operators
+                .observe(participant, Source::Desktop, kind, point);
+        }
+        if !slot.shared.stills {
+            return;
+        }
         let scope = slot
             .state
             .record
@@ -670,6 +726,29 @@ impl<B: Backend, K: Clock> Engine<B, K> {
         let (Some(context), Some(slot)) = (&self.context, &mut self.slots[idx]) else {
             return Ok(());
         };
+        if self.room.policy.operators.take_native_motion() {
+            self.last_pointer_owner = None;
+            self.mover_moved_since_sample = false;
+        }
+        if !slot.shared.can_write() || slot.writing.as_ref().is_some_and(|w| !w.current()) {
+            return Err(crate::error("control withdrawn"));
+        }
+        if matches!(
+            input,
+            Input::Button { down: true, .. } | Input::Wheel { .. } | Input::Scroll { .. }
+        ) && let Some(id) = slot.participant()
+        {
+            let (point, other) = self.room.policy.operators.pointer(id);
+            if let Some(p) = point {
+                let display = &context.display;
+                if !p.on_display(display.id, display.width, display.height) {
+                    return Err(crate::error("point at the active display before clicking"));
+                }
+                slot.pointer = Some((p.x, p.y));
+            } else if other && slot.pointer.is_none() {
+                return Err(crate::error("move your own pointer before clicking"));
+            }
+        }
         // When another controller moved the OS cursor in the meantime, return
         // the pointer to this viewer's last position before clicking/scrolling.
         if matches!(
@@ -765,6 +844,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
         self.invalidate_slot(idx);
         if let Some(slot) = &mut self.slots[idx] {
             slot.state.record.controlling = false;
+            slot.legacy_seat = None;
         }
         self.sync_lease();
     }
@@ -773,8 +853,18 @@ impl<B: Backend, K: Clock> Engine<B, K> {
         self.invalidate_all();
         for slot in self.slots.iter_mut().flatten() {
             slot.state.record.controlling = false;
+            slot.legacy_seat = None;
         }
         self.lease = None;
+    }
+
+    pub(super) fn clear_operator(&self, idx: usize) {
+        if let Some(id) = self.slots[idx].as_ref().and_then(|slot| slot.participant()) {
+            self.room.policy.operators.clear(
+                Some(id),
+                Some(pb_mapper_desktop_proto::activity::Source::Desktop),
+            );
+        }
     }
 
     /// Invalidate one viewer's generation without disturbing other viewers.
@@ -789,6 +879,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
             self.last_pointer_owner = None;
         }
         self.hide_peer_cursor(idx);
+        self.clear_operator(idx);
         let Some(slot) = &mut self.slots[idx] else {
             return;
         };
@@ -815,6 +906,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
     /// admits input on any viewer, older units are dropped, and the next unit is an IDR.
     pub(super) fn invalidate_all(&mut self) {
         self.room.policy.activity.clear();
+        self.room.policy.operators.clear(None, None);
         self.stills.cancel();
         self.backend.release();
         self.last_pointer_owner = None;
@@ -828,6 +920,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                 continue;
             };
             slot.held.clear();
+            slot.input_lease = None;
             slot.still_focus = None;
             slot.pointer = None;
             slot.cursor.invalidate();

@@ -37,6 +37,8 @@ pub struct HostIdentity {
     access: Option<pb_mapper_desktop_access::Authority>,
     #[serde(skip)]
     activity: pb_mapper_desktop_activity::Publisher,
+    #[serde(skip)]
+    operators: pb_mapper_desktop_access::operators::Operators,
 }
 impl std::fmt::Debug for HostIdentity {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -54,6 +56,7 @@ impl HostIdentity {
             paired: false,
             access: None,
             activity: Default::default(),
+            operators: Default::default(),
         })
     }
     /// A fresh viewer-only invitation, even with host input enabled. The
@@ -73,15 +76,24 @@ impl HostIdentity {
     /// previous run's owner or agent grants from persistent storage.
     pub fn begin_sharing(&mut self, enabled: bool) {
         self.activity = Default::default();
-        self.access = self
-            .paired
-            .then(|| pb_mapper_desktop_access::Authority::new(&self.token, enabled));
+        self.operators = Default::default();
+        self.access = self.paired.then(|| {
+            pb_mapper_desktop_access::Authority::with_operators(
+                &self.token,
+                enabled,
+                self.operators.clone(),
+            )
+        });
     }
 
     /// Latest local input feedback, shared with a native host started
     /// from this running identity. Never persisted with the invitation.
     pub fn activity(&self) -> &pb_mapper_desktop_activity::Publisher {
         &self.activity
+    }
+
+    pub fn operators(&self) -> &pb_mapper_desktop_access::operators::Operators {
+        &self.operators
     }
 
     pub fn access(&self) -> Option<&pb_mapper_desktop_access::Authority> {

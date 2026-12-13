@@ -12,6 +12,7 @@ publish = ["crates-io"]
 
 [dependencies]
 pb-mapper-desktop-proto.workspace = true
+pb-mapper-desktop-operators.workspace = true
 base64.workspace = true
 parking_lot.workspace = true
 ring = { workspace = true, features = ["std"] }

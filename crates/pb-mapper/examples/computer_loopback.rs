@@ -49,7 +49,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     // These invitations are secrets. Only the owner receives management access.
     let owner = host.issue_invitation(Role::Owner)?;
-    let agent = host.issue_invitation(Role::Agent)?;
+    host.set_control_limits(pb_mapper::desktop::access::ControlLimits {
+        total: 3,
+        humans: 1,
+        agents: 2,
+    })?;
+    let (number, agent) = host.issue_numbered(Role::Agent)?;
     #[cfg(feature = "computer-gateway")]
     if std::env::args().any(|arg| arg == "--gateway") {
         use pb_mapper::computer::{
@@ -61,12 +66,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
         let token = std::env::var("PB_MAPPER_GATEWAY_TOKEN")?;
         let fleet = Arc::new(Fleet::new());
         fleet.set_relay(client, via_relay()).await;
+        let (_, second) = host.issue_numbered(Role::Agent)?;
         fleet
-            .replace(vec![Reach::Desktop(agent).computer(
-                "synthetic".into(),
-                "Synthetic desktop".into(),
-                Source::Added,
-            )])
+            .replace(vec![
+                Reach::Desktop(agent).computer(
+                    "synthetic".into(),
+                    "Synthetic desktop".into(),
+                    Source::Added,
+                ),
+                Reach::Desktop(second).computer("partner".into(), "Partner".into(), Source::Added),
+            ])
             .await;
         let gateway = Gateway::start(fleet.clone(), GatewayOptions::new(0, token)).await?;
         println!("{}", gateway.addr().port());
@@ -78,6 +87,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     }
     let driver = Driver::new(client.clone(), via_relay(), None, Some(agent))?;
     let picture = driver.screenshot(Default::default(), Via::Desktop).await?;
+    let roster = driver.operators().await?;
+    if roster.me != Some(number) || roster.roster.limits != host.control_limits() {
+        return Err("agent did not receive its own operator number and device limits".into());
+    }
     let viewer = Viewer::connect(
         &client,
         &owner,

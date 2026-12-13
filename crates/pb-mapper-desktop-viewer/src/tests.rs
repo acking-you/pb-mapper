@@ -222,7 +222,7 @@ async fn scripted_host_session_acknowledges_first_and_authorises_input_by_presen
         [
             crate::protocol::CAPABILITY_ACTIVITY,
             crate::protocol::CAPABILITY_ROOM,
-            crate::protocol::CAPABILITY_ACCESS,
+            crate::protocol::CAPABILITY_OPERATORS,
             crate::protocol::CAPABILITY_SHARED,
             CAPABILITY_ENCODER_DWELL,
             CAPABILITY_CURSOR_SEQUENCE,

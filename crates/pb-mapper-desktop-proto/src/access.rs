@@ -1,6 +1,131 @@
 //! The negotiated desktop control scope. An owner command travels over
 //! its own authenticated connection without opening a video slot.
+use crate::activity::{Activity, Position};
 use serde::{Deserialize, Serialize};
+
+/// A desktop still has four video/still seats. Native agents may share
+/// the same control pool without occupying a desktop seat.
+pub const MAX_OPERATORS: u8 = 8;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlLimits {
+    pub total: u8,
+    pub humans: u8,
+    pub agents: u8,
+}
+
+impl Default for ControlLimits {
+    fn default() -> Self {
+        Self {
+            total: 4,
+            humans: 4,
+            agents: 4,
+        }
+    }
+}
+
+impl ControlLimits {
+    /// A human can always take over. Zero agents disables new agent
+    /// control. Each role is additionally subject to the combined cap.
+    pub fn valid(self) -> bool {
+        (1..=MAX_OPERATORS).contains(&self.total)
+            && (1..=crate::protocol::MAX_VIEWERS as u8).contains(&self.humans)
+            && self.agents <= MAX_OPERATORS
+    }
+
+    pub fn fits(self, humans: usize, agents: usize) -> bool {
+        self.valid()
+            && humans <= usize::from(self.humans)
+            && agents <= usize::from(self.agents)
+            && humans + agents <= usize::from(self.total)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OperatorKind {
+    Human,
+    Agent,
+}
+
+/// Identity numbers are unique within a sharing run. A position stays
+/// visible between operations. The action tag has its own shorter clock.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Operator {
+    pub participant: u32,
+    pub kind: OperatorKind,
+    pub owner: bool,
+    pub connected: bool,
+    pub position: Option<Position>,
+    pub activity: Option<Activity>,
+}
+
+/// Only opaque host-assigned identities, never credentials or text.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Roster {
+    pub seq: u64,
+    pub limits: ControlLimits,
+    pub operators: Vec<Operator>,
+}
+
+/// The viewer's number is omitted for a read-only or as-yet
+/// unregistered connection. A spectator never receives a grant here.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OperatorView {
+    pub me: Option<u32>,
+    pub roster: Roster,
+}
+
+impl OperatorView {
+    /// Age the action hints against the local monotonic clock. The
+    /// pointer itself remains visible between actions.
+    pub fn age(&mut self, received: std::time::Instant, now: std::time::Instant) {
+        for member in &mut self.roster.operators {
+            member.activity = member
+                .activity
+                .and_then(|a| crate::activity::Sample::received(a, received).current(now));
+        }
+    }
+
+    pub fn valid(&self) -> bool {
+        self.roster.valid()
+            && self.me.is_none_or(|id| {
+                id != 0 && self.roster.operators.iter().any(|m| m.participant == id)
+            })
+    }
+}
+
+impl Roster {
+    pub fn valid(&self) -> bool {
+        if self.operators.len() > usize::from(MAX_OPERATORS) {
+            return false;
+        }
+        let agents = self
+            .operators
+            .iter()
+            .filter(|m| m.kind == OperatorKind::Agent)
+            .count();
+        self.limits.fits(self.operators.len() - agents, agents)
+            && self.operators.iter().enumerate().all(|(i, m)| {
+                m.participant != 0
+                    && !self.operators[..i]
+                        .iter()
+                        .any(|prev| prev.participant == m.participant)
+                    && (!m.owner || m.kind == OperatorKind::Human)
+                    && (m.connected || (m.position.is_none() && m.activity.is_none()))
+                    && m.position.is_none_or(|p| p.x < p.width && p.y < p.height)
+                    && m.activity.is_none_or(|a| {
+                        a.participant == Some(m.participant)
+                            && a.seq != 0
+                            && a.position == m.position
+                    })
+            })
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

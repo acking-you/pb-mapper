@@ -157,6 +157,12 @@ fn negotiated_capabilities(host_caps: &[String], requested: &[String]) -> Vec<St
         let wanted =
             if wanted == CAPABILITY_ACCESS && requested.iter().any(|c| c == CAPABILITY_SHARED) {
                 CAPABILITY_SHARED
+            } else if wanted == crate::protocol::CAPABILITY_ACTIVITY
+                && requested
+                    .iter()
+                    .any(|c| c == crate::protocol::CAPABILITY_OPERATORS)
+            {
+                crate::protocol::CAPABILITY_OPERATORS
             } else {
                 wanted
             };

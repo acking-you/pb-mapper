@@ -29,12 +29,18 @@ use tokio_util::sync::CancellationToken;
 pub(crate) struct Policy {
     epoch: AtomicU64,
     pub activity: pb_mapper_desktop_proto::activity::Publisher,
+    pub operators: pb_mapper_desktop_access::operators::Operators,
 }
 impl Policy {
-    pub fn new(allow: bool, activity: pb_mapper_desktop_proto::activity::Publisher) -> Self {
+    pub fn new(
+        allow: bool,
+        activity: pb_mapper_desktop_proto::activity::Publisher,
+        operators: pb_mapper_desktop_access::operators::Operators,
+    ) -> Self {
         Self {
             epoch: AtomicU64::new(u64::from(allow)),
             activity,
+            operators,
         }
     }
     pub fn get(&self) -> u64 {
@@ -46,6 +52,7 @@ impl Policy {
     pub fn set(&self, allow: bool) {
         // A revoke followed immediately by a grant still invalidates the old
         // input generation, even if both occur between capture iterations.
+        self.operators.clear(None, None);
         self.activity.clear();
         let _ = self
             .epoch
@@ -71,6 +78,8 @@ pub(crate) struct SessionShared {
     pub room_info: bool,
     pub stills: bool,
     pub activity: bool,
+    pub operator_cursors: bool,
+    pub participant: AtomicU32,
     /// Latest requested JPEG. Thread C keeps the last one it served.
     pub still_request: AtomicU64,
     /// This viewer's slot in the shared room.
@@ -267,6 +276,8 @@ impl SessionShared {
             room_info: false,
             stills: false,
             activity: false,
+            operator_cursors: false,
+            participant: AtomicU32::new(0),
             still_request: AtomicU64::new(0),
             slot,
             cancel,

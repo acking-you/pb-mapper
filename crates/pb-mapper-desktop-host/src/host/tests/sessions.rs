@@ -12,7 +12,10 @@ async fn handshake_reports_denied_and_busy_before_close() {
     );
     let backends = Arc::new(AtomicU32::new(0));
     let created = backends.clone();
-    let host = Host::builder(options())
+    let mut config = options();
+    config.allow_control = true;
+    config.control_limits.humans = 1;
+    let host = Host::builder(config)
         .backend(move || {
             created.fetch_add(1, Ordering::Relaxed);
             Ok(Pixel)
@@ -73,8 +76,28 @@ async fn handshake_reports_denied_and_busy_before_close() {
     ));
     let second = Scripted::start(second);
     until(|| host.status().viewers.len() == 2).await;
+    // A viewing seat never implies a control place. The live human cap
+    // applies to legacy viewers too, without disturbing their stream.
+    first.send(ViewerMessage::Control { enabled: true });
+    until(|| first.last_state().is_some_and(|s| s.controlling)).await;
+    second.send(ViewerMessage::Control { enabled: true });
+    until(|| {
+        second
+            .last_state()
+            .is_some_and(|s| s.reason == Some(crate::protocol::StateReason::ControlDenied))
+    })
+    .await;
+    assert_eq!(host.operators().operators.len(), 1);
+    host.set_control_limits(pb_mapper_desktop_proto::access::ControlLimits {
+        humans: 2,
+        ..host.control_limits()
+    })
+    .unwrap();
+    second.send(ViewerMessage::Control { enabled: true });
+    until(|| second.last_state().is_some_and(|s| s.controlling)).await;
+    assert_eq!(host.operators().operators.len(), 2);
     drop(first);
-    until(|| host.status().viewers.len() == 1).await;
+    until(|| host.status().viewers.len() == 1 && host.operators().operators.len() == 1).await;
     // Both viewers now support H.264. Upgrading here would disconnect the
     // second viewer even though the third can join its JPEG stream.
     let (third, answer) = authenticate(&client, &invitation, token, both()).await;

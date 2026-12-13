@@ -22,6 +22,65 @@ impl Driver {
         snapshot
     }
 
+    /// Explicit observation. Read the native roster without consuming a
+    /// video seat, or join the on-demand desktop when it is the only path.
+    /// The passive alternative is [Self::session_state].
+    pub async fn operators(
+        &self,
+    ) -> Result<pb_mapper_computer_proto::access::OperatorView, Failure> {
+        use pb_mapper_computer_proto::{FailureKind, Request, access::OperatorView};
+        use pb_mapper_desktop_proto::protocol::CAPABILITY_OPERATORS;
+        let wait = Duration::from_secs(10);
+        self.check_grant()?;
+        if self.closed() {
+            return Err(let_go());
+        }
+        if self.implied
+            && let Some(view) = self
+                .state()
+                .link
+                .as_ref()
+                .and_then(|link| link.viewer.operators())
+        {
+            return Ok(view);
+        }
+        if let Ok((view, _, _)) = self
+            .try_native::<OperatorView>(super::Via::Auto, Request::Operators, true, wait, None)
+            .await?
+        {
+            if !view.valid() {
+                return Err(Failure::failed("invalid operator roster from the computer"));
+            }
+            self.check_grant()?;
+            if self.closed() {
+                return Err(let_go());
+            }
+            self.inner.sessions.native_operators(Some(view.clone()));
+            return Ok(view);
+        }
+        let link = self.desktop().await?;
+        if !link
+            .viewer
+            .status()
+            .capabilities
+            .iter()
+            .any(|c| c == CAPABILITY_OPERATORS)
+        {
+            return Err(Failure::unsupported(
+                "the desktop does not support operator cursors",
+            ));
+        }
+        let mut changes = link.viewer.watch(Duration::from_millis(33));
+        let ready = changes.wait_for(|s| s.operators.is_some() || s.state == ViewerState::Stopped);
+        tokio::time::timeout(wait, ready)
+            .await
+            .map_err(|_| Failure::new(FailureKind::Timeout, "no operator roster arrived"))?
+            .map_err(|_| let_go())?
+            .operators
+            .clone()
+            .ok_or_else(let_go)
+    }
+
     /// Record a caller's application observation without contacting the
     /// computer or recording a URL, request, credentials or error text.
     pub fn report_application(&self, state: Option<ApplicationState>) {
@@ -200,6 +259,7 @@ impl Driver {
                     state.elements.clear();
                     self.inner.sessions.native_control(None);
                     self.inner.sessions.native_activity(None);
+                    self.inner.sessions.native_operators(None);
                 }
             }
             link
@@ -245,6 +305,7 @@ impl Driver {
         self.inner.closed.store(true, Ordering::Relaxed);
         self.inner.sessions.native_control(None);
         self.inner.sessions.native_activity(None);
+        self.inner.sessions.native_operators(None);
         if let Some(remote) = &self.inner.remote {
             remote.close();
         }

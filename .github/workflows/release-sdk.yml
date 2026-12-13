@@ -209,6 +209,7 @@ jobs:
             crates/pb-mapper-client \
             crates/pb-mapper-desktop-activity \
             crates/pb-mapper-desktop-proto \
+            crates/pb-mapper-desktop-operators \
             crates/pb-mapper-desktop-access \
             crates/pb-mapper-desktop-sps \
             crates/pb-mapper-desktop-codec \

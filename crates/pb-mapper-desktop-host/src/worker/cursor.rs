@@ -169,6 +169,10 @@ impl<B: Backend, K: Clock> Engine<B, K> {
             // A sample in all but its time: the clock starts again from it.
             self.cursor_due = now + self.cursor_interval();
         }
+        if self.room.policy.operators.take_native_motion() {
+            self.last_pointer_owner = None;
+            self.mover_moved_since_sample = false;
+        }
         let mover_moved = std::mem::replace(&mut self.mover_moved_since_sample, false);
         let owner_slot = match (self.last_pointer_owner, position) {
             (Some((mover, mx, my)), Some(pos)) if pos.visible => {
@@ -180,6 +184,21 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                     if let (Some(cx), Some(cy)) = at {
                         self.last_pointer_owner = Some((mover, cx, cy));
                         if let Some(slot) = &mut self.slots[mover.index()] {
+                            if let Some(id) = slot.participant() {
+                                let display = &context.display;
+                                self.room.policy.operators.correct(
+                                    id,
+                                    pb_mapper_desktop_proto::activity::Position {
+                                        display: display.id,
+                                        width: display.width,
+                                        height: display.height,
+                                        x: mx,
+                                        y: my,
+                                    },
+                                    cx,
+                                    cy,
+                                );
+                            }
                             slot.pointer = Some((cx, cy));
                             if slot.shared.stills {
                                 slot.activity_seq = self.room.policy.activity.correct_position(

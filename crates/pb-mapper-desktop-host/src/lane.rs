@@ -78,6 +78,10 @@ impl InputLane {
         }
     }
 
+    pub fn pending(&self) -> bool {
+        !self.q.lock().is_empty()
+    }
+
     pub fn take_overflow(&self) -> bool {
         self.overflow.swap(false, Ordering::AcqRel)
     }
