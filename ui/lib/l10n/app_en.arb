@@ -659,7 +659,7 @@
   "viewerEndedVersion": "The other computer runs a different pb-mapper version. Update both to the latest.",
   "viewerEndedDecoder": "This device couldn't decode the picture.",
   "viewerEndedUnreachable": "The other computer couldn't be reached. It may be asleep or offline.",
-  "viewerRoomFull": "All four viewing places are taken. Try again when someone leaves.",
+  "viewerRoomFull": "All four viewing places are taken.",
   "viewerNoCommonCodec": "This device can’t decode the room’s current video. The existing session is still running. Use a compatible viewer or wait for the session to end.",
   "viewerEndedBusy": "Another device is still viewing that computer.",
   "viewerEndedFailed": "The connection failed.",

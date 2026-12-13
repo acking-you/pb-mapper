@@ -1566,7 +1566,7 @@ class DesktopStore {
   void _connectFailed(DesktopFailure failure) {
     if (failure.code == 'DECODER' && _fallBackFromH265()) return;
     switch (failure.code) {
-      case 'IO' || 'HOST_BUSY' || 'ROOM_RESTARTING':
+      case 'IO' || 'HOST_BUSY' || 'ROOM_RESTARTING' || 'ROOM_FULL':
         _scheduleReconnect(failure);
       case 'IDENTITY_CHANGED':
         // The pinned identity is kept; only a deliberate new invitation

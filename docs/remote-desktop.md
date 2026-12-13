@@ -4090,7 +4090,9 @@ pointer still hidden, reaches the viewer with the move behind it.
 in common, this viewer's formats and the number of seats left. Incompatible
 video requests leave the current stream running. Hosts distinguish
 `no_common_codec`, `room_full` and `room_restarting` for these viewers.
-An older viewer receives `busy`. A refusal of control leaves the viewer
+An older viewer receives `busy`. A full room or a restarting host uses
+the normal bounded retry schedule. Codec conflicts end the attempt.
+A refusal of control leaves the viewer
 watching and requires a fresh user request.
 
 `Viewer::connect_stills` offers `jpeg_stills` with an empty video list.

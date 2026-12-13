@@ -174,7 +174,8 @@ impl Reconnect {
             ConnectError::Room(rejection)
                 if matches!(
                     rejection.reason,
-                    pb_mapper_desktop_proto::AdmissionReason::RoomRestarting
+                    pb_mapper_desktop_proto::AdmissionReason::RoomFull
+                        | pb_mapper_desktop_proto::AdmissionReason::RoomRestarting
                 ) =>
             {
                 self.backoff(now)

@@ -579,7 +579,7 @@
   "viewerEndedVersion": "对方的 pb-mapper 版本不同，请两边都更新到最新版本。",
   "viewerEndedDecoder": "这台设备无法解码画面。",
   "viewerEndedUnreachable": "无法连接到对方，它可能已休眠或离线。",
-  "viewerRoomFull": "4 个观看席位已满，请在有人退出后重试。",
+  "viewerRoomFull": "4 个观看席位已满。",
   "viewerNoCommonCodec": "本设备无法解码当前房间的视频。原会话仍在继续，请使用兼容的查看器或等待原会话结束。",
   "viewerEndedBusy": "对方仍在被另一台设备查看。",
   "viewerEndedFailed": "连接失败。",

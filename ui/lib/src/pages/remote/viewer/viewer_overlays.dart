@@ -670,7 +670,11 @@ class ViewerOverlayLayer extends StatelessWidget {
     final l10n = context.l10n;
     final kind = viewerOverlayFor(s).kind;
     final key = Key('viewer-overlay-${kind.name}');
-    final busy = s.failure?.code == 'HOST_BUSY';
+    final roomMessage = switch (s.failure?.code) {
+      'ROOM_FULL' => l10n.viewerRoomFull,
+      'HOST_BUSY' || 'ROOM_RESTARTING' => l10n.viewerBusy,
+      _ => null,
+    };
     // A frame shorter than the card (a phone above its keyboard, a short
     // window) scrolls it rather than cutting it off.
     Widget centred(Widget card) => Center(
@@ -690,16 +694,15 @@ class ViewerOverlayLayer extends StatelessWidget {
       if (scope == null) return build(false);
       return ListenableBuilder(
         listenable: scope.store,
-        builder: (context, _) => build(!busy && _notSharing(scope)),
+        builder: (context, _) =>
+            build(roomMessage == null && _notSharing(scope)),
       );
     }
 
     // A retry pill's second line, the same while waiting and while trying.
-    String retryReason(bool notSharing) => busy
-        ? l10n.viewerBusy
-        : notSharing
-        ? l10n.remoteOfflineToast(title)
-        : l10n.viewerInputPaused;
+    String retryReason(bool notSharing) =>
+        roomMessage ??
+        (notSharing ? l10n.remoteOfflineToast(title) : l10n.viewerInputPaused);
 
     switch (kind) {
       case ViewerOverlayKind.none:
@@ -740,7 +743,7 @@ class ViewerOverlayLayer extends StatelessWidget {
                     builder: (context, line) =>
                         _quiet(line, ViewerPalette.text),
                   ),
-                  if (busy) _quiet(l10n.viewerBusy),
+                  if (roomMessage != null) _quiet(roomMessage),
                   if (notSharing)
                     KeyedSubtree(
                       key: const Key('viewer-retry-not-sharing'),
