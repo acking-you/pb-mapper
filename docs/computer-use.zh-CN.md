@@ -69,7 +69,7 @@ pb-mapper-computer serve                              pb-mapper-computer mcp  �
 | `pb-mapper-computer-ocr` | 文字识别（macOS 控制端用 Vision）与点击匹配规则 |
 | `pb-mapper-computer-actions` | 按调用者和动作编号保存有界的内存回执，不保存截图和输入内容 |
 | `pb-mapper-computer-agent` | 控制端：`Remote` 客户端、`DesktopLink`（无解码器的远程桌面观看者，取 JPEG）、`Driver` 回退链 |
-| `pb-mapper-computer-fleet` | 一组电脑（`Fleet`）：每台凭邀请可达，首次使用时才建 `Driver`；检测与预览；`Reach` 把 `pbc1.`/`pbd1.` 解析为电脑 |
+| `pb-mapper-computer-fleet` | 一组电脑（`Fleet`）：每台凭邀请可达，首次使用时才建 `Driver`；检测与预览；`Reach` 接受 `pba1.`、`pbc1.` 和 `pbd1.` 邀请 |
 | `pb-mapper-computer-mcp` | MCP 工具：目录、结构化结果、与传输无关的 JSON-RPC 处理（stdio 服务一台电脑，或一组电脑） |
 | `pb-mapper-computer-gateway` | 网关：把一组电脑提供给本机 agent，本机回环地址上的 MCP（Streamable HTTP）与 REST |
 | `pb-mapper-computer-cli` | 二进制 `pb-mapper-computer`：`serve`、`mcp`、`gateway`、`exec`、`proxy`、`screenshot`、`status` |
@@ -78,7 +78,7 @@ computer 服务与远程桌面共用一个 `HostIdentity`：同一张证书、�
 （`pb-mapper/computer/1` 与 `pb-mapper/desktop/2`）区分，互相握手即失败（Android 手机例外：屏幕与
 agent 各用一份身份，见 [Android：无障碍服务](#android无障碍服务)）。`pbc1.` 邀请里装着
 服务名、证书指纹、令牌，以及（开启回退时）同一主机的桌面邀请。分角色共享使用独立的 Agent 令牌。
-computer 库随 SDK 发布，独立的 `pb-mapper-computer` CLI 保留为工作区二进制。
+computer 库随 SDK 发布，独立的 `pb-mapper-computer` CLI 由 `pb-mapper-computer-cli` 提供。
 `pb-mapper` 中继 CLI 不链接任何采集、输入代码。
 
 ## 并发观看
@@ -284,7 +284,7 @@ Agent 须重新取图。选择「交给 Agent 独立操作」会结束共同操�
 
 ## 安全
 
-- 邀请即授权：拿到 `pbc1.` 就能操作这台机器（含 shell）。只私下传递，不写进日志与服务名；
+- 持有 `pbc1.` 的人可以使用主机已开启的功能，可能包括命令。请私下传递，勿写入日志与服务名。
   `serve --reset-identity` 作废旧邀请。
 - 端到端 TLS 1.3，控制端钉扎证书指纹，令牌常量时间比较；relay 与同命名空间的其他客户端只看得到密文，
   伪造令牌被拒（`tests/computer.rs` 覆盖）。
@@ -428,7 +428,8 @@ REST 先 `POST /v1/sessions`，将响应头 `Pb-Mapper-Session-Id` 连同令牌�
 4 份控件树，按调用会话隔离。网关像素操作必须指明本次会话的 `capture`，单人
 stdio 可省略。调用会话只隔离本地记录，远端身份取决于主机签发的邀请。
 
-一台电脑凭 `pbd1.` 就能用：它的 computer 服务是同名的 `computer:<name>`，同一证书与令牌
+在分角色共享的电脑上，网关用 `pba1.` 连接原生服务或桌面，`pbd1.` 仅能用于旁观。
+未分角色的桌面主机可凭 `pbd1.` 连接同名的 `computer:<name>`，使用同一证书与令牌
 （`computer_from_desktop`）；那边没开 computer 服务，或同名服务属于另一台机器（证书、令牌或
 协议版本对不上）时，agent 改走远程桌面（截图、输入、文字识别），结果里写明回退原因。
 
@@ -436,7 +437,7 @@ stdio 可省略。调用会话只隔离本地记录，远端身份取决于主�
 
 ```sh
 export PB_MAPPER_SERVER=relay.example.com:7666 MSG_HEADER_KEY=pbmt1_…
-export PB_MAPPER_GATEWAY_COMPUTERS=pbc1.…,pbd1.…   # 邀请就是授权：放进环境变量，不要写在命令行上
+export PB_MAPPER_GATEWAY_COMPUTERS=pba1.…,pba1.…   # 邀请就是授权：放进环境变量，不要写在命令行上
 pb-mapper-computer gateway                         # 令牌取 PB_MAPPER_GATEWAY_TOKEN，否则生成并打印一次
 claude mcp add --transport http --scope user computers http://127.0.0.1:47391/mcp --header "Authorization: Bearer <令牌>"
 ```
@@ -452,18 +453,18 @@ Android 上只有“让 agent 使用这部手机”，见下一节；iOS 上 sta
 
 - **启用 Agent 原生工具**（macOS、Windows）：computer 服务与 App 自己的桌面共享同一身份、证书与令牌，
   名为 `computer:<name>`，只在 App 以“允许控制”共享桌面时运行，随它启停；改为只看、停止共享或
-  交给 Windows 后台服务时随之停止，`blocked` 说明原因。邀请 `pbc1.` 内含桌面的 `pbd1.`。命令与文件
-  各自单独开启，默认关闭。因为两者共用令牌，持有这台电脑远程桌面邀请（`pbd1.`）的人同样能连上它的
-  computer 服务，开启命令或文件后也同样能用，而且不会显示为远程查看者：只在信任所有持有邀请的人时
-  开启。Windows 后台服务共享时，Agent 仍可凭桌面邀请看截图，在允许控制时申请键鼠操控。
+  交给 Windows 后台服务时随之停止，`blocked` 说明原因。命令与文件分别开启，默认关闭。
+  分角色共享时，原生工具只接受专用 Agent 授权。未分角色时，`pbc1.` 内含桌面邀请，
+  持有 `pbd1.` 的人也可以使用所有已开启的原生工具，且这类调用不会显示为远程查看者。
+  Windows 后台服务共享时，Agent 仍可查看截图，在允许控制时申请键鼠操控。
   “仅观看”表示没有输入权限。只有原生工具需要改由 App 共享，这会撤销原邀请并生成新邀请。
   关闭原生工具开关不影响桌面邀请，有需要请在桌面共享中另行停止共享或撤销授权。
 - **网关**：默认端口 47391，打开时先监听成功再保存；令牌持久化在只有本用户可读的文件里，可重置。
   端口被其他程序占用时回 `ADDRESS_IN_USE`；若不认识占用端口的程序，应同时重置令牌（agent 可能
   已把令牌发给了它）。
-- **电脑列表**：本机（computer 服务运行时）、远程桌面记住的电脑（远程桌面的保险库，Windows、macOS、
-  Linux 上都有，id 与 `computers_list` 相同）、为 agent 添加的电脑（`pbc1.` 或 `pbd1.`，也可直接添加
-  当前远程桌面会话的电脑）。添加的电脑封存在单独的文件 `computer-use-computers.sealed` 里：macOS 用
+- **电脑列表**：本机（未分角色且 computer 服务运行时）、远程桌面记住的电脑（远程桌面的保险库，Windows、macOS、
+  Linux 上都有，id 与 `computers_list` 相同）、为 Agent 添加的电脑（`pba1.`、`pbc1.` 或 `pbd1.`，
+  不能使用所有者邀请）。添加的电脑封存在单独的文件 `computer-use-computers.sealed` 里：macOS 用
   钥匙串，Windows 用 DPAPI；Linux 没有可以依靠的钥匙串，密钥放在旁边一个只有本用户可读的文件里
   （`computer-use-computers.key`，`trust::KeyFile`），能读这个用户文件的人也就能读到密钥，所以它只挡住
   本机的其他用户，和 App 设置里的 relay 凭据一样。

@@ -2,48 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.20.0] - 2026-12-14
 
-- Map agent input directly from screenshot pixels to display pixels. This keeps clicks and pointer markers on the selected pixel at original size and on scaled stills.
+- Remote desktop opens in View mode. Up to four viewers can join. Agents can request JPEG pictures alongside live H.264 or H.265 video in either connection order. Connecting to an older host with a legacy video stream requires confirmation in the app.
+- Set a device-wide operator limit and separate limits for people and agents. The defaults are four total, four people and four agents. Each paired agent gets its own invitation, number and coloured pointer. The app shows positions and recent actions, including clicks, without recording typed text. Agent input maps directly from screenshot pixels to display pixels to avoid one-pixel drift on scaled or original images.
+- Paired owners can take over even when the room is full or revoke one agent. Shared control lasts five minutes in the app. Human input, disconnects and desktop or focus changes pause agent input. Entering shared control stops previous agent commands, jobs and port forwards.
+- **Windows users should update the helper in the app to protocol 17.** The agent card shows whether background sharing allows screenshots and keyboard and mouse control. Native accessibility tools require app-hosted sharing. When you move a paired share to another relay or switch from the Windows service to the app, ordinary links stay view-only. Issue fresh invitations after the move.
+- The Rust SDK adds `computer-use` and `computer-gateway`. Node.js and Bun use `pb-mapper/computer`. Both SDKs can render a transparent pointer layer, inspect operators and manage paired devices. A separate manager invitation can change limits and issue new agent invitations for the current sharing run.
+- Install the standalone local gateway with `cargo install pb-mapper-computer-cli --locked`. Run it with `pb-mapper-computer gateway`.
+- Check action receipts by ID without repeating input when a later screenshot fails. Native captures expire after 30 seconds. Take a fresh picture after changing focus. REST callers must return the session header to reuse captures, elements and receipts.
+- Computer Use follows each computer’s relay-only setting. Changing it closes that computer’s old sessions. The quality panel and passive session reports explain routing, cooldowns and standby changes separately from picture and application status.
+- Windows refreshes direct candidates when the default interface, gateway or either IPv4 `/1` route changes. Existing relay sessions keep running. Local address errors are reported separately.
 
-- Keep separate roles when moving a share to another relay or switching from the Windows service to the app. Issue new invitations after the move. Ordinary links still grant viewing only.
-
-- Install the standalone local gateway with `cargo install pb-mapper-computer-cli --locked` and run `pb-mapper-computer gateway`.
-
-- Render transparent pointer overlays locally with the Rust or Node SDK. Choose whether to show your own pointer, labels, coordinates and action hints. Full-display pictures include the display ID.
-
-- Manage operators and save limits in the app, including Windows background sharing. Identify each person and agent by colour, number and pointer. The computer CLI applies the same limits across native and desktop control. Update the Windows helper in the app to use protocol 17.
-
-- Manage a paired host from the Rust or Node SDK. Owners can inspect or withdraw access. A separate, explicitly issued manager invitation also allows changing limits and inviting agents for this sharing run.
-
-- Set a combined device control limit and separate human and agent limits. Issue and revoke individual agent grants. Rust and Node clients can read the same numbered participants and cursor positions across the native and desktop paths.
-
-- New native screenshots bind subsequent input to the observed display, foreground and window for up to 30 seconds, including single-agent sessions. Take a new picture after changing focus. Starting a shared turn stops the agent’s previous commands, jobs and port forwards.
-
-- Keep action receipts separate from follow-up screenshots. Rust, Node, MCP and REST callers can query an action ID without replaying it. HTTP clients must return their session header to reuse captures, elements and receipts.
-- Refresh known computer status without connecting. The app and SDKs distinguish the last picture, a protected desktop, idle release and caller-reported application problems from the network path.
-
-- A paired owner can share control for five minutes, pause the agent by using the mouse or keyboard, and resume it after checking the screen. Leaving, timeout, secure desktop and target changes pause shared input. The Rust SDK supports timed turns and both SDKs expose the latest control status.
-
-- Watch the agent’s latest input with a labelled violet pointer, display coordinates and click feedback. Native and desktop input share one short-lived indicator. Rust, Node, REST and MCP expose the same activity without recording input contents.
-
-- The Rust SDK now exposes computer use and an optional local gateway. Node.js and Bun can access that gateway through `pb-mapper/computer`, including passive session state, on-demand pictures and capture-bound input.
-
-- Windows now refreshes the next direct attempt when a tunnel redirects either half of IPv4 through a /1 route, even if the physical default route stays in place. An active relay keeps carrying traffic.
-
-- Computer use now honors each saved computer’s relay-only setting for agent sessions, active checks and previews. Changing the setting closes that computer’s old connections and invalidates its captures. Renaming a computer keeps the session open.
-
-- The quality panel explains relay decisions, cooldowns and standby switches. Agents can inspect the same paths with `computer_session_state` or `GET /v1/computers/{id}/session-state` without opening or extending a session.
-
-- On Windows, a change of default interface or gateway refreshes direct candidates and clears old cooldowns without interrupting an active relay. Local address errors are reported separately from remote errors.
-
-- The Windows agent card distinguishes desktop screenshots and mouse and keyboard control through a background share from the app’s native tools. A view-only share stays view-only.
-
-- Remote desktop opens in View mode. The quality panel shows available seats and shared video formats. A full room, a codec mismatch and a denied control request have separate explanations.
-
-- Computer Use can request a single JPEG alongside live H.264 or H.265 video in either connection order. Older hosts require explicit approval for a legacy stream that could interrupt another viewer. The Windows helper uses protocol 16.
-
-- Hosts can switch to separate viewer, owner and agent invitations. An owner can stop an agent through a full room. The host withdraws desktop and native access together, releases held input and reports any cleanup still to confirm.
 
 ## [0.19.0] - 2026-12-12
 
