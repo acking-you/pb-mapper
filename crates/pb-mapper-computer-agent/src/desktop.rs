@@ -43,7 +43,8 @@ pub(crate) struct Shown {
     pub height: u32,
     display: Option<Display>,
     desktop: DesktopKind,
-    revision: Option<u64>,
+    pub revision: Option<u64>,
+    pub generation: u64,
 }
 
 fn changed() -> Failure {
@@ -229,6 +230,7 @@ impl DesktopLink {
                 display: status.display.clone(),
                 desktop: status.desktop,
                 revision: status.access.map(|a| a.revision),
+                generation: status.generation,
             };
             (frame, shown)
         };
@@ -285,7 +287,7 @@ impl DesktopLink {
     }
 
     /// Whether the screen still shows what `shown` did.
-    fn showing(&self, shown: &Shown) -> Result<(), Failure> {
+    pub(crate) fn showing(&self, shown: &Shown) -> Result<(), Failure> {
         let status = self.viewer.status();
         if status.display == shown.display
             && status.desktop == shown.desktop

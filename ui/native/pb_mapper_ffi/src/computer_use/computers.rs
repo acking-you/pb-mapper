@@ -125,7 +125,10 @@ fn code_for(kind: FailureKind) -> ErrorCode {
         FailureKind::Timeout => ErrorCode::Timeout,
         FailureKind::Unreachable => ErrorCode::ServerUnreachable,
         FailureKind::Busy => ErrorCode::HostBusy,
-        FailureKind::Failed | FailureKind::Unknown => ErrorCode::Internal,
+        FailureKind::OutcomeUnknown
+        | FailureKind::Partial
+        | FailureKind::Failed
+        | FailureKind::Unknown => ErrorCode::Internal,
     }
 }
 

@@ -442,6 +442,8 @@ async fn serve(
     tracing::info!("a computer controller connected");
     let permit = permit.as_ref();
     let _presence = permit.map(Permit::presence);
+    // A capture is valid on precisely this authenticated GUI stream.
+    let session = rand::random::<u128>();
     loop {
         let header: Option<Header> = tokio::select! {
             biased;
@@ -477,7 +479,7 @@ async fn serve(
                     };
                 }
                 let name = request.name();
-                dispatch(&state, permit, request, data)
+                dispatch(&state, permit, session, request, data)
                     .await
                     .unwrap_or_else(|failure| {
                         tracing::debug!(op = name, %failure, "computer call failed");
@@ -558,6 +560,7 @@ fn allowed(enabled: bool, what: &str) -> Result<(), Failure> {
 async fn dispatch(
     state: &State,
     permit: Option<&Permit>,
+    session: u128,
     request: Request,
     data: &[u8],
 ) -> Result<Reply, Failure> {
@@ -591,12 +594,17 @@ async fn dispatch(
             };
             state.gui.call(permit, GuiCall::Info(Box::new(info))).await
         }
-        Request::Screenshot(request) => state.gui.call(permit, GuiCall::Screenshot(request)).await,
+        Request::Screenshot(request) => {
+            state
+                .gui
+                .call(permit, GuiCall::Screenshot(request, session))
+                .await
+        }
         Request::Input(request) => state.gui.call(permit, GuiCall::Input(request, None)).await,
         Request::InputAt { input, target } => {
             state
                 .gui
-                .call(permit, GuiCall::Input(input, Some(target)))
+                .call(permit, GuiCall::Input(input, Some((target, session))))
                 .await
         }
         Request::Windows(request) => state.gui.call(permit, GuiCall::Windows(request)).await,

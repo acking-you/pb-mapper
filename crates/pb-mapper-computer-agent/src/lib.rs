@@ -21,6 +21,8 @@ mod desktop;
 mod driver;
 mod remote;
 
+pub use actions::{ActionReceipt, ActionStatus, Caller};
+pub use pb_mapper_computer_actions as actions;
 pub use pb_mapper_computer_ocr as ocr;
 
 pub use desktop::{DesktopLink, jpeg_size};

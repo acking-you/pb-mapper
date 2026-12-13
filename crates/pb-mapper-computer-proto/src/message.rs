@@ -139,6 +139,10 @@ pub enum FailureKind {
     ControlDenied,
     LegacyVideo,
     Revoked,
+    /// The operation may have reached the host before the reply was lost.
+    OutcomeUnknown,
+    /// At least part of a batch was applied before it was interrupted.
+    Partial,
     #[serde(other)]
     Unknown,
 }
@@ -163,6 +167,8 @@ impl FailureKind {
             Self::ControlDenied => "control_denied",
             Self::LegacyVideo => "legacy_video",
             Self::Revoked => "revoked",
+            Self::OutcomeUnknown => "outcome_unknown",
+            Self::Partial => "partial",
             Self::Unknown => "unknown",
         }
     }
@@ -348,6 +354,9 @@ pub struct CaptureTarget {
 /// Additive fields alongside the original screenshot reply.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Captured {
+    /// The host's display and foreground generation, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_generation: Option<u64>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

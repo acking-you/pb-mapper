@@ -74,7 +74,10 @@ fn status_of(kind: FailureKind) -> StatusCode {
         FailureKind::Timeout => StatusCode::GATEWAY_TIMEOUT,
         FailureKind::Unreachable => StatusCode::BAD_GATEWAY,
         FailureKind::Unsupported => StatusCode::NOT_IMPLEMENTED,
-        FailureKind::Failed | FailureKind::Unknown => StatusCode::INTERNAL_SERVER_ERROR,
+        FailureKind::OutcomeUnknown
+        | FailureKind::Partial
+        | FailureKind::Failed
+        | FailureKind::Unknown => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
 

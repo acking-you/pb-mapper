@@ -14,11 +14,12 @@
 mod service;
 mod session;
 
+use crate::actions::{ActionReceipt, Caller, Ledger, Submission};
 use crate::desktop::{DesktopLink, Shown};
 use crate::ocr::{self, TextBox};
 use crate::remote::{CallError, Remote, let_go};
 use bytes::Bytes;
-use pb_mapper_client::sdk::{Client, ConnectOptions};
+use pb_mapper_client::sdk::{Client, ConnectOptions, Connection};
 use pb_mapper_computer_proto::{
     Action, CaptureMeta, CaptureTarget, Captured, ComputerInvitation, DenyReason, Failure,
     FailureKind, ImageFormat, InputReply, InputRequest, MouseButton, Point, Rect, Request,
@@ -29,7 +30,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 /// A little past the host's own wait for its GUI lane (120 s).
@@ -43,24 +44,7 @@ const OCR_WAIT: Duration = Duration::from_secs(30);
 /// The trees a host keeps elements of; an older id is stale there and here.
 const SNAPSHOTS: usize = 4;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Tier {
-    /// The computer service on the host: accessibility and native input.
-    Native,
-    /// The remote desktop session.
-    Desktop,
-}
-
-impl Tier {
-    /// As it is serialised.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Native => "native",
-            Self::Desktop => "desktop",
-        }
-    }
-}
+pub use pb_mapper_computer_actions::Tier;
 
 /// Which path an agent asks for.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -126,6 +110,13 @@ pub enum Gesture {
 #[derive(Debug, Clone)]
 pub struct Shot {
     pub capture: u32,
+    /// Time of observation on the controller, in Unix milliseconds.
+    pub observed_at: u64,
+    pub frame_age_ms: u64,
+    /// This picture was observed after this request began.
+    pub fresh: bool,
+    pub display_generation: Option<u64>,
+    pub access_revision: Option<u64>,
     pub tier: Tier,
     pub format: ImageFormat,
     pub bytes: Bytes,
@@ -158,6 +149,8 @@ impl ActionReport {
 
 #[derive(Clone)]
 struct Capture {
+    caller: Caller,
+    observed: Instant,
     source: Source,
     meta: CaptureMeta,
     bytes: Bytes,
@@ -166,10 +159,15 @@ struct Capture {
 /// The path a capture came by, and what its pixels stay bound to.
 #[derive(Debug, Clone)]
 enum Source {
-    Native(Option<CaptureTarget>),
+    Native {
+        target: Option<CaptureTarget>,
+        session: Weak<Connection>,
+        generation: Option<u64>,
+    },
     /// The remote desktop, showing this display and desktop.
     Desktop {
         shown: Shown,
+        link: Weak<DesktopLink>,
     },
 }
 
@@ -186,7 +184,7 @@ fn input_for(action: Action, target: Option<CaptureTarget>) -> Request {
 impl Source {
     fn tier(&self) -> Tier {
         match self {
-            Self::Native(_) => Tier::Native,
+            Self::Native { .. } => Tier::Native,
             Self::Desktop { .. } => Tier::Desktop,
         }
     }
@@ -197,12 +195,29 @@ impl Source {
 /// gave, so an id from before is stale there, never another picture.
 static CAPTURE: AtomicU32 = AtomicU32::new(0);
 
+const CAPTURE_LIFETIME: Duration = Duration::from_secs(30);
+
+struct Elements {
+    caller: Caller,
+    at: Instant,
+    session: Weak<Connection>,
+    bounds: HashMap<String, Option<Rect>>,
+}
+
+fn stale() -> Failure {
+    Failure::new(
+        FailureKind::Stale,
+        "this capture or element is no longer current for this caller; observe again",
+    )
+}
+
 #[derive(Default)]
 struct State {
     captures: VecDeque<(u32, Capture)>,
     /// Element bounds of the trees the host still keeps (its last
     /// `SNAPSHOTS`), for a click when accessibility cannot act.
-    elements: VecDeque<HashMap<String, Rect>>,
+    elements: VecDeque<Elements>,
+    needs_picture: bool,
     native_paused: Option<Instant>,
     /// The remote desktop session, once a call needed it, and when one
     /// last did.
@@ -211,6 +226,13 @@ struct State {
 }
 
 pub struct Driver {
+    inner: Arc<Machine>,
+    caller: Caller,
+    implied: bool,
+}
+
+struct Machine {
+    ledger: Ledger,
     sessions: pb_mapper_computer_sessions::Sessions,
     client: Client,
     connect: ConnectOptions,
@@ -218,9 +240,6 @@ pub struct Driver {
     desktop_invitation: Option<Invitation>,
     /// One call connects the remote desktop at a time.
     connecting: tokio::sync::Mutex<()>,
-    /// The computer service is the one a desktop invitation implies, never
-    /// named by the machine's owner: see [`Driver::implied`].
-    implied: bool,
     /// Let go of for good ([`Driver::close`]): it connects nothing more.
     closed: AtomicBool,
     revoked: AtomicBool,
@@ -276,18 +295,22 @@ impl Driver {
             ));
         }
         Ok(Self {
-            remote: computer.map(|invitation| {
-                Remote::with_sessions(client.clone(), invitation, connect, sessions.clone())
-            }),
-            sessions,
-            client,
-            connect,
-            desktop_invitation: desktop,
-            connecting: tokio::sync::Mutex::new(()),
+            caller: Caller::new(),
             implied: false,
-            closed: AtomicBool::new(false),
-            revoked: AtomicBool::new(false),
-            state: Mutex::new(State::default()),
+            inner: Arc::new(Machine {
+                ledger: Ledger::default(),
+                remote: computer.map(|invitation| {
+                    Remote::with_sessions(client.clone(), invitation, connect, sessions.clone())
+                }),
+                sessions,
+                client,
+                connect,
+                desktop_invitation: desktop,
+                connecting: tokio::sync::Mutex::new(()),
+                closed: AtomicBool::new(false),
+                revoked: AtomicBool::new(false),
+                state: Mutex::new(State::default()),
+            }),
         })
     }
 
@@ -302,25 +325,47 @@ impl Driver {
         self
     }
 
+    /// Share the existing transports and authority with one caller.
+    /// Captures, element references and action IDs are private to it.
+    /// Closing any handle closes this machine for every caller.
+    pub fn for_caller(&self, caller: Caller) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            caller,
+            implied: self.implied,
+        }
+    }
+
+    /// Reserve an action before submission. An existing entry is a
+    /// read-only result, even while its first submission is still pending.
+    pub fn begin_action(&self, action_id: Option<&str>) -> Result<Submission<'_>, Failure> {
+        self.inner.ledger.begin(self.caller, action_id)
+    }
+
+    /// Inspect an action without contacting the remote machine.
+    pub fn action_result(&self, action_id: &str) -> Result<ActionReceipt, Failure> {
+        self.inner.ledger.get(self.caller, action_id)
+    }
+
     pub fn remote(&self) -> Option<&Remote> {
-        self.remote.as_ref()
+        self.inner.remote.as_ref()
     }
 
     pub fn has_desktop(&self) -> bool {
-        self.desktop_invitation.is_some()
+        self.inner.desktop_invitation.is_some()
     }
 
     fn closed(&self) -> bool {
-        self.closed.load(Ordering::Relaxed)
+        self.inner.closed.load(Ordering::Relaxed)
     }
 
     fn revoke(&self) {
-        if self.revoked.swap(true, Ordering::AcqRel) {
+        if self.inner.revoked.swap(true, Ordering::AcqRel) {
             return;
         }
-        self.sessions.native_control(None);
-        self.sessions.native_activity(None);
-        if let Some(remote) = &self.remote {
+        self.inner.sessions.native_control(None);
+        self.inner.sessions.native_activity(None);
+        if let Some(remote) = &self.inner.remote {
             remote.close();
         }
         let mut state = self.state();
@@ -330,14 +375,14 @@ impl Driver {
     }
 
     fn check_grant(&self) -> Result<(), Failure> {
-        if !self.revoked.load(Ordering::Acquire)
+        if !self.inner.revoked.load(Ordering::Acquire)
             && self.state().link.as_ref().is_some_and(|link| {
                 link.viewer.status().reason == Some(pb_mapper_desktop_viewer::ViewerReason::Revoked)
             })
         {
             self.revoke();
         }
-        if self.revoked.load(Ordering::Acquire) {
+        if self.inner.revoked.load(Ordering::Acquire) {
             return Err(Failure::new(
                 FailureKind::Revoked,
                 "agent access was revoked; ask the owner to invite you again",
@@ -347,7 +392,10 @@ impl Driver {
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        self.inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     async fn native<T: DeserializeOwned>(
@@ -356,7 +404,19 @@ impl Driver {
         data: &[u8],
         wait: Duration,
     ) -> Result<(T, Bytes), CallError> {
-        let Some(remote) = &self.remote else {
+        self.native_on(request, data, wait, None)
+            .await
+            .map(|(value, data, _)| (value, data))
+    }
+
+    async fn native_on<T: DeserializeOwned>(
+        &self,
+        request: Request,
+        data: &[u8],
+        wait: Duration,
+        expected: Option<&Weak<Connection>>,
+    ) -> Result<(T, Bytes, Weak<Connection>), CallError> {
+        let Some(remote) = &self.inner.remote else {
             return Err(CallError::Remote(Failure::unsupported(
                 "no computer service is configured, only the remote desktop: this needs the computer service",
             )));
@@ -370,27 +430,27 @@ impl Driver {
             Request::Input(_) | Request::InputAt { .. } | Request::UiAct(_) | Request::Focus(_)
         ) {
             remote
-                .call::<pb_mapper_computer_proto::Observed<T>>(&request, data, wait)
+                .call_bound::<pb_mapper_computer_proto::Observed<T>>(&request, data, wait, expected)
                 .await
-                .map(|(observed, bytes)| {
-                    if !self.closed() && !self.revoked.load(Ordering::Acquire) {
-                        self.sessions.native_control(observed.access);
-                        self.sessions.native_activity(observed.agent_activity);
-                        if self.closed() || self.revoked.load(Ordering::Acquire) {
-                            self.sessions.native_control(None);
-                            self.sessions.native_activity(None);
+                .map(|(observed, bytes, session)| {
+                    if !self.closed() && !self.inner.revoked.load(Ordering::Acquire) {
+                        self.inner.sessions.native_control(observed.access);
+                        self.inner.sessions.native_activity(observed.agent_activity);
+                        if self.closed() || self.inner.revoked.load(Ordering::Acquire) {
+                            self.inner.sessions.native_control(None);
+                            self.inner.sessions.native_activity(None);
                         }
                     }
-                    (observed.reply, bytes)
+                    (observed.reply, bytes, session)
                 })
         } else {
-            remote.call(&request, data, wait).await
+            remote.call_bound(&request, data, wait, expected).await
         };
         if matches!(&result, Err(CallError::Remote(e)) if matches!(e.kind, FailureKind::SecureDesktop | FailureKind::Stale | FailureKind::ControlDenied))
             || matches!(&result, Err(CallError::Transport { .. }))
         {
-            self.sessions.native_control(None);
-            self.sessions.native_activity(None);
+            self.inner.sessions.native_control(None);
+            self.inner.sessions.native_activity(None);
         }
         if matches!(result, Err(CallError::Denied(DenyReason::Revoked)))
             || matches!(&result, Err(CallError::Remote(failure)) if failure.kind == FailureKind::Revoked)
@@ -471,12 +531,13 @@ impl Driver {
         request: Request,
         repeatable: bool,
         wait: Duration,
-    ) -> Result<Result<(T, Bytes), String>, Failure> {
+        expected: Option<&Weak<Connection>>,
+    ) -> Result<Result<(T, Bytes, Weak<Connection>), String>, Failure> {
         let desktop = self.has_desktop();
         if via == Via::Desktop {
             return Ok(Err("the remote desktop was asked for".into()));
         }
-        if self.remote.is_none() {
+        if self.inner.remote.is_none() {
             return match via {
                 Via::Native => Err(Failure::unsupported("no computer service is configured")),
                 _ => Ok(Err("no computer service is configured".into())),
@@ -491,7 +552,7 @@ impl Driver {
                 "the computer service stopped answering moments ago".into()
             ));
         }
-        match self.native(request, &[], wait).await {
+        match self.native_on(request, &[], wait, expected).await {
             Ok(answer) => Ok(Ok(answer)),
             Err(error)
                 if via == Via::Auto
@@ -511,13 +572,29 @@ impl Driver {
         format: ImageFormat,
         bytes: Bytes,
         fallback: Option<String>,
+        observed: Instant,
+        fresh: bool,
     ) -> Shot {
         let tier = source.tier();
+        let frame_age_ms = observed.elapsed().as_millis() as u64;
+        let observed_at = (std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64)
+            .saturating_sub(frame_age_ms);
+        let (display_generation, access_revision) = match &source {
+            Source::Native {
+                target, generation, ..
+            } => (*generation, target.and_then(|t| t.access_revision)),
+            Source::Desktop { shown, .. } => (Some(shown.generation), shown.revision),
+        };
         let capture = CAPTURE.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         let mut state = self.state();
         state.captures.push_back((
             capture,
             Capture {
+                caller: self.caller,
+                observed,
                 source,
                 meta,
                 bytes: bytes.clone(),
@@ -528,6 +605,11 @@ impl Driver {
         }
         Shot {
             capture,
+            fresh,
+            frame_age_ms,
+            observed_at,
+            display_generation,
+            access_revision,
             tier,
             format,
             bytes,
@@ -540,21 +622,18 @@ impl Driver {
     fn capture(&self, id: Option<u32>) -> Result<(u32, Capture), Failure> {
         self.check_grant()?;
         let state = self.state();
-        match id {
-            Some(id) => state
-                .captures
-                .iter()
-                .find(|(kept, _)| *kept == id)
-                .cloned()
-                .ok_or_else(|| {
-                    Failure::new(
-                        FailureKind::Stale,
-                        format!("capture {id} is gone; take a new screenshot"),
-                    )
-                }),
-            None => state.captures.back().cloned().ok_or_else(|| {
-                Failure::invalid("take a screenshot first: x and y are pixels of a screenshot")
-            }),
+        let own = state
+            .captures
+            .iter()
+            .rev()
+            .find(|(kept, shot)| shot.caller == self.caller && id.is_none_or(|id| *kept == id));
+        match own {
+            Some((_, shot)) if shot.observed.elapsed() >= CAPTURE_LIFETIME => Err(stale()),
+            Some(pair) => Ok(pair.clone()),
+            None if id.is_some() || state.needs_picture => Err(stale()),
+            None => Err(Failure::invalid(
+                "take a screenshot first: x and y are pixels of a screenshot",
+            )),
         }
     }
 
@@ -563,22 +642,29 @@ impl Driver {
     /// A new native host retains up to six targets for at most 30 s.
     /// Also refresh before typing if a click changed the foreground.
     pub async fn screenshot(&self, request: ScreenshotRequest, via: Via) -> Result<Shot, Failure> {
+        let asked = Instant::now();
         let reason = match self
-            .try_native::<Captured>(via, Request::Screenshot(request), true, GUI_WAIT)
+            .try_native::<Captured>(via, Request::Screenshot(request), true, GUI_WAIT, None)
             .await?
         {
-            Ok((reply, bytes)) => {
+            Ok((reply, bytes, session)) => {
                 self.check_grant()?;
                 if self.closed() {
                     return Err(let_go());
                 }
-                self.sessions.native_control(reply.access);
+                self.inner.sessions.native_control(reply.access);
                 return Ok(self.keep(
-                    Source::Native(reply.target),
+                    Source::Native {
+                        target: reply.target,
+                        session,
+                        generation: reply.display_generation,
+                    },
                     reply.screenshot.meta,
                     reply.screenshot.format,
                     bytes,
                     None,
+                    Instant::now(),
+                    true,
                 ));
             }
             Err(reason) => reason,
@@ -601,11 +687,16 @@ impl Driver {
             display: None,
         };
         Ok(self.keep(
-            Source::Desktop { shown },
+            Source::Desktop {
+                shown,
+                link: Arc::downgrade(&link),
+            },
             meta,
             ImageFormat::Jpeg,
             frame.bytes,
             fallback,
+            frame.at,
+            frame.at >= asked,
         ))
     }
 
@@ -650,7 +741,9 @@ impl Driver {
             }
         }
         match record.source {
-            Source::Native(target) => {
+            Source::Native {
+                target, session, ..
+            } => {
                 let screen = |(x, y): (f64, f64)| meta.to_screen(x, y);
                 let action = match gesture {
                     Gesture::Click {
@@ -676,7 +769,10 @@ impl Driver {
                     },
                 };
                 let request = input_for(action, target);
-                match self.native::<InputReply>(request, &[], GUI_WAIT).await {
+                match self
+                    .native_on::<InputReply>(request, &[], GUI_WAIT, Some(&session))
+                    .await
+                {
                     Ok(_) => Ok(ActionReport::new(Tier::Native, "input", None)),
                     Err(error)
                         if self.has_desktop() && Self::falls_back(&error, false, self.implied) =>
@@ -693,8 +789,8 @@ impl Driver {
                     Err(error) => Err(self.failure(error)),
                 }
             }
-            Source::Desktop { shown } => {
-                let link = self.desktop().await?;
+            Source::Desktop { shown, link } => {
+                let link = self.live_desktop(&link)?;
                 match gesture {
                     Gesture::Click {
                         x,
@@ -719,31 +815,64 @@ impl Driver {
         }
     }
 
+    /// Resolve a frame without opening or switching sessions.
+    fn live_desktop(&self, expected: &Weak<DesktopLink>) -> Result<Arc<DesktopLink>, Failure> {
+        let mut state = self.state();
+        let link = state
+            .link
+            .as_ref()
+            .filter(|link| Weak::ptr_eq(expected, &Arc::downgrade(link)) && link.alive())
+            .cloned()
+            .ok_or_else(stale)?;
+        state.link_used = Some(Instant::now());
+        Ok(link)
+    }
+
     /// An action without coordinates: native, else the remote desktop.
     async fn unanchored<F, Fut>(&self, action: Action, desktop: F) -> Result<ActionReport, Failure>
     where
         F: FnOnce(Arc<DesktopLink>) -> Fut,
         Fut: Future<Output = Result<(), Failure>>,
     {
-        let target = self
-            .state()
-            .captures
-            .back()
-            .and_then(|(_, shot)| match shot.source {
-                Source::Native(target) => target,
-                _ => None,
-            });
+        self.check_grant()?;
+        let previous = {
+            let state = self.state();
+            let recent = state
+                .captures
+                .iter()
+                .rev()
+                .find(|(_, c)| c.caller == self.caller);
+            if state.needs_picture && recent.is_none()
+                || recent.is_some_and(|(_, c)| c.observed.elapsed() >= CAPTURE_LIFETIME)
+            {
+                return Err(stale());
+            }
+            recent.map(|(_, c)| c.source.clone())
+        };
+        let (target, session) = match &previous {
+            Some(Source::Native {
+                target, session, ..
+            }) => (*target, Some(session)),
+            _ => (None, None),
+        };
         let request = input_for(action, target);
         match self
-            .try_native::<InputReply>(Via::Auto, request, false, GUI_WAIT)
+            .try_native::<InputReply>(Via::Auto, request, false, GUI_WAIT, session)
             .await?
         {
             Ok(_) => Ok(ActionReport::new(Tier::Native, "input", None)),
             Err(reason) => {
-                let link = self
-                    .desktop()
-                    .await
-                    .map_err(|failure| joined(&reason, failure))?;
+                let link = if let Some(Source::Desktop { shown, link }) = previous {
+                    let link = self.live_desktop(&link)?;
+                    link.showing(&shown)?;
+                    link
+                } else if session.is_some() {
+                    return Err(stale());
+                } else {
+                    self.desktop()
+                        .await
+                        .map_err(|failure| joined(&reason, failure))?
+                };
                 desktop(link)
                     .await
                     .map_err(|failure| joined(&reason, failure))?;
@@ -787,8 +916,10 @@ impl Driver {
                     None
                 };
                 if let Some(why) = physical {
-                    let bounds = self.element_bounds(&element)?;
-                    let mut report = self.click_screen(bounds.center(), button, count).await?;
+                    let (session, bounds) = self.element(&element)?;
+                    let mut report = self
+                        .click_screen(&session, bounds.ok_or_else(stale)?.center(), button, count)
+                        .await?;
                     report.detail = Some(why.into());
                     return Ok(report);
                 }
@@ -830,23 +961,25 @@ impl Driver {
         }
     }
 
-    fn element_bounds(&self, element: &str) -> Result<Rect, Failure> {
-        let state = self.state();
-        let known = state
+    fn element(&self, id: &str) -> Result<(Weak<Connection>, Option<Rect>), Failure> {
+        self.check_grant()?;
+        self.state()
             .elements
             .iter()
-            .find_map(|tree| tree.get(element).copied());
-        known.ok_or_else(|| {
-            Failure::new(
-                FailureKind::Stale,
-                format!("{element} has no known bounds; read the tree again"),
-            )
-        })
+            .rev()
+            .filter(|tree| tree.caller == self.caller && tree.at.elapsed() < CAPTURE_LIFETIME)
+            .find_map(|tree| {
+                tree.bounds
+                    .get(id)
+                    .map(|bounds| (tree.session.clone(), *bounds))
+            })
+            .ok_or_else(stale)
     }
 
     /// A click at a screen-space point, natively.
     async fn click_screen(
         &self,
+        session: &Weak<Connection>,
         at: Point,
         button: MouseButton,
         count: u8,
@@ -858,7 +991,7 @@ impl Driver {
                 count,
             }],
         });
-        self.native::<InputReply>(request, &[], GUI_WAIT)
+        self.native_on::<InputReply>(request, &[], GUI_WAIT, Some(session))
             .await
             .map_err(CallError::into_failure)?;
         Ok(ActionReport::new(
@@ -882,16 +1015,17 @@ impl Driver {
         element: Option<String>,
     ) -> Result<ActionReport, Failure> {
         if let Some(element) = element {
+            let (session, bounds) = self.element(&element)?;
             let set = UiActRequest {
                 element: element.clone(),
                 action: UiAction::SetValue,
                 value: Some(text.clone()),
             };
             match self
-                .native::<UiActReply>(Request::UiAct(set), &[], GUI_WAIT)
+                .native_on::<UiActReply>(Request::UiAct(set), &[], GUI_WAIT, Some(&session))
                 .await
             {
-                Ok((reply, _)) => {
+                Ok((reply, _, _)) => {
                     let mut report =
                         ActionReport::new(Tier::Native, "accessibility (set value)", None);
                     report.detail = reply
@@ -905,9 +1039,13 @@ impl Driver {
                 // have happened, which typing would repeat.
                 Err(CallError::Remote(failure)) if failure.kind == FailureKind::Unsupported => {
                     let reason = failure.to_string();
-                    let bounds = self.element_bounds(&element)?;
-                    self.click_screen(bounds.center(), MouseButton::Left, 1)
-                        .await?;
+                    self.click_screen(
+                        &session,
+                        bounds.ok_or_else(stale)?.center(),
+                        MouseButton::Left,
+                        1,
+                    )
+                    .await?;
                     let mut report = self.type_plain(text).await?;
                     report.fallback =
                         Some(format!("{reason}; clicked the field and typed instead"));
@@ -930,8 +1068,8 @@ impl Driver {
     // ---- accessibility and text ----
 
     pub async fn ui_tree(&self, request: UiTreeRequest) -> Result<UiTree, Failure> {
-        let (tree, _) = self
-            .native::<UiTree>(Request::UiTree(request), &[], GUI_WAIT)
+        let (tree, _, session) = self
+            .native_on::<UiTree>(Request::UiTree(request), &[], GUI_WAIT, None)
             .await
             .map_err(|error| {
                 let failure = self.failure(error);
@@ -946,10 +1084,15 @@ impl Driver {
         let bounds = tree
             .nodes
             .iter()
-            .filter_map(|node| Some((node.id.clone(), node.bounds?)))
+            .map(|node| (node.id.clone(), node.bounds))
             .collect();
         let mut state = self.state();
-        state.elements.push_back(bounds);
+        state.elements.push_back(Elements {
+            caller: self.caller,
+            at: Instant::now(),
+            session,
+            bounds,
+        });
         while state.elements.len() > SNAPSHOTS {
             state.elements.pop_front();
         }
@@ -958,12 +1101,12 @@ impl Driver {
 
     pub async fn ui_act(&self, request: UiActRequest) -> Result<ActionReport, Failure> {
         let action = request.action;
-        let element = request.element.clone();
+        let (session, bounds) = self.element(&request.element)?;
         match self
-            .native::<UiActReply>(Request::UiAct(request), &[], GUI_WAIT)
+            .native_on::<UiActReply>(Request::UiAct(request), &[], GUI_WAIT, Some(&session))
             .await
         {
-            Ok((reply, _)) => {
+            Ok((reply, _, _)) => {
                 let mut report = ActionReport::new(
                     Tier::Native,
                     format!("accessibility ({})", reply.route),
@@ -987,13 +1130,15 @@ impl Driver {
                             | UiAction::Focus
                     ) =>
             {
-                let bounds = self.element_bounds(&element).map_err(|_| failure.clone())?;
+                let bounds = bounds.ok_or_else(|| failure.clone())?;
                 let button = if action == UiAction::ShowMenu {
                     MouseButton::Right
                 } else {
                     MouseButton::Left
                 };
-                let mut report = self.click_screen(bounds.center(), button, 1).await?;
+                let mut report = self
+                    .click_screen(&session, bounds.center(), button, 1)
+                    .await?;
                 report.fallback = Some(failure.to_string());
                 Ok(report)
             }

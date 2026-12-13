@@ -51,6 +51,7 @@ pb-mapper-network-hints = { path = "crates/pb-mapper-network-hints", version = "
 # Optional computer-use SDK.
 pb-mapper-computer-proto = { path = "crates/pb-mapper-computer-proto", version = "0.19.0" }
 pb-mapper-computer-host = { path = "crates/pb-mapper-computer-host", version = "0.19.0" }
+pb-mapper-computer-actions = { path = "crates/pb-mapper-computer-actions", version = "0.19.0" }
 pb-mapper-computer-agent = { path = "crates/pb-mapper-computer-agent", version = "0.19.0" }
 pb-mapper-computer-android = { path = "crates/pb-mapper-computer-android", version = "0.19.0" }
 pb-mapper-phone-probe = { path = "crates/pb-mapper-phone-probe" }

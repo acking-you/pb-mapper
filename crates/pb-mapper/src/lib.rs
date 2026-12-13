@@ -109,7 +109,10 @@ pub mod computer {
     pub use pb_mapper_computer_proto as proto;
     pub use pb_mapper_computer_sessions as sessions;
 
-    pub use agent::{ActionReport, Driver, Gesture, Shot, Target, Tier, Via};
+    pub use agent::{
+        ActionReceipt, ActionReport, ActionStatus, Caller, Driver, Gesture, Shot, Target, Tier,
+        Via, actions,
+    };
     pub use fleet::{Fleet, Reach, computer_from_desktop};
     pub use host::{ComputerBackend, ComputerHost, ComputerOptions};
     pub use sessions::{SessionState, Sessions};

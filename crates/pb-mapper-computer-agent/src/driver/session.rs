@@ -13,14 +13,14 @@ use std::time::{Duration, Instant};
 impl Driver {
     /// A local read. In particular, this does not renew the idle lease.
     pub fn session_state(&self) -> pb_mapper_computer_sessions::SessionState {
-        self.sessions.snapshot()
+        self.inner.sessions.snapshot()
     }
 
     /// Whether it holds a live connection now: to the computer service, or
     /// a remote desktop session that has not stopped. Making a driver
     /// connects nothing, and one being connected is not connected yet.
     pub fn connected(&self) -> bool {
-        self.remote.as_ref().is_some_and(Remote::connected)
+        self.inner.remote.as_ref().is_some_and(Remote::connected)
             || self.state().link.as_ref().is_some_and(|link| link.alive())
     }
 
@@ -36,10 +36,10 @@ impl Driver {
     }
 
     async fn open_desktop(&self, legacy: bool) -> Result<Arc<DesktopLink>, Failure> {
-        let invitation = self.desktop_invitation.as_ref().ok_or_else(|| {
+        let invitation = self.inner.desktop_invitation.as_ref().ok_or_else(|| {
             Failure::unsupported("no remote desktop is configured for the fallback")
         })?;
-        let _connecting = self.connecting.lock().await;
+        let _connecting = self.inner.connecting.lock().await;
         self.check_grant()?;
         if self.closed() {
             return Err(let_go());
@@ -54,9 +54,9 @@ impl Driver {
             }
         }
         let link = Arc::new(if legacy {
-            DesktopLink::legacy(&self.client, invitation, self.connect).await?
+            DesktopLink::legacy(&self.inner.client, invitation, self.inner.connect).await?
         } else {
-            DesktopLink::connect(&self.client, invitation, self.connect)
+            DesktopLink::connect(&self.inner.client, invitation, self.inner.connect)
                 .await
                 .inspect_err(|failure| {
                     if failure.kind == pb_mapper_computer_proto::FailureKind::Revoked {
@@ -80,7 +80,7 @@ impl Driver {
             link.close().await;
             return Err(let_go());
         };
-        self.sessions.desktop(&link.viewer, true);
+        self.inner.sessions.desktop(&link.viewer, true);
         if let Some(stopped) = replaced {
             stopped.close().await;
         }
@@ -92,7 +92,7 @@ impl Driver {
     /// took it, for as long as it stays open, and idle connections to the
     /// computer service. The next call connects again.
     pub async fn release_idle(&self, idle: Duration) {
-        if let Some(remote) = &self.remote {
+        if let Some(remote) = &self.inner.remote {
             remote.release_idle(idle);
         }
         let link = {
@@ -109,7 +109,7 @@ impl Driver {
 
     /// Both paths as they stand, connecting the desktop if it is configured.
     pub async fn status(&self) -> serde_json::Value {
-        let native = match &self.remote {
+        let native = match &self.inner.remote {
             None => serde_json::json!({ "configured": false }),
             Some(remote) => match self.info().await {
                 Ok(info) => {
@@ -120,7 +120,7 @@ impl Driver {
                 }
             },
         };
-        let desktop = match &self.desktop_invitation {
+        let desktop = match &self.inner.desktop_invitation {
             None => serde_json::json!({ "configured": false }),
             Some(invitation) => match self.desktop().await {
                 Ok(link) => {
@@ -139,10 +139,10 @@ impl Driver {
     /// or begun after, sends nothing and says the computer was let go of.
     /// It never waits for a session being connected: that one closes itself.
     pub async fn close(&self) {
-        self.closed.store(true, Ordering::Relaxed);
-        self.sessions.native_control(None);
-        self.sessions.native_activity(None);
-        if let Some(remote) = &self.remote {
+        self.inner.closed.store(true, Ordering::Relaxed);
+        self.inner.sessions.native_control(None);
+        self.inner.sessions.native_activity(None);
+        if let Some(remote) = &self.inner.remote {
             remote.close();
         }
         let link = {

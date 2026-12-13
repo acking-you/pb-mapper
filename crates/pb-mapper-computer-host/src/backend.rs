@@ -50,8 +50,8 @@ impl Reply {
 /// A GUI request, with what the service adds to `info`.
 pub(crate) enum GuiCall {
     Info(Box<HostInfo>),
-    Screenshot(ScreenshotRequest),
-    Input(InputRequest, Option<CaptureTarget>),
+    Screenshot(ScreenshotRequest, u128),
+    Input(InputRequest, Option<(CaptureTarget, u128)>),
     Windows(WindowsRequest),
     Focus(FocusRequest),
     Launch(LaunchRequest),
@@ -299,6 +299,7 @@ impl Screen {
 }
 
 struct Frame {
+    session: u128,
     target: CaptureTarget,
     screen: Screen,
     at: Instant,
@@ -306,6 +307,7 @@ struct Frame {
 
 #[derive(Default)]
 struct GuiScope {
+    generation: u64,
     frames: VecDeque<Frame>,
     activity: Publisher,
     permit: Option<Permit>,
@@ -325,7 +327,9 @@ impl GuiScope {
         }
         match call {
             GuiCall::Info(_) | GuiCall::Windows(_) => return self.run(backend, call),
-            GuiCall::Screenshot(request) => return self.capture(backend, request, permit),
+            GuiCall::Screenshot(request, session) => {
+                return self.capture(backend, request, permit, session);
+            }
             _ => {}
         }
         if let Some(permit) = permit {
@@ -336,11 +340,13 @@ impl GuiScope {
         }
         if let GuiCall::Input(request, target) = call {
             let screen = target
-                .map(|target| {
+                .map(|(target, session)| {
                     self.frames
                         .iter()
                         .find(|frame| {
-                            frame.target == target && frame.at.elapsed() < Duration::from_secs(30)
+                            frame.session == session
+                                && frame.target == target
+                                && frame.at.elapsed() < Duration::from_secs(30)
                         })
                         .map(|frame| frame.screen.clone())
                         .ok_or_else(changed)
@@ -359,6 +365,7 @@ impl GuiScope {
         backend: &mut impl ComputerBackend,
         request: ScreenshotRequest,
         permit: Option<&Permit>,
+        session: u128,
     ) -> Result<Reply, Failure> {
         let access = permit.map(Permit::access);
         let at = Instant::now();
@@ -382,12 +389,24 @@ impl GuiScope {
             participant: access.map(|a| a.participant),
             access_revision: access.map(|a| a.revision),
         };
+        if self.frames.back().is_none_or(|frame| {
+            frame.screen.displays != screen.displays || frame.screen.focus != screen.focus
+        }) {
+            self.frames.clear();
+            self.generation = self.generation.wrapping_add(1);
+        }
         if self.frames.len() == 6 {
             self.frames.pop_front();
         }
-        self.frames.push_back(Frame { target, screen, at });
+        self.frames.push_back(Frame {
+            session,
+            target,
+            screen,
+            at,
+        });
         Reply::with_binary(
             &Captured {
+                display_generation: Some(self.generation),
                 access,
                 screenshot: pb_mapper_computer_proto::ScreenshotReply { meta, format },
                 target: Some(target),
@@ -557,6 +576,12 @@ impl GuiScope {
         request: &InputRequest,
         performed: u32,
     ) -> Result<Reply, Failure> {
+        if performed as usize != request.actions.len() {
+            return Err(Failure::new(
+                FailureKind::Partial,
+                "input stopped before the whole batch completed",
+            ));
+        }
         let agent_activity = request
             .actions
             .iter()
@@ -587,7 +612,7 @@ impl GuiScope {
                 info.features.accessibility = accessibility;
                 Reply::ok(&*info)
             }
-            GuiCall::Screenshot(_) => Err(Failure::invalid("screenshot needs the GUI scope")),
+            GuiCall::Screenshot(..) => Err(Failure::invalid("screenshot needs the GUI scope")),
             GuiCall::Input(request, _) => {
                 request.validate()?;
                 let performed = backend.input(&request)?;
