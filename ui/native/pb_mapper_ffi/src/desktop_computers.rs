@@ -689,6 +689,15 @@ fn apply(
             // is: what it went through, not what the settings say now.
             let current =
                 current.ok_or_else(|| CtlError::invalid_argument("no connected session"))?;
+            if matches!(
+                current.invitation.format(),
+                pb_mapper::desktop::InvitationFormat::Owner
+                    | pb_mapper::desktop::InvitationFormat::Agent
+            ) {
+                return Err(CtlError::invalid_argument(
+                    "one-session invitations cannot be remembered",
+                ));
+            }
             let record = Record {
                 id,
                 name,

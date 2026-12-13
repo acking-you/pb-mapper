@@ -117,7 +117,7 @@ fn code_for(kind: FailureKind) -> ErrorCode {
         FailureKind::RoomFull => ErrorCode::RoomFull,
         FailureKind::NoCommonCodec => ErrorCode::NoCommonCodec,
         FailureKind::RoomRestarting => ErrorCode::RoomRestarting,
-        FailureKind::ControlDenied => ErrorCode::ControlDenied,
+        FailureKind::Revoked | FailureKind::ControlDenied => ErrorCode::ControlDenied,
         FailureKind::LegacyVideo => ErrorCode::LegacyVideo,
         FailureKind::PermissionDenied | FailureKind::Disabled | FailureKind::SecureDesktop => {
             ErrorCode::AccessDenied

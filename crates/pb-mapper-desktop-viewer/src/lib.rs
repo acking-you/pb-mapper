@@ -195,14 +195,18 @@ impl Viewer {
         Self::connect_with(client, invitation, options, config, Some(base)).await
     }
 
-    async fn connect_with(
+    async fn open(
         client: &Client,
         invitation: &Invitation,
         options: ConnectOptions,
-        config: ViewerConfig,
-        base: Option<PlanBase>,
-    ) -> std::result::Result<Self, ConnectError> {
-        config.validate()?;
+        config: &ViewerConfig,
+    ) -> std::result::Result<
+        (
+            impl AsyncRead + AsyncWrite + Unpin + Send + 'static + use<>,
+            Connection,
+        ),
+        ConnectError,
+    > {
         // The service is public, so check what an SDK caller may have changed.
         if !valid_service(&invitation.service) {
             return Err(ConnectError::InvalidRequest);
@@ -237,6 +241,71 @@ impl Viewer {
             Ok(Ok(stream)) => stream,
         };
         config.progress(ConnectStage::Authorizing);
+        Ok((stream, connection))
+    }
+
+    /// Issue a single owner command over pinned TLS. This path takes no
+    /// video seat, negotiates no codec and never retries an uncertain write.
+    pub async fn manage(
+        client: &Client,
+        invitation: &Invitation,
+        options: ConnectOptions,
+        command: pb_mapper_desktop_proto::access::Command,
+    ) -> std::result::Result<pb_mapper_desktop_proto::access::Receipt, ConnectError> {
+        use pb_mapper_desktop_proto::access::Receipt;
+        use protocol::{CAPABILITY_MANAGE, HostMessage, ViewerMessage};
+        use std::time::Duration;
+        if invitation.format() != invite::InvitationFormat::Owner {
+            return Err(ConnectError::Denied);
+        }
+        let config = ViewerConfig::new(Vec::new());
+        let (mut stream, _connection) = Self::open(client, invitation, options, &config).await?;
+        let handshake = ViewerMessage::Authenticate {
+            token: invitation.token_text(),
+            codecs: Vec::new(),
+            limits: config.limits,
+            quality: config.quality,
+            capabilities: vec![CAPABILITY_MANAGE.into()],
+            standby_for: None,
+        };
+        tokio::time::timeout(Duration::from_secs(10), async {
+            wire::write_message(&mut stream, &handshake, None)
+                .await
+                .map_err(|failure| ConnectError::Transport(failure.into()))?;
+            match wire::read_header(&mut stream, Duration::from_secs(3))
+                .await
+                .map_err(|failure| ConnectError::Transport(failure.into()))?
+            {
+                Some(HostMessage::Accepted { capabilities, .. })
+                    if capabilities == [CAPABILITY_MANAGE] => {}
+                Some(HostMessage::Rejected { .. }) => return Err(ConnectError::Denied),
+                _ => return Err(ConnectError::VersionMismatch),
+            }
+            wire::write_message(&mut stream, &command, None)
+                .await
+                .map_err(|failure| ConnectError::Transport(failure.into()))?;
+            let receipt: Receipt = wire::read_header(&mut stream, Duration::from_secs(6))
+                .await
+                .map_err(|failure| ConnectError::Transport(failure.into()))?
+                .ok_or_else(|| ConnectError::Protocol("missing control receipt".into()))?;
+            if receipt.request != command.request {
+                return Err(ConnectError::Protocol("mismatched control receipt".into()));
+            }
+            Ok(receipt)
+        })
+        .await
+        .map_err(|_| ConnectError::Transport(io::ErrorKind::TimedOut.into()))?
+    }
+
+    async fn connect_with(
+        client: &Client,
+        invitation: &Invitation,
+        options: ConnectOptions,
+        config: ViewerConfig,
+        base: Option<PlanBase>,
+    ) -> std::result::Result<Self, ConnectError> {
+        config.validate()?;
+        let (stream, connection) = Self::open(client, invitation, options, &config).await?;
         Self::start(
             stream,
             invitation.token_text(),

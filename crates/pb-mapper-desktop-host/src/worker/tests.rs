@@ -197,7 +197,7 @@ impl Harness {
         self.presented = (generation, unit.frame_id);
     }
     fn send(&self, command: LaneCommand) {
-        assert!(self.shared.lane.push(command));
+        assert!(self.shared.enqueue(command));
     }
     fn input(&mut self, input: Input) {
         self.sequence += 1;

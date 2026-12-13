@@ -369,7 +369,7 @@ mod serving {
         let view = HostView {
             running: true,
             service: Some(invitation.service.clone()),
-            invitation: Some(invitation.encode()),
+            invitation: (!local.identity.is_paired()).then(|| invitation.encode()),
             blocked,
             error: None,
         };
@@ -383,7 +383,7 @@ mod serving {
         };
         Followed {
             view,
-            this: Some(this),
+            this: (!local.identity.is_paired()).then_some(this),
             failure: None,
             stopped,
         }

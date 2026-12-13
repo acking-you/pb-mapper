@@ -105,7 +105,7 @@ impl ComputerInvitation {
         let desktop_ok = wire
             .d
             .as_deref()
-            .is_none_or(|d| d.starts_with("pbd1.") && d.len() <= 1024);
+            .is_none_or(|d| (d.starts_with("pbd1.") || d.starts_with("pba1.")) && d.len() <= 1024);
         if !valid_service(&wire.s) || !token_ok || !desktop_ok {
             return Err(InvitationError::Malformed);
         }

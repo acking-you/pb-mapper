@@ -91,21 +91,23 @@ impl Tree {
     }
 
     /// Kill every process of the tree. Best effort; never blocks.
-    pub(crate) fn kill(&self) {
+    pub(crate) fn kill(&self) -> bool {
         if !self.armed.load(Ordering::Acquire) {
-            return;
+            return true;
         }
         if let Some(job) = self.job {
             // SAFETY: the job handle stays open until drop.
-            let _ = unsafe { TerminateJobObject(job, 1) };
+            return unsafe { TerminateJobObject(job, 1) }.is_ok();
         }
+        true
     }
 
     /// Kill what is left once the first process exited; the job is the
     /// handle's own, so later kills would be harmless, but none follow.
-    pub(crate) fn finish(&self) {
-        self.kill();
+    pub(crate) fn finish(&self) -> bool {
+        let confirmed = self.kill();
         self.armed.store(false, Ordering::Release);
+        confirmed
     }
 }
 

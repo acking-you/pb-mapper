@@ -536,6 +536,59 @@ minutes.
 For a remembered computer, leaving the picture or disconnecting saves the
 last frame as its thumbnail.
 
+## Separate invitations and takeover
+
+On a running desktop share, choose **Separate viewer, owner and agent
+invitations**. Confirming replaces the old identity and disconnects current
+sessions. The usual `pbd1.` invitation then allows viewing only. Give a
+trusted person an owner invitation (`pbo1.`) through the computer's sharing
+card. Give the controller an agent invitation (`pba1.`) through the same
+card. Only the serving computer can issue them. An owner opens the invitation
+in the desktop viewer. An agent adds its invitation in Computer Use. Each is
+a bearer secret, so send it privately. The host stores only digests of
+temporary grants in memory. They expire after one hour and never survive
+a sharing restart, making the host view-only, or ending all sessions.
+There are at most four owner grants and one agent grant per run.
+
+For the Rust SDK, select `HostIdentity::generate_paired()`, start a
+`Host`, then use `Host::issue_invitation` with `desktop::access::Role`.
+The companion computer host must receive the running `host.identity()`.
+Use `Invitation::decode_viewer` for an interactive owner and
+`Invitation::decode` for the fleet. Neither a prefix nor a role supplied by
+the client conveys authority. The host compares an independent random
+grant on each pinned TLS connection, including standby promotion.
+Existing unpaired identities keep their previous policy.
+
+`ViewerStatus.access` is present only on a paired host when both ends list
+`scoped_control`. It identifies the participant, authorization revision and
+controller. A guest can signal a request for control. The serving computer
+sees `HostViewer.control_requested` and can issue an owner invitation
+privately. The request never upgrades that guest connection.
+
+An owner uses `Viewer::manage` with `access::Command`. A `status` query
+gives the current revision. Send `take_over` with that revision and a
+nonzero request number. This short-lived `manage_control` connection uses
+no video seat, even when the room is full. The first valid operation
+advances the revision and cancels the agent on both protocols. A stale
+request conflicts. The most recent sixteen commands are deduplicated by
+owner and request number. After losing a reply, query status and check
+the current participant and phase before enabling input. A video viewer
+still needs a fresh presentation and an explicit control request.
+
+`stopping` includes an outstanding count. `unconfirmed` keeps the agent
+disabled if cleanup could not be verified. Owners see aggregate counts of
+finished, cancelled and unconfirmed commands and jobs. Previously delivered
+images and actions already performed by the OS cannot be withdrawn. The
+agent cannot regain its grant on another path. An owner can `release`
+control and the host may issue a new agent invitation.
+
+The offline acceptance test uses the test relay, scripted input and
+synthetic images. Run
+`cargo test -p pb-mapper-computer-agent --test computer a_paired_owner`.
+It fills the room, races two owners and checks the winner, retained
+viewers, input cleanup, revocation, duplicate receipt and re-invitation.
+On Unix it also starts and cancels a background job.
+
 ## Who is viewing, and a hidden window
 
 While a viewer is connected, the host shows it in three places:
@@ -1036,8 +1089,11 @@ refused over such a grant (`HELPER_OUTDATED`, `HELPER_FOREIGN_APP`), since
 configuring it from here would replace its view-only, relay-only or paused
 policy, and under another service name its invitation.
 
-Protocol 14 uses the pipes `pb-mapper.desktop-helper.v14` and
-`pb-mapper.desktop-background.v14`. Its `poll_still` asks for one
+Protocol 15 uses the pipes `pb-mapper.desktop-helper.v15` and
+`pb-mapper.desktop-background.v15`. The approved local app can enable
+separate invitations and request a one-time response with an owner or
+agent invitation. The status snapshot never repeats that response.
+The helper's `poll_still` asks for one
 independent JPEG of the ordinary desktop. Both ends check the request
 number and context. An empty reply means the capture is pending.
 

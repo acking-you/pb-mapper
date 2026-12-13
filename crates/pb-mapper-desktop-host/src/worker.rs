@@ -599,8 +599,30 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                 self.restore_mode(now);
             }
         }
-        for slot in self.slots.iter_mut().flatten() {
-            slot.state.record.control_allowed = allowed;
+        for idx in 0..MAX_VIEWERS {
+            let Some(slot) = &mut self.slots[idx] else {
+                continue;
+            };
+            let Some(permit) = &slot.shared.access else {
+                slot.state.record.control_allowed = allowed;
+                continue;
+            };
+            let access = permit.access();
+            if slot.shared.scoped {
+                slot.state.record.access = Some(access);
+            }
+            let write = allowed && access.controls() && permit.live();
+            slot.state.record.control_allowed = write;
+            if write && slot.writing.is_none() {
+                slot.writing = permit.writing();
+            } else if !write && slot.writing.is_some() {
+                self.release_slot_control(idx);
+                if let Some(slot) = &mut self.slots[idx] {
+                    slot.shared.lane.drain_into(&mut slot.drained);
+                    slot.drained.clear();
+                    slot.writing = None;
+                }
+            }
         }
         if self.room.restore_requested.swap(false, Ordering::AcqRel) {
             self.display_mode(None, ModeCommand::HostRestore, now);
@@ -608,7 +630,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
         for idx in 0..MAX_VIEWERS {
             let Some(cancelled) = self.slots[idx]
                 .as_ref()
-                .map(|slot| slot.shared.cancel.is_cancelled())
+                .map(|slot| slot.shared.cancel.is_cancelled() || !slot.shared.live())
             else {
                 continue;
             };

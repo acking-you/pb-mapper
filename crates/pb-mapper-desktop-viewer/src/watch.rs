@@ -29,6 +29,7 @@ impl Viewer {
 fn same_viewer(a: &ViewerStatus, b: &ViewerStatus) -> bool {
     let ViewerStatus {
         room,
+        access,
         state,
         stage,
         reason,
@@ -54,6 +55,7 @@ fn same_viewer(a: &ViewerStatus, b: &ViewerStatus) -> bool {
         stats: _,
     } = a;
     *room == b.room
+        && *access == b.access
         && *state == b.state
         && *stage == b.stage
         && *reason == b.reason

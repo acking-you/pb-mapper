@@ -96,12 +96,14 @@ fn same_host_viewer(a: &HostViewer, b: &HostViewer) -> bool {
         started_unix_ms,
         path,
         controlling,
+        control_requested,
         paused,
         quality,
     } = a;
     *started_unix_ms == b.started_unix_ms
         && *path == b.path
         && *controlling == b.controlling
+        && *control_requested == b.control_requested
         && *paused == b.paused
         && *quality == b.quality
 }

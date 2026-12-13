@@ -24,7 +24,7 @@ class DesktopCallException implements Exception {
   String toString() => message.isEmpty ? code : message;
 }
 
-enum DesktopInvitationFormat { pbd1, jsonV1 }
+enum DesktopInvitationFormat { pbd1, jsonV1, owner, agent }
 
 class DesktopHelper {
   const DesktopHelper({
@@ -106,6 +106,7 @@ class DesktopCapabilities {
 /// published.
 class DesktopHostStatus {
   const DesktopHostStatus({
+    this.paired = false,
     this.state = 'waiting',
     this.reason,
     this.message = '',
@@ -123,6 +124,7 @@ class DesktopHostStatus {
   });
   factory DesktopHostStatus.fromJson(
     Map<String, dynamic> status, {
+    bool paired = false,
     String? service,
     String? invitation,
     String? server,
@@ -142,6 +144,7 @@ class DesktopHostStatus {
           ]
         : (primary != null ? [primary] : const <DesktopHostViewer>[]);
     return DesktopHostStatus(
+      paired: paired,
       state: status['state'] as String? ?? 'waiting',
       reason: status['reason'] as String?,
       message: status['message'] as String? ?? '',
@@ -172,6 +175,7 @@ class DesktopHostStatus {
   final String? reason;
   final String message;
   final bool controlAllowed;
+  final bool paired;
   final DesktopHostViewer? viewer;
   final List<DesktopHostViewer> viewers;
   final DesktopDisplay? display;
@@ -205,6 +209,7 @@ class DesktopHostStatus {
             ? this.viewers
             : (nextViewer == null ? const [] : [nextViewer]));
     return DesktopHostStatus(
+      paired: paired,
       state: state,
       reason: reason,
       message: message,
@@ -226,6 +231,7 @@ class DesktopHostStatus {
 /// The Windows background service's hosting, as it last reported it.
 class DesktopBackground {
   const DesktopBackground({
+    this.paired = false,
     this.configured = false,
     this.enabled = false,
     this.service,
@@ -244,6 +250,7 @@ class DesktopBackground {
         ? Map<String, dynamic>.from(data['settings'] as Map)
         : const <String, dynamic>{};
     return DesktopBackground(
+      paired: data['paired'] == true,
       configured: data['configured'] == true,
       enabled: data['enabled'] == true,
       service: settings['service'] as String?,
@@ -262,6 +269,7 @@ class DesktopBackground {
       held: data['held'] == true,
     );
   }
+  final bool paired;
   final bool configured, enabled, autoStart, allowControl;
 
   /// The service holds this grant, but this app cannot ask it: an older
@@ -388,6 +396,7 @@ class DesktopJpegFrame {
 /// The viewer's `ViewerStatus`: polled at most every 500 ms, never per frame.
 class DesktopViewerStatus {
   const DesktopViewerStatus({
+    this.access,
     this.state = 'connecting',
     this.stage,
     this.reason,
@@ -432,6 +441,7 @@ class DesktopViewerStatus {
       _ => null,
     };
     return DesktopViewerStatus(
+      access: desktopAccess(json['access']),
       state: json['state'] as String? ?? 'connecting',
       stage: json['stage'] as String?,
       reason: json['reason'] as String?,
@@ -490,6 +500,7 @@ class DesktopViewerStatus {
   /// `secure_desktop`.
   final String? reason;
   final String message;
+  final DesktopAccess? access;
   final bool controlAllowed, controlling, fresh, paused;
   final int generation;
   final DesktopDisplay? display;
@@ -534,6 +545,7 @@ class DesktopViewerStatus {
     String? decoderState,
     DesktopStats? stats,
   }) => DesktopViewerStatus(
+    access: access,
     state: state ?? this.state,
     stage: stage,
     reason: reason == null ? this.reason : reason(),
@@ -602,6 +614,14 @@ abstract interface class DesktopApiClient implements ComputerUseApi {
 
   /// Ends the current viewer's session; hosting continues (D15).
   Future<void> endViewerSession();
+  Future<void> pairHost();
+  Future<String> issueInvitation(String role);
+  Future<DesktopControlReceipt> manageControl(
+    DesktopTarget target,
+    String action,
+    int expected,
+    int request,
+  );
 
   /// Puts back this computer's display mode, which a viewer changed
   /// (R17): the app's own host, or the background service's. False when
@@ -793,6 +813,7 @@ class DesktopApi with ComputerUseCalls implements DesktopApiClient {
           ? null
           : DesktopHostStatus.fromJson(
               Map<String, dynamic>.from(host['status'] as Map),
+              paired: host['paired'] == true,
               service: host['service'] as String?,
               invitation: host['invitation'] as String?,
               server: host['server'] as String?,
@@ -852,6 +873,36 @@ class DesktopApi with ComputerUseCalls implements DesktopApiClient {
   @override
   Future<void> allowControl(bool allow) async {
     await _call('host_permission', {'allow_control': allow});
+  }
+
+  @override
+  Future<void> pairHost() async {
+    await _call('host_pair');
+  }
+
+  @override
+  Future<String> issueInvitation(String role) async =>
+      (await _call('host_issue', {'role': role}))['invitation'] as String;
+
+  @override
+  Future<DesktopControlReceipt> manageControl(
+    DesktopTarget target,
+    String action,
+    int expected,
+    int request,
+  ) async {
+    final data = await _call('manage_control', {
+      'invitation': target.invitation,
+      'relay_only': target.relayOnly,
+      'command': {'action': action, 'expected': expected, 'request': request},
+    });
+    final access = desktopAccess(data['access']);
+    if (access == null ||
+        data['request'] != request ||
+        access.role != 'owner') {
+      throw const DesktopCallException('INVALID_RECEIPT');
+    }
+    return (outcome: data['outcome'] as String, access: access);
   }
 
   @override
@@ -925,9 +976,12 @@ class DesktopApi with ComputerUseCalls implements DesktopApiClient {
       service: data['service'] as String,
       name: data['name'] as String,
       fingerprint: data['fingerprint'] as String,
-      format: data['format'] == 'json_v1'
-          ? DesktopInvitationFormat.jsonV1
-          : DesktopInvitationFormat.pbd1,
+      format: switch (data['format']) {
+        'json_v1' => DesktopInvitationFormat.jsonV1,
+        'pbo1' => DesktopInvitationFormat.owner,
+        'pba1' => DesktopInvitationFormat.agent,
+        _ => DesktopInvitationFormat.pbd1,
+      },
     );
   }
 

@@ -56,6 +56,8 @@ pub enum Header {
 pub enum DenyReason {
     /// The token is not this host's.
     Token,
+    /// A paired agent grant was withdrawn by the host.
+    Revoked,
     /// The controller speaks another protocol version.
     Version,
     /// Too many controllers are connected.
@@ -136,6 +138,7 @@ pub enum FailureKind {
     RoomRestarting,
     ControlDenied,
     LegacyVideo,
+    Revoked,
     #[serde(other)]
     Unknown,
 }
@@ -159,6 +162,7 @@ impl FailureKind {
             Self::RoomRestarting => "room_restarting",
             Self::ControlDenied => "control_denied",
             Self::LegacyVideo => "legacy_video",
+            Self::Revoked => "revoked",
             Self::Unknown => "unknown",
         }
     }

@@ -108,17 +108,18 @@ class AddComputerController extends ChangeNotifier {
   RememberSupport get support => _computers.support;
 
   /// The vault can keep it at all.
-  bool get canRemember => support.available;
+  bool get owner => _info?.format == DesktopInvitationFormat.owner;
+  bool get canRemember => !owner && support.available;
 
   /// Already remembered with this identity: Connect opens it.
   RemoteComputer? get duplicate =>
-      _info == null ? null : _computers.sameIdentity(_info!);
+      owner || _info == null ? null : _computers.sameIdentity(_info!);
 
   /// Remembered under this service with another identity: replaced only on
   /// purpose. The computer being replaced is not a conflict.
   RemoteComputer? get conflict {
     final info = _info;
-    if (info == null) return null;
+    if (info == null || owner) return null;
     final other = _computers.sameServiceOtherIdentity(info);
     return other != null && other.id == replacing?.id ? null : other;
   }
@@ -205,6 +206,10 @@ class AddComputerController extends ChangeNotifier {
     InviteRejection? rejection;
     try {
       info = await _inspect(text.trim());
+      if (info.format == DesktopInvitationFormat.agent) {
+        info = null;
+        rejection = InviteRejection.invalid;
+      }
     } on DesktopCallException catch (e) {
       rejection = e.code == 'SETUP_STRING'
           ? InviteRejection.setupString
@@ -267,7 +272,8 @@ class AddComputerController extends ChangeNotifier {
       name: typed.isEmpty ? (_defaultName ?? info.name) : typed,
       remember: remember,
       relayOnly: _relayOnly,
-      replaceId: replacing != null && replacing.service == info.service
+      replaceId:
+          !owner && replacing != null && replacing.service == info.service
           ? replacing.id
           : conflict?.id,
       existing: duplicate,
@@ -915,7 +921,9 @@ class _OptionsState extends State<_Options> {
               contentPadding: EdgeInsets.zero,
               title: Text(l10n.addRemember),
               subtitle: Text(
-                !add.canRemember
+                add.owner
+                    ? l10n.ownerTemporary
+                    : !add.canRemember
                     ? cannotRememberText(context, add.support)
                     : mobile
                     ? l10n.addRememberHelpMobile

@@ -621,7 +621,23 @@ class ViewerOverlayLayer extends StatelessWidget {
           fit: StackFit.expand,
           children: [
             ..._phase(context, s),
-            if (showsViewOnly(s))
+            if ((s.access != null ||
+                    (s.target?.ownerInvitation == true &&
+                        s.failure?.code == 'ROOM_FULL')) &&
+                s.phase != DesktopPhase.identityChanged &&
+                s.phase != DesktopPhase.ended)
+              PositionedDirectional(
+                start: 8,
+                end: 8,
+                top: compact ? 12 : kToolbarInsetExpanded + 4,
+                child: SafeArea(
+                  bottom: false,
+                  child: Center(
+                    child: _AccessBar(session: s, actions: actions),
+                  ),
+                ),
+              )
+            else if (showsViewOnly(s))
               const PositionedDirectional(
                 start: 12,
                 bottom: 34,
@@ -1163,6 +1179,110 @@ class _MacUnlockFormState extends State<_MacUnlockForm> {
           ],
         ),
       ],
+    );
+  }
+}
+
+/// Kept visible independently of the auto-hiding video toolbar. An owner
+/// can still use it while a full room is waiting to reconnect.
+class _AccessBar extends StatelessWidget {
+  const _AccessBar({required this.session, required this.actions});
+  final DesktopSessionView session;
+  final ViewerActions actions;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final access = session.access;
+    final owner = session.target?.ownerInvitation == true;
+    final mine =
+        owner &&
+        access != null &&
+        access.owner == access.participant &&
+        access.phase == 'owner';
+    final pending = session.management;
+    final busy = pending == 'stopping' || pending == 'checking';
+    final uncertain =
+        pending != null ||
+        access?.phase == 'stopping' ||
+        access?.phase == 'unconfirmed';
+    final text = switch (pending) {
+      'stopping' => l10n.ownerTakingOver,
+      'checking' => l10n.ownerChecking,
+      'requested' => l10n.ownerRequestSent,
+      'conflict' => l10n.ownerConflict,
+      'unconfirmed' => l10n.ownerUnconfirmed,
+      _ when session.phase == DesktopPhase.reconnecting && mine =>
+        l10n.ownerUnconfirmed,
+      _ when access?.phase == 'unconfirmed' => l10n.ownerUnconfirmed,
+      _ when access?.phase == 'stopping' => l10n.ownerPending(
+        access!.outstanding,
+      ),
+      _ when mine =>
+        session.controlling ? l10n.ownerControlling : l10n.ownerWaiting,
+      _ when access?.owner != null => l10n.ownerWatchingOther(access!.owner!),
+      _ when access?.agent != null => l10n.ownerWatchingAgent(access!.agent!),
+      _ => l10n.ownerObserving,
+    };
+    Widget command(String op, String label) => FilledButton(
+      onPressed: busy
+          ? null
+          : () => unawaited(actions.desktop.manageControl(op)),
+      child: Text(label),
+    );
+    return Material(
+      elevation: 3,
+      color: Theme.of(context).colorScheme.surface,
+      borderRadius: BorderRadius.circular(14),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+        child: Wrap(
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 10,
+          runSpacing: 4,
+          children: [
+            Semantics(
+              liveRegion: true,
+              child: Text(text, style: Theme.of(context).textTheme.labelLarge),
+            ),
+            if (access != null &&
+                access.completed + access.cancelled + access.unconfirmed > 0)
+              Text(
+                l10n.ownerTaskTotals(
+                  access.completed,
+                  access.cancelled,
+                  access.unconfirmed,
+                ),
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            if (!owner &&
+                access?.role == 'observer' &&
+                pending == null &&
+                session.phase == DesktopPhase.live)
+              TextButton(
+                onPressed: actions.desktop.askOwner,
+                child: Text(l10n.ownerRequest),
+              ),
+            if (owner && !busy)
+              if (uncertain || access?.owner != null && !mine)
+                command('status', l10n.ownerRecheck)
+              else if (mine)
+                command('release', l10n.ownerRelease)
+              else
+                command(
+                  'take_over',
+                  access?.agent == null && access != null
+                      ? l10n.ownerClaim
+                      : l10n.ownerTakeOver,
+                ),
+            TextButton(
+              onPressed: () => unawaited(actions.onDisconnect()),
+              child: Text(l10n.ownerExit),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

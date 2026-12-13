@@ -40,6 +40,7 @@ impl Driver {
             Failure::unsupported("no remote desktop is configured for the fallback")
         })?;
         let _connecting = self.connecting.lock().await;
+        self.check_grant()?;
         if self.closed() {
             return Err(let_go());
         }
@@ -55,7 +56,13 @@ impl Driver {
         let link = Arc::new(if legacy {
             DesktopLink::legacy(&self.client, invitation, self.connect).await?
         } else {
-            DesktopLink::connect(&self.client, invitation, self.connect).await?
+            DesktopLink::connect(&self.client, invitation, self.connect)
+                .await
+                .inspect_err(|failure| {
+                    if failure.kind == pb_mapper_computer_proto::FailureKind::Revoked {
+                        self.revoke();
+                    }
+                })?
         });
         // Asked under the lock `close` takes the session under, after it
         // said closed: a session kept here is one `close` then finds.

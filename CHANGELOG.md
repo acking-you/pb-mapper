@@ -16,7 +16,9 @@ All notable changes to this project will be documented in this file.
 
 - Remote desktop opens in View mode. The quality panel shows available seats and shared video formats. A full room, a codec mismatch and a denied control request have separate explanations.
 
-- Computer Use can request a single JPEG alongside live H.264 or H.265 video in either connection order. Older hosts require explicit approval for a legacy stream that could interrupt another viewer. The Windows helper uses protocol 14.
+- Computer Use can request a single JPEG alongside live H.264 or H.265 video in either connection order. Older hosts require explicit approval for a legacy stream that could interrupt another viewer. The Windows helper uses protocol 15.
+
+- Hosts can switch to separate viewer, owner and agent invitations. An owner can stop an agent through a full room. The host withdraws desktop and native access together, releases held input and reports any cleanup still to confirm.
 
 ## [0.19.0] - 2026-12-12
 

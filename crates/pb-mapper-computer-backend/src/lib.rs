@@ -38,6 +38,9 @@ pub struct BackendInfo {
 /// none needs to be `Send`. Coordinates are in the host's screen space
 /// (`pb_mapper_computer_proto::geometry`).
 pub trait ComputerBackend: 'static {
+    /// Forget any native element handles when a paired grant ends. Keep
+    /// snapshot numbering monotonic so a late reference cannot be reused.
+    fn clear_snapshots(&mut self) {}
     fn info(&mut self) -> BackendInfo;
     fn screenshot(&mut self, request: &ScreenshotRequest) -> Result<Picture, Failure>;
     /// Perform the actions in order; how many were performed.

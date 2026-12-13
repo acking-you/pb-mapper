@@ -142,7 +142,7 @@ impl HostSlot {
     fn share(&self, background: bool) -> DesktopShare {
         match (self.host.as_ref(), self.identity.as_ref()) {
             (Some(host), Some(local)) => DesktopShare::Local(Box::new(LocalShare {
-                identity: local.identity.clone(),
+                identity: host.identity().clone(),
                 invitation: host.invitation().clone(),
                 control_allowed: host.status().control_allowed,
                 allow_direct: host.options().allow_direct,
@@ -313,7 +313,6 @@ pub(super) async fn load_trust(directory: PathBuf) -> Result<Option<trust::Saved
 }
 
 /// `saved` remembered, written off the runtime.
-#[cfg(windows)]
 pub(super) async fn save_trust(directory: PathBuf, saved: trust::Saved) -> Result<(), CtlError> {
     blocking(move || trust::save(&directory, &saved)).await?
 }
@@ -394,6 +393,7 @@ pub(super) async fn host_status(handle: &PbMapperHandle) -> Result<Value, CtlErr
                 let invitation = host.invitation();
                 let mut value = json!({
                     "status": host.status(),
+                    "paired": host.identity().is_paired(),
                     "service": invitation.service,
                     "invitation": invitation.encode(),
                 });
@@ -778,8 +778,32 @@ fn host_options(settings: &trust::Settings, lan_first: bool) -> HostOptions {
     options
 }
 
+/// A short-term invitation leaves only in this local reply. It is never
+/// placed in the ordinary status, remembered computers or the agent fleet.
+pub(super) async fn issue(
+    handle: &PbMapperHandle,
+    role: desktop::access::Role,
+) -> Result<Value, CtlError> {
+    let slot = handle.desktop.host.lock().await;
+    if let Some(host) = &slot.host {
+        let invitation = host.issue_invitation(role).map_err(err)?;
+        return Ok(json!({"invitation": invitation.encode()}));
+    }
+    #[cfg(windows)]
+    {
+        let invitation = desktop::privileged::background::issue(role)
+            .await
+            .map_err(err)?;
+        Ok(json!({"invitation": invitation}))
+    }
+    #[cfg(not(windows))]
+    Err(err("desktop is not shared"))
+}
+
 /// What `restart_host` changes of the running local host.
 pub(super) enum HostChange {
+    /// Local, explicit replacement of the former shared grant.
+    Pair,
     /// `host_set_display`: the host resumes at once with the same
     /// invitation, so the viewer reconnects.
     Display(u32),
@@ -791,6 +815,7 @@ impl HostChange {
     /// How the viewer's session ends.
     fn reason(&self) -> StopReason {
         match self {
+            Self::Pair => StopReason::Revoked,
             Self::Display(_) => StopReason::Restarting,
             Self::Service(_) => StopReason::HostStopped,
         }
@@ -798,6 +823,7 @@ impl HostChange {
 
     fn apply(self, settings: &mut trust::Settings) {
         match self {
+            Self::Pair => {}
             Self::Display(display_id) => settings.display_id = display_id,
             Self::Service(service) => settings.service = service,
         }
@@ -812,14 +838,32 @@ pub(super) async fn restart_host(
 ) -> Result<Value, CtlError> {
     let state = &handle.desktop;
     let mut slot = state.host.lock().await;
+    let pair = matches!(change, HostChange::Pair);
+    if pair && !cfg!(any(target_os = "macos", windows, target_os = "linux")) {
+        return Err(CtlError::invalid_argument(
+            "separate invitations require a desktop host",
+        ));
+    }
+    #[cfg(windows)]
+    if pair && slot.host.is_none() {
+        let snapshot = desktop::privileged::background::pair().await.map_err(err)?;
+        let snapshot = state.cache_background(snapshot.into());
+        return Ok(json!({"invitation":snapshot.invitation}));
+    }
     // The service has no display switch or rename: a background host is
     // stopped and enabled again instead.
     if state.cache_background(query_background().await?).configured {
         return Err(CtlError::invalid_argument("stop the background host first"));
     }
-    let (Some(host), Some(local)) = (slot.host.as_ref(), slot.identity.clone()) else {
+    let (Some(host), Some(mut local)) = (slot.host.as_ref(), slot.identity.clone()) else {
         return Err(err("desktop is not shared"));
     };
+    if pair {
+        if host.identity().is_paired() {
+            return Ok(json!({"invitation":host.invitation().encode()}));
+        }
+        local.identity = desktop::HostIdentity::generate_paired().map_err(err)?;
+    }
     let mut settings = local.settings.clone();
     // The live policy, which "make view-only" may have changed since.
     settings.allow_control = host.status().control_allowed;
@@ -840,9 +884,14 @@ pub(super) async fn restart_host(
             "the relay settings changed since sharing started; stop sharing and share again",
         ));
     }
-    let persisted = local
+    let mut persisted = local
         .remembered
         .then(|| trust::Saved::new(&local.scope, settings.clone(), &local.identity));
+    // Rotate saved trust first. If writing it fails, keep the current
+    // host and explicitly report that invitations were not changed.
+    if pair && let Some(saved) = persisted.take() {
+        save_trust(local.scope.directory.clone(), saved).await?;
+    }
     let Some(host) = slot.host.take() else {
         return Err(err("desktop is not shared"));
     };
@@ -851,11 +900,15 @@ pub(super) async fn restart_host(
     // settings name now (a rotated key, another carrier); the old
     // registration goes before the new one.
     let options = host_options(&settings, config.lan_first);
-    let host = host
-        .restart_on(&client, reason, |restarted| *restarted = options)
-        .await
-        .map_err(host_err)
-        .inspect_err(|_| host_gone())?;
+    let host = if pair {
+        host.stop_with(reason).await.map_err(host_err)?;
+        launch(&client, &settings, config.lan_first, local.identity.clone()).await
+    } else {
+        host.restart_on(&client, reason, |restarted| *restarted = options)
+            .await
+            .map_err(host_err)
+    }
+    .inspect_err(|_| host_gone())?;
     let host = persist_or_stop(host, persisted, &local.scope.directory)
         .await
         .inspect_err(|_| host_gone())?;

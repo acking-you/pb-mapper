@@ -156,6 +156,15 @@ enum Request {
         move_relay: bool,
     },
     HostStart(HostStart),
+    HostPair,
+    HostIssue {
+        role: desktop::access::Role,
+    },
+    ManageControl {
+        invitation: String,
+        relay_only: bool,
+        command: desktop::access::Command,
+    },
     HostStop {
         #[serde(default)]
         on_exit: bool,
@@ -190,6 +199,7 @@ impl Request {
             Self::HostEnable { .. }
             | Self::HelperAction { .. }
             | Self::BackgroundAction { .. }
+            | Self::HostPair
             | Self::HostStart(_)
             | Self::HostStop { .. }
             | Self::HostPermission { .. }
@@ -204,6 +214,8 @@ impl Request {
             | Self::HostRestoreDisplayMode
             | Self::HostEndSession
             | Self::HostRequestPermission { .. }
+            | Self::HostIssue { .. }
+            | Self::ManageControl { .. }
             | Self::InspectInvitation { .. }
             | Self::Connect(_)
             | Self::Disconnect => false,
@@ -233,7 +245,8 @@ impl Request {
             },
             // A display switch and a rename restart the desktop host: it
             // stops before its replacement registers, so agents go first.
-            Self::HostStop { .. }
+            Self::HostPair
+            | Self::HostStop { .. }
             | Self::TrustRevoke
             | Self::HostEnable { .. }
             | Self::HostRestore
@@ -247,6 +260,8 @@ impl Request {
             | Self::HostRestoreDisplayMode
             | Self::HostEndSession
             | Self::HostRequestPermission { .. }
+            | Self::HostIssue { .. }
+            | Self::ManageControl { .. }
             | Self::InspectInvitation { .. }
             | Self::Connect(_)
             | Self::Disconnect => false,
@@ -452,6 +467,13 @@ async fn call(handle: &PbMapperHandle, request: Request) -> Result<Value, CtlErr
             enable_host(handle, &mut slot, service, display_id, allow_control, true).await
         }
         Request::HostRestore => host_restore(handle).await,
+        Request::HostPair => restart_host(handle, HostChange::Pair).await,
+        Request::HostIssue { role } => host::issue(handle, role).await,
+        Request::ManageControl {
+            invitation,
+            relay_only,
+            command,
+        } => viewer::manage(handle, &invitation, relay_only, command).await,
         Request::HostStart(start) if start.background => start_background(handle, start).await,
         Request::HostStart(start) => start_local(handle, Start::Fresh(start)).await,
         Request::HostStop { on_exit } => host_stop(handle, on_exit).await,
@@ -466,7 +488,7 @@ async fn call(handle: &PbMapperHandle, request: Request) -> Result<Value, CtlErr
             blocking(move || json!({"granted": desktop::request_permission(permission)})).await
         }
         Request::InspectInvitation { invitation } => Ok(inspection(
-            &Invitation::decode(&invitation).map_err(invitation_error)?,
+            &Invitation::decode_viewer(&invitation).map_err(invitation_error)?,
         )),
         Request::Connect(request) => connect_request(handle, request).await,
         Request::Disconnect => handle.desktop.disconnect_viewer().await.map(|()| json!({})),

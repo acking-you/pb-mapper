@@ -23,6 +23,7 @@ pub use pb_mapper_desktop_host::{
     displays, failure_kind, host_support, missing_permission, native_backend, privileged,
     recover_display_modes, request_permission, trust,
 };
+pub use pb_mapper_desktop_proto::access;
 pub use pb_mapper_desktop_proto::{
     Adaptation, AdmissionReason, Button, Codecs, CursorKind, CursorPosition, CursorShape,
     DesktopContext, DesktopKind, Display, DisplayModeError, DoubleClickGuard, EncodedFrame, HostOs,

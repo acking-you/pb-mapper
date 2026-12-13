@@ -81,11 +81,14 @@ impl Drop for Token {
     }
 }
 
-/// Where a decoded invitation came from. Encoding always emits `Pbd1`.
+/// The owner format is read only at a viewer entry point. Its prefix is
+/// a handling hint. The host identifies each participant by the grant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InvitationFormat {
     Pbd1,
     JsonV1,
+    Agent,
+    Owner,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -160,7 +163,7 @@ impl Invitation {
         })
     }
 
-    /// Always the compact `pbd1` form, about 115 characters for
+    /// The compact form, about 115 characters for
     /// `desktop:my-computer`. A `service` changed to an invalid one encodes to
     /// text that `decode` rejects.
     pub fn encode(&self) -> String {
@@ -177,10 +180,39 @@ impl Invitation {
         payload.extend_from_slice(&self.token.0);
         let check = digest(&SHA256, &payload);
         payload.extend_from_slice(&check.as_ref()[..4]);
-        format!("{PREFIX}{}", URL_SAFE_NO_PAD.encode(payload))
+        let prefix = match self.format {
+            InvitationFormat::Owner => "pbo1.",
+            InvitationFormat::Agent => "pba1.",
+            _ => PREFIX,
+        };
+        format!("{prefix}{}", URL_SAFE_NO_PAD.encode(payload))
+    }
+
+    /// Copy the same service and pin with a fresh bearer issued by its host.
+    pub fn with_grant(&self, token: [u8; 32], role: crate::access::Role) -> Self {
+        Self {
+            service: self.service.clone(),
+            fingerprint: self.fingerprint,
+            token: Token(token),
+            format: match role {
+                crate::access::Role::Owner => InvitationFormat::Owner,
+                crate::access::Role::Agent => InvitationFormat::Agent,
+                crate::access::Role::Observer => InvitationFormat::Pbd1,
+            },
+        }
     }
 
     pub fn decode(text: &str) -> Result<Self, InvitationError> {
+        Self::parse(text, false)
+    }
+
+    /// An interactive viewer may use an owner invitation. It must never
+    /// forward it to the computer fleet or save it as a regular computer.
+    pub fn decode_viewer(text: &str) -> Result<Self, InvitationError> {
+        Self::parse(text, true)
+    }
+
+    fn parse(text: &str, owner: bool) -> Result<Self, InvitationError> {
         let text = text.trim();
         if text.is_empty() {
             return Err(InvitationError::Empty);
@@ -188,14 +220,24 @@ impl Invitation {
         if text.len() > MAX_TEXT {
             return Err(InvitationError::TooLarge);
         }
-        if let Some(encoded) = text.strip_prefix(PREFIX) {
+        let format = if text.starts_with("pba1.") {
+            Some(InvitationFormat::Agent)
+        } else if owner && text.starts_with("pbo1.") {
+            Some(InvitationFormat::Owner)
+        } else {
+            text.starts_with(PREFIX).then_some(InvitationFormat::Pbd1)
+        };
+        if let Some(format) = format {
+            let encoded = &text[PREFIX.len()..];
             if text.len() > MAX_PBD1_TEXT {
                 return Err(InvitationError::TooLarge);
             }
             let payload = URL_SAFE_NO_PAD
                 .decode(encoded)
                 .map_err(|_| InvitationError::Malformed)?;
-            return Self::from_pbd1(&payload);
+            let mut parsed = Self::from_pbd1(&payload)?;
+            parsed.format = format;
+            return Ok(parsed);
         }
         if text.starts_with('{') {
             return Self::from_v1(text);

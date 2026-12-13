@@ -108,6 +108,7 @@ async fn modes_host(name: &str) -> (pb_mapper_testkit::Relay, Client, Host, Arc<
     let mut options = options();
     options.allow_control = true;
     let host = Host::builder(options)
+        .identity(HostIdentity::generate_paired().unwrap())
         .backend(move || Ok(ModesBackend(backend.clone())))
         .start(&client)
         .await
@@ -202,6 +203,64 @@ async fn a_standby_takes_no_slot_and_no_keyframe_until_it_takes_its_pairs_place(
     // The ticket went with the place.
     let (next, answer) = standby_as(token, &pair).await;
     assert_eq!(ticket(&answer), None);
+    // The matching ticket is still only half the authorization. A guest
+    // cannot stand by for an agent. Taking over that agent ends both links
+    // without ending the other pair, even though it shares the room.
+    use pb_mapper_desktop_access::{Action, Command, Outcome, Role};
+    let owner = host.issue_invitation(Role::Owner).unwrap();
+    let agent = host.issue_invitation(Role::Agent).unwrap();
+    let stills = || {
+        vec![
+            crate::protocol::CAPABILITY_STANDBY.to_owned(),
+            crate::protocol::CAPABILITY_STILLS.to_owned(),
+            crate::protocol::CAPABILITY_ACCESS.to_owned(),
+        ]
+    };
+    let (primary, answer) =
+        authenticate_with(&client, &agent, agent.token_text(), vec![], stills()).await;
+    let agent_pair = ticket(&answer).unwrap();
+    let primary = Scripted::start(primary);
+    let backup = |token| {
+        authenticate_as(
+            &client,
+            &agent,
+            token,
+            vec![],
+            stills(),
+            Some(agent_pair.clone()),
+        )
+    };
+    let (_, answer) = backup(invitation.token_text()).await;
+    assert_eq!(rejected(&answer), Some(RejectReason::Denied));
+    let (secondary, answer) = backup(agent.token_text()).await;
+    assert_eq!(ticket(&answer), None);
+    let secondary = Scripted::start(secondary);
+    until(|| {
+        primary.last_state().is_some_and(|s| s.access.is_some()) && secondary.last_state().is_some()
+    })
+    .await;
+    let revision = primary.last_state().unwrap().access.unwrap().revision;
+    let receipt = pb_mapper_desktop_viewer::Viewer::manage(
+        &client,
+        &owner,
+        ConnectOptions {
+            path: PathPolicy::RelayOnly,
+            ..Default::default()
+        },
+        Command {
+            action: Action::TakeOver,
+            expected: revision,
+            request: 1,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(receipt.outcome, Outcome::Applied);
+    until(|| primary.closed() && secondary.closed()).await;
+    assert_eq!(host.status().viewers.len(), 1);
+    assert!(!standby.closed());
+    let (_, answer) = backup(agent.token_text()).await;
+    assert_eq!(rejected(&answer), Some(RejectReason::Denied));
     drop((next, standby, live));
     host.stop().await.unwrap();
 }

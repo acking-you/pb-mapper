@@ -553,6 +553,9 @@ class DesktopTarget {
     this.fitLocal = false,
   }) : assert(invitation != null || computerId != null);
   final String? invitation;
+  // Only selects the management UI. The host validates the grant.
+  bool get ownerInvitation =>
+      invitation?.trimLeft().startsWith('pbo1.') == true;
   final String name;
   final String? computerId;
   final bool relayOnly;
@@ -649,6 +652,8 @@ class DesktopFailure {
 class DesktopSessionView {
   const DesktopSessionView({
     this.target,
+    this.access,
+    this.management,
     this.phase = DesktopPhase.idle,
     this.setup,
     this.reconnectAttempt = 0,
@@ -671,6 +676,8 @@ class DesktopSessionView {
     this.display,
   });
   final DesktopTarget? target;
+  final DesktopAccess? access;
+  final String? management;
   final DesktopPhase phase;
   final DesktopSetupStep? setup;
 
@@ -724,6 +731,8 @@ class DesktopSessionView {
   @override
   bool operator ==(Object other) =>
       other is DesktopSessionView &&
+      other.access == access &&
+      other.management == management &&
       other.target == target &&
       other.phase == phase &&
       other.setup == setup &&
@@ -765,7 +774,13 @@ class DesktopSessionView {
     hostOs,
     notice,
     Object.hashAll(capabilities),
-    Object.hash(displayModes, Object.hashAll(displays), display),
+    Object.hash(
+      displayModes,
+      Object.hashAll(displays),
+      display,
+      access,
+      management,
+    ),
   );
 }
 
@@ -1211,7 +1226,47 @@ class DesktopLink {
   );
 }
 
-/// Only the path labels needed in the quality panel cross into its model.
+/// The host's authorization snapshot. A participant id is local to this run.
+typedef DesktopAccess = ({
+  int revision,
+  String role,
+  int participant,
+  String phase,
+  int? owner,
+  int? agent,
+  int outstanding,
+  int expiresInSecs,
+  int completed,
+  int cancelled,
+  int unconfirmed,
+});
+
+typedef DesktopControlReceipt = ({String outcome, DesktopAccess access});
+
+DesktopAccess? desktopAccess(Object? value) {
+  if (value is! Map ||
+      value['revision'] is! int ||
+      value['participant'] is! int ||
+      value['role'] is! String ||
+      value['phase'] is! String) {
+    return null;
+  }
+  final tasks = value['tasks'] as Map?;
+  return (
+    revision: value['revision'] as int,
+    participant: value['participant'] as int,
+    role: value['role'] as String,
+    phase: value['phase'] as String,
+    owner: value['owner'] as int?,
+    agent: value['agent'] as int?,
+    outstanding: value['outstanding'] as int? ?? 0,
+    expiresInSecs: value['expires_in_secs'] as int? ?? 0,
+    completed: tasks?['completed'] as int? ?? 0,
+    cancelled: tasks?['cancelled'] as int? ?? 0,
+    unconfirmed: tasks?['unconfirmed'] as int? ?? 0,
+  );
+}
+
 typedef DesktopRoomInfo = ({
   String? video,
   String offered,
@@ -1686,6 +1741,7 @@ class DesktopDecoderStats {
 @immutable
 class DesktopHostViewer {
   const DesktopHostViewer({
+    this.controlRequested = false,
     this.controlling = false,
     this.paused = false,
     this.path = 'unknown',
@@ -1697,6 +1753,7 @@ class DesktopHostViewer {
   /// for the whole session and a host poll does not change the value.
   factory DesktopHostViewer.fromJson(Map<String, dynamic> json) =>
       DesktopHostViewer(
+        controlRequested: json['control_requested'] == true,
         controlling: json['controlling'] == true,
         paused: json['paused'] == true,
         path: json['path'] as String? ?? 'unknown',
@@ -1705,7 +1762,7 @@ class DesktopHostViewer {
           json['started_unix_ms'] as int? ?? 0,
         ),
       );
-  final bool controlling, paused;
+  final bool controlling, paused, controlRequested;
 
   /// `direct`, `relay` or `unknown`.
   final String path;
@@ -1715,13 +1772,15 @@ class DesktopHostViewer {
   @override
   bool operator ==(Object other) =>
       other is DesktopHostViewer &&
+      other.controlRequested == controlRequested &&
       other.controlling == controlling &&
       other.paused == paused &&
       other.path == path &&
       other.quality == quality &&
       other.since == since;
   @override
-  int get hashCode => Object.hash(controlling, paused, path, quality, since);
+  int get hashCode =>
+      Object.hash(controlling, paused, path, quality, since, controlRequested);
 }
 
 /// The permissions hosting asks this computer's owner for (macOS), and
@@ -1786,6 +1845,7 @@ class DesktopHostView {
     this.permissions,
     this.held = false,
     this.backgroundControl,
+    this.paired = false,
     this.phone = false,
     this.defaultService,
   });
@@ -1820,6 +1880,7 @@ class DesktopHostView {
   /// The running background host's current permission. A saved grant
   /// or an unresponsive helper cannot confirm what agents can do now.
   final bool? backgroundControl;
+  final bool paired;
 
   /// A grant is remembered but cannot be read: Windows cannot unlock it, or
   /// it is invalid. Nothing can share until it is revoked; [error] says why.
@@ -1890,6 +1951,8 @@ class DesktopHostView {
   @override
   bool operator ==(Object other) =>
       other is DesktopHostView &&
+      other.paired == paired &&
+      other.backgroundControl == backgroundControl &&
       other.loaded == loaded &&
       other.supported == supported &&
       other.sharing == sharing &&
@@ -1918,6 +1981,8 @@ class DesktopHostView {
   @override
   int get hashCode => Object.hashAll([
     loaded,
+    paired,
+    backgroundControl,
     supported,
     sharing,
     configured,

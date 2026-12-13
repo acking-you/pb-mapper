@@ -213,6 +213,7 @@ pub struct Driver {
     implied: bool,
     /// Let go of for good ([`Driver::close`]): it connects nothing more.
     closed: AtomicBool,
+    revoked: AtomicBool,
     state: Mutex<State>,
 }
 
@@ -275,6 +276,7 @@ impl Driver {
             connecting: tokio::sync::Mutex::new(()),
             implied: false,
             closed: AtomicBool::new(false),
+            revoked: AtomicBool::new(false),
             state: Mutex::new(State::default()),
         })
     }
@@ -302,6 +304,36 @@ impl Driver {
         self.closed.load(Ordering::Relaxed)
     }
 
+    fn revoke(&self) {
+        if self.revoked.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        if let Some(remote) = &self.remote {
+            remote.close();
+        }
+        let mut state = self.state();
+        state.captures.clear();
+        state.elements.clear();
+        state.link = None;
+    }
+
+    fn check_grant(&self) -> Result<(), Failure> {
+        if !self.revoked.load(Ordering::Acquire)
+            && self.state().link.as_ref().is_some_and(|link| {
+                link.viewer.status().reason == Some(pb_mapper_desktop_viewer::ViewerReason::Revoked)
+            })
+        {
+            self.revoke();
+        }
+        if self.revoked.load(Ordering::Acquire) {
+            return Err(Failure::new(
+                FailureKind::Revoked,
+                "agent access was revoked; ask the owner to invite you again",
+            ));
+        }
+        Ok(())
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -320,7 +352,14 @@ impl Driver {
         if self.closed() {
             return Err(CallError::Remote(let_go()));
         }
+        self.check_grant().map_err(CallError::Remote)?;
         let result = remote.call(&request, data, wait).await;
+        if matches!(result, Err(CallError::Denied(DenyReason::Revoked)))
+            || matches!(&result, Err(CallError::Remote(failure)) if failure.kind == FailureKind::Revoked)
+        {
+            self.revoke();
+            return result;
+        }
         let mut state = self.state();
         match &result {
             Err(CallError::Transport { .. }) => {
@@ -373,6 +412,7 @@ impl Driver {
     fn falls_back(error: &CallError, repeatable: bool, implied: bool) -> bool {
         match error {
             CallError::Transport { sent, .. } => !sent || repeatable,
+            CallError::Denied(DenyReason::Revoked) => false,
             CallError::Denied(DenyReason::Busy) => true,
             CallError::Remote(failure) => matches!(
                 failure.kind,
@@ -460,6 +500,7 @@ impl Driver {
     }
 
     fn capture(&self, id: Option<u32>) -> Result<(u32, Capture), Failure> {
+        self.check_grant()?;
         let state = self.state();
         match id {
             Some(id) => state

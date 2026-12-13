@@ -53,6 +53,12 @@ pub(super) struct Snapshots {
     kept: VecDeque<(u32, Vec<CFRetained<AXUIElement>>)>,
 }
 
+impl Snapshots {
+    pub(super) fn clear(&mut self) {
+        self.kept.clear();
+    }
+}
+
 fn ax_failure(error: AXError, what: &str) -> Failure {
     let kind = match error.0 {
         -25211 => FailureKind::PermissionDenied, // APIDisabled

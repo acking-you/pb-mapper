@@ -141,6 +141,8 @@ impl Supervisor {
         let saved = self.saved.as_ref();
         Snapshot {
             configured: saved.is_some(),
+            paired: saved.is_some_and(|s| s.identity.is_paired()),
+            issued: None,
             enabled: self.enabled,
             host: self.host.as_ref().map(Host::status),
             invitation: saved.and_then(|saved| {
@@ -203,6 +205,8 @@ impl Supervisor {
             Command::SetKeepAwake { enabled } => self.enabled && *enabled,
             Command::Stop {} | Command::RevokeScope { .. } => false,
             Command::Status {}
+            | Command::Pair {}
+            | Command::Issue { .. }
             | Command::EndSession {}
             | Command::Permission { .. }
             | Command::RestoreDisplayMode {} => self.awake.is_some(),
@@ -214,6 +218,34 @@ impl Supervisor {
         };
         match command {
             Command::Status {} => {}
+            Command::Pair {} => {
+                let mut saved = self
+                    .saved
+                    .clone()
+                    .ok_or_else(|| error("background sharing is not configured"))?;
+                if self.host.is_none() || !self.enabled {
+                    return Err(error("start sharing before separating invitations"));
+                }
+                if !saved.identity.is_paired() {
+                    saved.identity = crate::HostIdentity::generate_paired()?;
+                    save(root, &saved)?;
+                    self.deactivate_with(StopReason::Revoked).await;
+                    self.saved = Some(saved);
+                    self.retry_at = Instant::now();
+                    self.retry.reset();
+                }
+            }
+            Command::Issue { role } => {
+                let host = self
+                    .host
+                    .as_ref()
+                    .ok_or_else(|| error("the background host is not ready"))?;
+                let invitation = host.issue_invitation(role)?;
+                return Ok(Snapshot {
+                    issued: Some(invitation.encode()),
+                    ..self.snapshot()
+                });
+            }
             Command::EndSession {} => {
                 if let Some(host) = &self.host {
                     host.end_session();

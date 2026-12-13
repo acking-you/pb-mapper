@@ -1,0 +1,23 @@
+[package]
+name = "pb-mapper-desktop-access"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Host-issued viewing and control grants shared by desktop and computer use"
+publish = ["crates-io"]
+
+[dependencies]
+pb-mapper-desktop-proto.workspace = true
+base64.workspace = true
+parking_lot.workspace = true
+ring = { workspace = true, features = ["std"] }
+subtle.workspace = true
+tokio.workspace = true
+tokio-util = { workspace = true, features = ["rt"] }
+
+[lints]
+workspace = true

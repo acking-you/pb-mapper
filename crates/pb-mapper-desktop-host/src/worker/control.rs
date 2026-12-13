@@ -67,7 +67,16 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                 && let Some(context) = &self.context
             {
                 let release_input = pressed.into_release_input();
-                let _ = self.backend.input_in_context(context, &release_input);
+                if self
+                    .backend
+                    .input_in_context(context, &release_input)
+                    .is_err()
+                    && let Some(permit) = self.slots[idx]
+                        .as_ref()
+                        .and_then(|slot| slot.shared.access.as_ref())
+                {
+                    permit.uncertain();
+                }
             }
         }
     }
@@ -108,11 +117,14 @@ impl<B: Backend, K: Clock> Engine<B, K> {
         };
         let mut drained = std::mem::take(&mut slot.drained);
         slot.shared.lane.drain_into(&mut drained);
-        for (command, _) in drained.drain(..) {
+        for (command, _, revision) in drained.drain(..) {
+            if !self.current_command(idx, revision) {
+                continue;
+            }
             let cancelled = self.room.cancel.is_cancelled()
                 || self.slots[idx]
                     .as_ref()
-                    .is_none_or(|slot| slot.shared.cancel.is_cancelled());
+                    .is_none_or(|slot| slot.shared.cancel.is_cancelled() || !slot.shared.live());
             match command {
                 LaneCommand::Input(event) => {
                     self.slot_taken(idx, &event);
@@ -153,11 +165,14 @@ impl<B: Backend, K: Clock> Engine<B, K> {
         let mut drained = std::mem::take(&mut slot.drained);
         slot.shared.lane.drain_into(&mut drained);
         let mut finished = true;
-        for (command, received) in drained.drain(..) {
+        for (command, received, revision) in drained.drain(..) {
+            if !self.current_command(idx, revision) {
+                continue;
+            }
             let cancelled = self.room.cancel.is_cancelled()
                 || self.slots[idx]
                     .as_ref()
-                    .is_none_or(|slot| slot.shared.cancel.is_cancelled());
+                    .is_none_or(|slot| slot.shared.cancel.is_cancelled() || !slot.shared.live());
             if cancelled {
                 // The rest drop with the drain, never run.
                 finished = false;
@@ -171,6 +186,14 @@ impl<B: Backend, K: Clock> Engine<B, K> {
             slot.drained = drained;
         }
         finished
+    }
+
+    fn current_command(&self, idx: usize, revision: u64) -> bool {
+        revision == 0
+            || self.slots[idx]
+                .as_ref()
+                .and_then(|s| s.shared.access.as_ref())
+                .is_some_and(|p| p.live() && p.access().revision == revision)
     }
 
     fn execute_slot(&mut self, idx: usize, command: LaneCommand, now: Instant) {
@@ -235,7 +258,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
         else {
             return None;
         };
-        if !self.allowed() {
+        if !self.slot_allowed(idx) {
             return None;
         }
         let guard = self.backend.double_click_guard()?;
@@ -266,7 +289,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
             let cancelled = self.room.cancel.is_cancelled()
                 || self.slots[idx]
                     .as_ref()
-                    .is_none_or(|slot| slot.shared.cancel.is_cancelled());
+                    .is_none_or(|slot| slot.shared.cancel.is_cancelled() || !slot.shared.live());
             if cancelled {
                 return false;
             }
@@ -277,6 +300,13 @@ impl<B: Backend, K: Clock> Engine<B, K> {
         true
     }
 
+    pub(super) fn slot_allowed(&self, idx: usize) -> bool {
+        self.allowed()
+            && self.slots[idx].as_ref().is_some_and(|slot| {
+                slot.shared.access.is_none() || (slot.writing.is_some() && slot.shared.can_write())
+            })
+    }
+
     pub(super) fn allowed(&self) -> bool {
         self.room.policy.allowed() && self.room.policy.get() == self.policy
     }
@@ -285,7 +315,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
     /// is allowed at the host, even while `CaptureUnavailable` hides the lock
     /// screen from ScreenCaptureKit.
     fn slot_unlock(&mut self, idx: usize, password: &str, now: Instant) {
-        if !self.allowed() {
+        if !self.slot_allowed(idx) {
             self.notice_slot(
                 idx,
                 NoticeCode::UnlockFailed,
@@ -304,6 +334,10 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                     return;
                 }
             }
+        }
+        if !self.slot_allowed(idx) {
+            self.sync_lease();
+            return;
         }
         let unlocked = self.backend.unlock(password);
         self.sync_lease();
@@ -324,7 +358,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
     }
 
     fn slot_control(&mut self, idx: usize, enabled: bool) {
-        let allowed = self.allowed();
+        let allowed = self.slot_allowed(idx);
         let Some(currently_controlling) = self.slots[idx]
             .as_ref()
             .map(|slot| slot.state.record.controlling)
@@ -412,7 +446,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
         // The injection boundary checks the desktop for every input; this
         // checks it only when a check is due.
         if (self.check_due(now) && !self.geometry(now))
-            || !self.allowed()
+            || !self.slot_allowed(idx)
             || !self.slots[idx]
                 .as_ref()
                 .is_some_and(|slot| slot.state.record.controlling)
@@ -544,6 +578,9 @@ impl<B: Backend, K: Clock> Engine<B, K> {
             self.last_pointer_owner = Some((slot.slot, x, y));
             self.mover_moved_since_sample = true;
             slot.cursor.injected(x, y);
+        }
+        if !slot.shared.can_write() {
+            return Err(crate::error("control withdrawn"));
         }
         if matches!(input, Input::Scroll { .. })
             && let Some(previous) = self.last_scroll_slot.replace(slot.slot)

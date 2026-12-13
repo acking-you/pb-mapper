@@ -12,6 +12,7 @@ use pb_mapper_computer_proto::{
     JobsReply, PROTOCOL_VERSION, Request, valid_service,
 };
 use pb_mapper_computer_shell::{Jobs, exec, files};
+use pb_mapper_desktop_access::{Channel, Permit, Refusal};
 use pb_mapper_desktop_transport::{HostIdentity, wire};
 use std::sync::Arc;
 use std::time::Duration;
@@ -109,7 +110,7 @@ struct State {
     identity: HostIdentity,
     acceptor: tokio_rustls::TlsAcceptor,
     gui: GuiLane,
-    jobs: Jobs,
+    jobs: std::sync::Mutex<(u32, Arc<Jobs>)>,
     options: ComputerOptions,
 }
 
@@ -148,6 +149,11 @@ impl ComputerHost {
         if !valid_service(&options.service) {
             return Err(StartError::InvalidService(options.service));
         }
+        if identity.is_paired() && identity.access().is_none() {
+            return Err(StartError::Identity(std::io::Error::other(
+                "start the paired desktop host before the computer service",
+            )));
+        }
         let acceptor = identity.acceptor_for(ALPN).map_err(StartError::Identity)?;
         let (fingerprint, token) = identity.grant().map_err(StartError::Identity)?;
         let gui = GuiLane::start(factory).map_err(StartError::Backend)?;
@@ -185,7 +191,7 @@ impl ComputerHost {
             identity: identity.clone(),
             acceptor,
             gui,
-            jobs: Jobs::default(),
+            jobs: Default::default(),
             options,
         });
         let cancel = CancellationToken::new();
@@ -272,6 +278,53 @@ async fn accept_loop(listener: TcpListener, state: Arc<State>, cancel: Cancellat
     connections.shutdown().await;
 }
 
+impl State {
+    fn admit(&self, token: &str) -> Result<Option<Permit>, DenyReason> {
+        match self.identity.access() {
+            Some(access) => access
+                .admit(token, Channel::Native)
+                .map(Some)
+                .map_err(|reason| match reason {
+                    Refusal::Revoked => DenyReason::Revoked,
+                    Refusal::Busy => DenyReason::Busy,
+                    Refusal::Denied => DenyReason::Token,
+                }),
+            None if !self.identity.is_paired() && self.identity.token_matches(token) => Ok(None),
+            None => Err(DenyReason::Token),
+        }
+    }
+
+    /// All connections of the same agent share the table, but a new
+    /// invitation cannot look up an old job or read its output.
+    fn jobs(&self, permit: Option<&Permit>) -> Result<Arc<Jobs>, Failure> {
+        let mut jobs = self
+            .jobs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        check(permit)?;
+        let id = permit.map_or(0, |p| p.access().participant);
+        if jobs.0 != id {
+            *jobs = (id, Arc::default());
+        }
+        Ok(jobs.1.clone())
+    }
+}
+
+fn check(permit: Option<&Permit>) -> Result<(), Failure> {
+    if permit.is_some_and(|p| !p.may_write()) {
+        Err(Failure::new(FailureKind::Revoked, "agent access withdrawn"))
+    } else {
+        Ok(())
+    }
+}
+
+async fn revoked(permit: Option<&Permit>) {
+    match permit {
+        Some(permit) => permit.cancelled().await,
+        None => std::future::pending().await,
+    }
+}
+
 /// One connection: the handshake under a `handshaking` permit, then, for a
 /// controller with the token, the calls under a place of `controllers`.
 async fn serve(
@@ -289,22 +342,19 @@ async fn serve(
         .await
         .map_err(|e| format!("no hello: {e}"))?;
     let admitted = match hello {
-        Some(Header::Hello { version, token }) => {
-            if !state.identity.token_matches(&token) {
-                Err(DenyReason::Token)
-            } else if version != PROTOCOL_VERSION {
-                Err(DenyReason::Version)
-            } else {
-                // Only a controller with the token takes a place.
-                controllers
-                    .try_acquire_owned()
-                    .map_err(|_| DenyReason::Busy)
+        Some(Header::Hello { version, token }) => state.admit(&token).and_then(|permit| {
+            if version != PROTOCOL_VERSION {
+                return Err(DenyReason::Version);
             }
-        }
+            controllers
+                .try_acquire_owned()
+                .map(|place| (place, permit))
+                .map_err(|_| DenyReason::Busy)
+        }),
         _ => return Err("the first message was not a hello".into()),
     };
     drop(handshaking);
-    let _place = match admitted {
+    let (_place, permit) = match admitted {
         Ok(place) => place,
         Err(reason) => {
             tracing::warn!(?reason, "refused a computer controller");
@@ -322,10 +372,13 @@ async fn serve(
     .await
     .map_err(|e| e.to_string())?;
     tracing::info!("a computer controller connected");
+    let permit = permit.as_ref();
     loop {
-        let header: Option<Header> = wire::read_header(&mut stream, IDLE)
-            .await
-            .map_err(|e| e.to_string())?;
+        let header: Option<Header> = tokio::select! {
+            biased;
+            () = revoked(permit) => return Ok(()),
+            header = wire::read_header(&mut stream, IDLE) => header.map_err(|e| e.to_string())?,
+        };
         let Some(Header::Call { id, json, binary }) = header else {
             return Ok(());
         };
@@ -333,18 +386,25 @@ async fn serve(
         if json == 0 || total > wire::MAX_PAYLOAD {
             return Err("a call breaks the framing".into());
         }
-        let payload = wire::read_payload_of(&mut stream, total)
-            .await
-            .map_err(|e| e.to_string())?;
+        let payload = tokio::select! {
+            biased;
+            () = revoked(permit) => return Ok(()),
+            body = wire::read_payload_of(&mut stream, total) => body.map_err(|e| e.to_string())?,
+        };
         let (json, data) = payload.split_at(json as usize);
         let reply = match serde_json::from_slice::<Request>(json) {
             Err(error) => Reply::error(&Failure::invalid(format!("unreadable request: {error}"))),
             Ok(Request::Forward(forward)) => {
-                return self::forward(&state, &mut stream, id, forward.port).await;
+                check(permit).map_err(|e| e.to_string())?;
+                return tokio::select! {
+                    biased;
+                    () = revoked(permit) => Ok(()),
+                    result = self::forward(&state, &mut stream, id, forward.port) => result,
+                };
             }
             Ok(request) => {
                 let name = request.name();
-                dispatch(&state, request, data)
+                dispatch(&state, permit, request, data)
                     .await
                     .unwrap_or_else(|failure| {
                         tracing::debug!(op = name, %failure, "computer call failed");
@@ -352,7 +412,11 @@ async fn serve(
                     })
             }
         };
-        send(&mut stream, id, reply).await?;
+        tokio::select! {
+            biased;
+            () = revoked(permit) => return Ok(()),
+            sent = send(&mut stream, id, reply) => sent?,
+        }
     }
 }
 
@@ -418,7 +482,13 @@ fn allowed(enabled: bool, what: &str) -> Result<(), Failure> {
     }
 }
 
-async fn dispatch(state: &State, request: Request, data: &[u8]) -> Result<Reply, Failure> {
+async fn dispatch(
+    state: &State,
+    permit: Option<&Permit>,
+    request: Request,
+    data: &[u8],
+) -> Result<Reply, Failure> {
+    check(permit)?;
     let options = &state.options;
     match request {
         Request::Info => {
@@ -441,35 +511,56 @@ async fn dispatch(state: &State, request: Request, data: &[u8]) -> Result<Reply,
                 },
                 desktop_service: options.desktop_service.clone(),
             };
-            state.gui.call(GuiCall::Info(Box::new(info))).await
+            state.gui.call(permit, GuiCall::Info(Box::new(info))).await
         }
-        Request::Screenshot(request) => state.gui.call(GuiCall::Screenshot(request)).await,
-        Request::Input(request) => state.gui.call(GuiCall::Input(request)).await,
-        Request::Windows(request) => state.gui.call(GuiCall::Windows(request)).await,
-        Request::Focus(request) => state.gui.call(GuiCall::Focus(request)).await,
+        Request::Screenshot(request) => state.gui.call(permit, GuiCall::Screenshot(request)).await,
+        Request::Input(request) => state.gui.call(permit, GuiCall::Input(request)).await,
+        Request::Windows(request) => state.gui.call(permit, GuiCall::Windows(request)).await,
+        Request::Focus(request) => state.gui.call(permit, GuiCall::Focus(request)).await,
         Request::Launch(request) => {
             // Arguments make a launch a command line (`cmd.exe /c …`).
             if !request.args.is_empty() {
                 allowed(options.shell, "launching with arguments, like the shell,")?;
             }
-            state.gui.call(GuiCall::Launch(request)).await
+            state.gui.call(permit, GuiCall::Launch(request)).await
         }
-        Request::UiTree(request) => state.gui.call(GuiCall::UiTree(request)).await,
-        Request::UiAct(request) => state.gui.call(GuiCall::UiAct(request)).await,
+        Request::UiTree(request) => state.gui.call(permit, GuiCall::UiTree(request)).await,
+        Request::UiAct(request) => state.gui.call(permit, GuiCall::UiAct(request)).await,
         Request::Exec(request) => {
             allowed(options.shell, "the shell")?;
-            Reply::ok(&exec(request).await?)
+            let Some(permit) = permit else {
+                return Reply::ok(&exec(request).await?);
+            };
+            let mut cancelled = false;
+            let result = pb_mapper_computer_shell::exec_until(request, async {
+                permit.cancelled().await;
+                cancelled = true;
+            })
+            .await;
+            permit.task_ended(cancelled, result.is_ok() || permit.live());
+            Reply::ok(&result?)
         }
         Request::Spawn(request) => {
             allowed(options.shell, "the shell")?;
-            Reply::ok(&state.jobs.spawn(request)?)
+            let jobs = state.jobs(permit)?;
+            let Some(permit) = permit else {
+                return Reply::ok(&jobs.spawn(request)?);
+            };
+            let guard = permit.clone();
+            let end = guard.clone();
+            let reply = jobs.spawn_until(
+                request,
+                async move { end.cancelled().await },
+                move |cancelled, confirmed| guard.task_ended(cancelled, confirmed),
+            )?;
+            Reply::ok(&reply)
         }
         Request::Jobs => Reply::ok(&JobsReply {
-            jobs: state.jobs.list(),
+            jobs: state.jobs(permit)?.list(),
         }),
-        Request::JobOutput(request) => Reply::ok(&state.jobs.output(&request)?),
+        Request::JobOutput(request) => Reply::ok(&state.jobs(permit)?.output(&request)?),
         Request::JobKill(job) => {
-            state.jobs.kill(job.job)?;
+            state.jobs(permit)?.kill(job.job)?;
             Reply::ok(&Empty {})
         }
         Request::ReadFile(request) => {
@@ -479,7 +570,7 @@ async fn dispatch(state: &State, request: Request, data: &[u8]) -> Result<Reply,
         }
         Request::WriteFile(request) => {
             allowed(options.files, "file access")?;
-            Reply::ok(&files::write(&request, data).await?)
+            Reply::ok(&files::write_while(&request, data, || check(permit)).await?)
         }
         Request::ListDir(request) => {
             allowed(options.files, "file access")?;

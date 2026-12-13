@@ -55,6 +55,17 @@ pub async fn read(request: &ReadFileRequest) -> Result<(ReadFileReply, Vec<u8>),
 }
 
 pub async fn write(request: &WriteFileRequest, bytes: &[u8]) -> Result<WriteFileReply, Failure> {
+    write_while(request, bytes, || Ok(())).await
+}
+
+/// Recheck permission across filesystem waits. Once submitted, await the
+/// write and flush so that cleanup never races an abandoned blocking task.
+pub async fn write_while(
+    request: &WriteFileRequest,
+    bytes: &[u8],
+    allowed: impl Fn() -> Result<(), Failure>,
+) -> Result<WriteFileReply, Failure> {
+    allowed()?;
     let path = resolve(&request.path)?;
     if bytes.len() > MAX_FILE_CHUNK as usize {
         return Err(Failure::invalid(
@@ -68,6 +79,7 @@ pub async fn write(request: &WriteFileRequest, bytes: &[u8]) -> Result<WriteFile
             .await
             .map_err(|e| io_failure("create", parent, e))?;
     }
+    allowed()?;
     let mut file = tokio::fs::OpenOptions::new()
         .create(true)
         .write(true)
@@ -76,6 +88,7 @@ pub async fn write(request: &WriteFileRequest, bytes: &[u8]) -> Result<WriteFile
         .open(&path)
         .await
         .map_err(|e| io_failure("open", &path, e))?;
+    allowed()?;
     file.write_all(bytes)
         .await
         .map_err(|e| io_failure("write", &path, e))?;

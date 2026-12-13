@@ -11,6 +11,7 @@ description = "The computer-use host of pb-mapper: this computer's screenshots, 
 publish = false
 
 [dependencies]
+pb-mapper-desktop-access.workspace = true
 pb-mapper-client = { workspace = true, features = ["p2p"] }
 pb-mapper-computer-backend.workspace = true
 pb-mapper-computer-proto.workspace = true

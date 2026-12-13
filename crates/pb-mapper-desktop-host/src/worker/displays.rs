@@ -29,7 +29,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
         let controls = self.slots[idx]
             .as_ref()
             .is_some_and(|slot| slot.state.record.controlling)
-            && self.allowed();
+            && self.slot_allowed(idx);
         let shared = self.unavailable.is_none()
             && self
                 .context

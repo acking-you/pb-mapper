@@ -42,6 +42,12 @@ impl WinComputer {
 }
 
 impl ComputerBackend for WinComputer {
+    fn clear_snapshots(&mut self) {
+        if let Ok(uia) = &mut self.uia {
+            uia.clear();
+        }
+    }
+
     fn info(&mut self) -> BackendInfo {
         BackendInfo {
             os_version: desktop::os_version(),

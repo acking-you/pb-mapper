@@ -5,9 +5,10 @@
 
 use pb_mapper_computer_backend::{BackendInfo, ComputerBackend, MAX_IMAGE, Picture};
 use pb_mapper_computer_proto::{
-    Failure, FailureKind, FocusRequest, HostInfo, InputReply, InputRequest, LaunchRequest,
-    ScreenshotRequest, UiActRequest, UiTreeRequest, WindowsReply, WindowsRequest,
+    Action, Failure, FailureKind, FocusRequest, HostInfo, InputReply, InputRequest, LaunchRequest,
+    MouseButton, ScreenshotRequest, UiActRequest, UiTreeRequest, WindowsReply, WindowsRequest,
 };
+use pb_mapper_desktop_access::Permit;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -53,6 +54,7 @@ pub(crate) enum GuiCall {
 }
 
 struct Job {
+    permit: Option<Permit>,
     call: GuiCall,
     answer: oneshot::Sender<Result<Reply, Failure>>,
 }
@@ -84,6 +86,7 @@ impl GuiLane {
         let (ready, started) = std::sync::mpsc::sync_channel(1);
         let stopped = Arc::new(AtomicBool::new(false));
         let halt = Arc::clone(&stopped);
+        let runtime = tokio::runtime::Handle::current();
         std::thread::Builder::new()
             .name("pb-mapper-computer-gui".into())
             .spawn(move || {
@@ -97,7 +100,34 @@ impl GuiLane {
                         return;
                     }
                 };
-                while let Some(Job { call, answer }) = receiver.blocking_recv() {
+                let mut scope = GuiScope::default();
+                loop {
+                    let job = if let Some(permit) = &scope.permit {
+                        // A pressed button or tree can outlive its connection.
+                        // Clean up as soon as the grant ends, even on an idle lane.
+                        runtime.block_on(async {
+                            tokio::select! {
+                                biased;
+                                () = permit.cancelled() => None,
+                                next = receiver.recv() => Some(next),
+                            }
+                        })
+                    } else {
+                        Some(receiver.blocking_recv())
+                    };
+                    let Some(job) = job else {
+                        scope.release(&mut backend);
+                        continue;
+                    };
+                    let Some(Job {
+                        permit,
+                        call,
+                        answer,
+                    }) = job
+                    else {
+                        scope.release(&mut backend);
+                        break;
+                    };
                     // A call whose caller left (its connection closed, its
                     // wait ran out) or whose host stopped is not run: input
                     // must not land after the owner ended the session.
@@ -109,7 +139,22 @@ impl GuiLane {
                             answer.send(Err(Failure::failed("the computer service is stopping")));
                         continue;
                     }
-                    let _ = answer.send(run(&mut backend, call));
+                    let result = if let Some(permit) = permit {
+                        if permit.may_write() {
+                            scope.permit = Some(permit.clone());
+                            match call {
+                                GuiCall::Input(request) => {
+                                    scope.input(&mut backend, request, &permit, &halt)
+                                }
+                                call => run(&mut backend, call),
+                            }
+                        } else {
+                            Err(revoked())
+                        }
+                    } else {
+                        run(&mut backend, call)
+                    };
+                    let _ = answer.send(result);
                 }
             })
             .map_err(|e| Failure::failed(format!("cannot start the GUI thread: {e}")))?;
@@ -124,10 +169,14 @@ impl GuiLane {
         Arc::clone(&self.stopped)
     }
 
-    pub async fn call(&self, call: GuiCall) -> Result<Reply, Failure> {
+    pub async fn call(&self, permit: Option<&Permit>, call: GuiCall) -> Result<Reply, Failure> {
         let (answer, answered) = oneshot::channel();
         self.sender
-            .try_send(Job { call, answer })
+            .try_send(Job {
+                permit: permit.cloned(),
+                call,
+                answer,
+            })
             .map_err(|_| Failure::new(FailureKind::Busy, "the GUI lane is full; try again"))?;
         match tokio::time::timeout(GUI_WAIT, answered).await {
             Ok(Ok(result)) => result,
@@ -140,6 +189,108 @@ impl GuiLane {
                 ),
             )),
         }
+    }
+}
+
+fn revoked() -> Failure {
+    Failure::new(
+        FailureKind::Revoked,
+        "the host withdrew this agent's control",
+    )
+}
+
+#[derive(Default)]
+struct GuiScope {
+    permit: Option<Permit>,
+    buttons: Vec<MouseButton>,
+}
+
+impl GuiScope {
+    fn release(&mut self, backend: &mut impl ComputerBackend) {
+        let Some(permit) = self.permit.take() else {
+            return;
+        };
+        backend.clear_snapshots();
+        for button in self.buttons.drain(..) {
+            let release = InputRequest {
+                actions: vec![Action::Button {
+                    button,
+                    down: false,
+                }],
+            };
+            if !matches!(backend.input(&release), Ok(1)) {
+                permit.uncertain();
+            }
+        }
+    }
+
+    /// Split long waits and text only for a revocable desktop grant. A
+    /// chord, drag or click remains a balanced OS operation, including its
+    /// release. Never run the tail of a batch after the authority changes.
+    fn input(
+        &mut self,
+        backend: &mut impl ComputerBackend,
+        request: InputRequest,
+        permit: &Permit,
+        halt: &AtomicBool,
+    ) -> Result<Reply, Failure> {
+        request.validate()?;
+        let mut performed = 0;
+        let check = || {
+            if permit.may_write() && !halt.load(Ordering::Acquire) {
+                Ok(())
+            } else {
+                Err(revoked())
+            }
+        };
+        let mut step = |action| {
+            check()?;
+            let button = match &action {
+                Action::Button { button, down } => Some((*button, *down)),
+                _ => None,
+            };
+            if let Some((button, true)) = button
+                && !self.buttons.contains(&button)
+            {
+                self.buttons.push(button);
+            }
+            let count = backend.input(&InputRequest {
+                actions: vec![action],
+            })?;
+            if count != 1 {
+                return Err(Failure::failed("an input step did not complete"));
+            }
+            if let Some((button, false)) = button {
+                self.buttons.retain(|b| *b != button);
+            }
+            Ok(())
+        };
+        for action in request.actions {
+            match action {
+                Action::Wait { mut ms } => {
+                    while ms > 0 {
+                        check()?;
+                        let wait = ms.min(25);
+                        std::thread::sleep(Duration::from_millis(u64::from(wait)));
+                        ms -= wait;
+                    }
+                }
+                Action::Type { text } => {
+                    let mut rest = text.as_str();
+                    while !rest.is_empty() {
+                        let (part, tail) =
+                            rest.split_at(rest.floor_char_boundary(32.min(rest.len())));
+                        step(Action::Type {
+                            text: part.to_owned(),
+                        })?;
+                        rest = tail;
+                    }
+                }
+                action => step(action)?,
+            }
+            performed += 1;
+        }
+        Reply::ok(&InputReply { performed })
     }
 }
 

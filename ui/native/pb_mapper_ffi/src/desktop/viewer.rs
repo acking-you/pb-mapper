@@ -514,6 +514,8 @@ pub(super) fn inspection(invitation: &Invitation) -> Value {
         "fingerprint": invitation.short_fingerprint(),
         "format": match invitation.format() {
             InvitationFormat::Pbd1 => "pbd1",
+            InvitationFormat::Owner => "pbo1",
+            InvitationFormat::Agent => "pba1",
             InvitationFormat::JsonV1 => "json_v1",
         },
     })
@@ -545,7 +547,13 @@ pub(super) async fn connect_request(
     // remembered one is read inside the cancellable attempt.
     let target = match (invitation, computer_id) {
         (Some(text), None) => {
-            Target::Invitation(Invitation::decode(&text).map_err(invitation_error)?)
+            let invitation = Invitation::decode_viewer(&text).map_err(invitation_error)?;
+            if invitation.format() == InvitationFormat::Agent {
+                return Err(CtlError::invalid_argument(
+                    "open an agent invitation in Computer Use",
+                ));
+            }
+            Target::Invitation(invitation)
         }
         (None, Some(id)) => Target::Remembered(id),
         _ => {
@@ -579,6 +587,35 @@ enum Target {
     /// A remembered computer's id, resolved in Rust: its token never
     /// reaches Dart.
     Remembered(String),
+}
+
+/// Independent of the media connection, including when the room is full.
+/// Always use the pin, service and grant from the same owner invitation.
+pub(super) async fn manage(
+    handle: &PbMapperHandle,
+    text: &str,
+    relay_only: bool,
+    command: pb_mapper::desktop::access::Command,
+) -> Result<Value, CtlError> {
+    let invitation = Invitation::decode_viewer(text).map_err(invitation_error)?;
+    let (client, app) = {
+        let state = handle.state.lock().await;
+        (state.relay_client()?, state.get_config_status())
+    };
+    let options = ConnectOptions {
+        path: if relay_only {
+            PathPolicy::RelayOnly
+        } else {
+            PathPolicy::Auto
+        },
+        lan_first: app.lan_first,
+        lan_transport: app.lan_transport,
+        ..Default::default()
+    };
+    let result = Viewer::manage(&client, &invitation, options, command)
+        .await
+        .map_err(connect_error)?;
+    Ok(json!(result))
 }
 
 /// Resolves the target and the relay inside the registered, cancellable
