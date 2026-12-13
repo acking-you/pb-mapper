@@ -123,6 +123,8 @@ pub(crate) struct Shared {
     token: RwLock<Arc<str>>,
     sessions: Mutex<VecDeque<Session>>,
     pub(crate) calls: Semaphore,
+    /// A long-running tool must not consume the owner's last call slot.
+    pub(crate) owner_calls: Semaphore,
     pub(crate) max_body: usize,
 }
 
@@ -195,6 +197,7 @@ impl Gateway {
             token: RwLock::new(options.token.into()),
             sessions: Mutex::new(VecDeque::new()),
             calls: Semaphore::new(options.max_calls.max(1)),
+            owner_calls: Semaphore::new(2),
             max_body: options.max_body,
         });
         let cancel = CancellationToken::new();

@@ -22,7 +22,10 @@ use pb_mapper_computer_proto::{
 };
 pub use pb_mapper_computer_sessions::SessionState;
 use pb_mapper_computer_sessions::{Recovery, Sessions, unix_ms};
-use pb_mapper_desktop_proto::Invitation;
+use pb_mapper_desktop_proto::{
+    Invitation,
+    access::{AdminCommand, Administration, Command, Receipt},
+};
 use pb_mapper_desktop_viewer::Viewer;
 use serde::Serialize;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -417,7 +420,89 @@ async fn bounded<T>(work: impl Future<Output = Result<T, Failure>>) -> Result<T,
         })
 }
 
+/// Only a paired owner can submit these. No MCP tool accepts them.
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum OwnerCommand {
+    Control(Command),
+    Admin(AdminCommand),
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum OwnerResult {
+    Control(Receipt),
+    Admin(Administration),
+}
+
 impl Fleet {
+    /// Authenticate an owner independently, using the selected computer's
+    /// service, certificate pin and path policy. Do not save the credential
+    /// in the fleet, the driver's history or an agent session.
+    pub async fn owner(
+        &self,
+        computer: &str,
+        invitation: &str,
+        command: OwnerCommand,
+    ) -> Result<OwnerResult, Failure> {
+        use pb_mapper_desktop_proto::invite::InvitationFormat;
+        use pb_mapper_desktop_viewer::ConnectError;
+        let refused = || {
+            Failure::new(
+                FailureKind::PermissionDenied,
+                "a matching owner invitation is required",
+            )
+        };
+        let owner = Invitation::decode_viewer(invitation).map_err(|_| refused())?;
+        if owner.format() != InvitationFormat::Owner {
+            return Err(refused());
+        }
+        let relay = {
+            let state = self.state();
+            let slot = &state.slots[position(&state.slots, computer)?];
+            let mut relay = state.relay.clone().ok_or_else(no_relay)?;
+            if slot.policy == PathPolicy::RelayOnly {
+                relay.connect.path = slot.policy;
+            }
+            let matches = if let Some(desktop) = &slot.computer.desktop {
+                owner.service == desktop.service && owner.fingerprint == desktop.fingerprint
+            } else {
+                slot.computer.computer.as_ref().is_some_and(|c| {
+                    c.fingerprint == owner.fingerprint
+                        && service_beside(&owner.service).as_ref() == Some(&c.service)
+                })
+            };
+            if !matches {
+                return Err(refused());
+            }
+            relay
+        };
+        let result = match command {
+            OwnerCommand::Control(cmd) => Viewer::manage(&relay.client, &owner, relay.connect, cmd)
+                .await
+                .map(OwnerResult::Control),
+            OwnerCommand::Admin(cmd) => {
+                Viewer::administer(&relay.client, &owner, relay.connect, cmd)
+                    .await
+                    .map(OwnerResult::Admin)
+            }
+        };
+        result.map_err(|e| match e {
+            ConnectError::IdentityChanged | ConnectError::Denied => refused(),
+            ConnectError::Busy | ConnectError::Room(_) => Failure::new(
+                FailureKind::Busy,
+                "the host did not accept the management connection",
+            ),
+            ConnectError::VersionMismatch | ConnectError::InvalidRequest => {
+                Failure::unsupported("the host does not support this owner operation")
+            }
+            _ => Failure::new(
+                FailureKind::OutcomeUnknown,
+                "no reliable owner receipt, query the current operator list before continuing",
+            ),
+        })
+    }
+
     pub fn new() -> Self {
         Self::default()
     }

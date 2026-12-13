@@ -265,6 +265,26 @@ one OS focus. A native call conflicting with another gesture returns
 checked again on use. On a partial or uncertain result, inspect the screen
 before continuing.
 
+### Administering a paired device remotely
+
+Use `Viewer::administer(&client, &owner, connect, AdminCommand::STATUS).await`
+to read the current roster and `access.revision` without a video seat.
+`AdminCommand` and `AdminAction` are in `desktop::access`. A paired owner
+can use `RevokeAgent { participant }`. Only the local host can issue a
+manager credential with `host.issue_manager_invitation()`. It is an owner
+invitation with two extra permissions, `SetLimits { limits }` and
+`InviteAgent`, and lasts at most one hour. The manager cannot create another
+owner or manager. Ordinary owners keep their existing permissions to take
+over, supervise input and release control.
+
+For a mutation, pass `expected` from the observed revision and a unique
+nonzero `request` number. Check `outcome`. A stale revision returns
+`Conflict`. A successful invitation appears only in that reply. If the
+reply is lost, inspect the list and revoke any unused grant before
+issuing another. Never log an owner, manager or agent credential.
+Calls through `computer::Fleet::owner` additionally pin the selected
+fleet entry and inherit its relay-only policy.
+
 ### Supervised input
 
 To alternate input, keep the owner viewer connected and use

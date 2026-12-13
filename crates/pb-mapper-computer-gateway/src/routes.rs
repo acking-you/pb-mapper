@@ -12,6 +12,7 @@
 //!                                               pixels require their capture
 //! POST /v1/computers/{id or name}/tools/{tool}  the tool's arguments as a JSON object
 //! GET /v1/computers/{id or name}/actions/{action_id}   local receipt
+//! POST /v1/computers/{id or name}/owner         one authenticated owner command
 //! GET /v1/computers/{id or name}/session-state  local observations only
 //! POST /v1/computers/{id or name}/check         which path works
 //! ```
@@ -225,6 +226,11 @@ pub(crate) async fn answer(shared: &Shared, request: Request<Incoming>) -> Respo
             }
         }
         (["v1", "sessions"], _) => not_allowed("POST, DELETE"),
+        (["v1", "computers", computer, "owner"], Method::POST) => {
+            let computer = computer.to_string();
+            owner(shared, &token, request, &computer).await
+        }
+        (["v1", "computers", _, "owner"], _) => not_allowed("POST"),
         (["v1", "computers", computer, "actions", action_id], Method::GET) => {
             let Some(caller) = session().and_then(|id| shared.caller(Api::Rest, id)) else {
                 return no_session();
@@ -303,6 +309,50 @@ fn session_response(id: &str, mut response: Response<Body>) -> Response<Body> {
         response.headers_mut().insert(SESSION, header);
     }
     response
+}
+
+/// This path requires its own short-lived invitation in the body.
+async fn owner(
+    shared: &Shared,
+    token: &Arc<str>,
+    request: Request<Incoming>,
+    computer: &str,
+) -> Response<Body> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct OwnerRequest {
+        invitation: String,
+        command: pb_mapper_computer_fleet::OwnerCommand,
+    }
+    let body = match read_body(request, shared.max_body.min(8192)).await {
+        Ok(body) => body,
+        Err(refused) => return *refused,
+    };
+    let Ok(OwnerRequest {
+        invitation,
+        command,
+    }) = serde_json::from_slice(&body)
+    else {
+        return refusal(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "provide an owner invitation and a command",
+        );
+    };
+    let Ok(_turn) = shared.owner_calls.try_acquire() else {
+        return refusal(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "busy",
+            "owner operations are busy",
+        );
+    };
+    if !shared.holds(token) {
+        return unauthorized();
+    }
+    match shared.fleet.owner(computer, &invitation, command).await {
+        Ok(result) => json(StatusCode::OK, &json!({"ok":true, "result":result})),
+        Err(error) => failed(&error),
+    }
 }
 
 /// `tool` on `computer`, its arguments the body's JSON object.

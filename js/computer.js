@@ -3,7 +3,7 @@
 // This entry point works without loading the native tunnel addon. The gateway
 // owns transport, TLS pinning, permissions and the lifetime of each driver.
 const http = require("node:http");
-const { randomUUID } = require("node:crypto");
+const { randomInt, randomUUID } = require("node:crypto");
 
 const writes = new Set([
   "click", "drag", "move_pointer", "scroll", "press_keys", "type_text",
@@ -63,6 +63,42 @@ class ComputerClient {
   /** Ask the host for a live roster. sessionState() reads only cached observations. */
   async operators(computer) {
     return (await this.call(computer, "computer_operators")).result;
+  }
+
+  /** Holds the owner credential locally. No command is exposed to the agent tools. */
+  owner(computer, invitation) {
+    if (typeof invitation !== "string" || !/^pbo1\.[A-Za-z0-9_-]+$/.test(invitation)) {
+      throw new TypeError("Provide a paired owner invitation");
+    }
+    const path = "/computers/" + segment(computer) + "/owner";
+    const send = async (kind, action, expected, request = randomInt(1, 2 ** 46)) => {
+      if (!Number.isSafeInteger(expected) || expected < 0 ||
+          !Number.isSafeInteger(request) || request < 0 || (action !== "status" && !request)) {
+        throw new RangeError("Provide an observed revision and a valid request number");
+      }
+      const command = { [kind]: { action, expected, request } };
+      const { result } = await this.#request(path, { invitation, command });
+      if (result?.request !== request) throw new ComputerError("invalid_response", "Missing owner receipt");
+      // Copy this secret explicitly. Exclude it from ordinary console and JSON output.
+      if (typeof result.invitation === "string") {
+        Object.defineProperty(result, "invitation", { enumerable: false });
+      }
+      return result;
+    };
+    return Object.freeze({
+      status: () => send("admin", "status", 0, 0),
+      setLimits: (limits, revision, request) =>
+        send("admin", { set_limits: { limits } }, revision, request),
+      inviteAgent: (revision, request) => send("admin", "invite_agent", revision, request),
+      revokeAgent: (participant, revision, request) =>
+        send("admin", { revoke_agent: { participant } }, revision, request),
+      takeOver: (revision, request) => send("control", "take_over", revision, request),
+      release: (revision, request) => send("control", "release", revision, request),
+      share: (seconds, revision, request) => send("control", { share: { seconds } }, revision, request),
+      pause: (revision, request) => send("control", "pause", revision, request),
+      resume: (revision, request) => send("control", "resume", revision, request),
+      handOver: (revision, request) => send("control", "hand_over", revision, request),
+    });
   }
 
   async reportApplication(computer, state) {

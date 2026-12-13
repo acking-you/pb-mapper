@@ -227,7 +227,7 @@ impl Host {
             .map(|recovery| tokio::spawn(restore_retry(shared.clone(), recovery, cancel.clone())));
         let acceptor = Arc::new(Acceptor {
             tls,
-            token: invitation.token_text(),
+            invitation: invitation.clone(),
             access: identity.access().cloned(),
             launch: launch.clone(),
             admission: admission.clone(),
@@ -274,6 +274,16 @@ impl Host {
     /// presenting the ordinary invitation cannot make this local call.
     pub fn issue_invitation(&self, role: pb_mapper_desktop_access::Role) -> Result<Invitation> {
         self.issue_numbered(role).map(|(_, grant)| grant)
+    }
+
+    /// Issue an owner invitation with explicit additional authority to
+    /// change device limits and issue agent invitations on this run.
+    pub fn issue_manager_invitation(&self) -> Result<Invitation> {
+        let access = self
+            .identity
+            .access()
+            .ok_or_else(|| error("separate invitations are disabled"))?;
+        access.issue_manager(self.invitation())
     }
 
     /// Return the host-assigned participant number with its invitation.

@@ -67,6 +67,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
         let fleet = Arc::new(Fleet::new());
         fleet.set_relay(client, via_relay()).await;
         let (_, second) = host.issue_numbered(Role::Agent)?;
+        let pipe = std::env::args().any(|arg| arg == "--owner-pipe");
+        let mock_agent = agent.encode();
         fleet
             .replace(vec![
                 Reach::Desktop(agent).computer(
@@ -78,7 +80,23 @@ async fn main() -> Result<(), Box<dyn Error>> {
             ])
             .await;
         let gateway = Gateway::start(fleet.clone(), GatewayOptions::new(0, token)).await?;
-        println!("{}", gateway.addr().port());
+        if pipe {
+            use std::io::IsTerminal;
+            if std::io::stdout().is_terminal() {
+                return Err("the synthetic owner fixture needs a private test pipe".into());
+            }
+            // Only for the SDK integration test. These ephemeral synthetic
+            // credentials travel directly to the parent via its private pipe.
+            println!(
+                "{} {} {} {}",
+                gateway.addr().port(),
+                owner.encode(),
+                host.issue_manager_invitation()?.encode(),
+                mock_agent
+            );
+        } else {
+            println!("{}", gateway.addr().port());
+        }
         tokio::io::copy(&mut tokio::io::stdin(), &mut tokio::io::sink()).await?;
         gateway.stop().await;
         fleet.close().await;

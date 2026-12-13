@@ -253,17 +253,81 @@ impl Viewer {
         command: pb_mapper_desktop_proto::access::Command,
     ) -> std::result::Result<pb_mapper_desktop_proto::access::Receipt, ConnectError> {
         use pb_mapper_desktop_proto::access::Receipt;
-        use protocol::{CAPABILITY_MANAGE, CAPABILITY_SHARED, HostMessage, ViewerMessage};
+        use protocol::{CAPABILITY_MANAGE, CAPABILITY_SHARED};
+        let mut requested = vec![CAPABILITY_MANAGE.to_owned()];
+        if command.action.needs_collaboration() {
+            requested.push(CAPABILITY_SHARED.to_owned());
+        }
+        let reply: Receipt =
+            Self::owner_call(client, invitation, options, requested, command).await?;
+        if reply.request != command.request {
+            return Err(ConnectError::Protocol("mismatched control receipt".into()));
+        }
+        Ok(reply)
+    }
+
+    /// Inspect the roster or revoke an individual agent as an owner.
+    /// Only invitations issued with the manager permission can change
+    /// limits or issue new agents. The secret is returned just once.
+    pub async fn administer(
+        client: &Client,
+        invitation: &Invitation,
+        options: ConnectOptions,
+        command: pb_mapper_desktop_proto::access::AdminCommand,
+    ) -> std::result::Result<pb_mapper_desktop_proto::access::Administration, ConnectError> {
+        use pb_mapper_desktop_proto::access::{
+            AdminAction, Administration, OperatorKind, Outcome, Role,
+        };
+        use protocol::{CAPABILITY_MANAGE, CAPABILITY_OPERATORS, CAPABILITY_SHARED};
+        let requested = [CAPABILITY_MANAGE, CAPABILITY_SHARED, CAPABILITY_OPERATORS]
+            .map(str::to_owned)
+            .to_vec();
+        let reply: Administration =
+            Self::owner_call(client, invitation, options, requested, command).await?;
+        if reply.request != command.request
+            || !reply.roster.valid()
+            || reply.access.role != Role::Owner
+        {
+            return Err(ConnectError::Protocol(
+                "invalid administration receipt".into(),
+            ));
+        }
+        let issued =
+            command.action == AdminAction::InviteAgent && reply.outcome == Outcome::Applied;
+        if issued != reply.invitation.is_some()
+            || reply.invitation.as_deref().is_some_and(|text| {
+                !reply.manager
+                    || !reply.roster.operators.iter().any(|m| {
+                        m.kind == OperatorKind::Agent && Some(m.participant) == reply.participant
+                    })
+                    || !Invitation::decode(text).is_ok_and(|agent| {
+                        agent.format() == InvitationFormat::Agent
+                            && agent.service == invitation.service
+                            && agent.fingerprint == invitation.fingerprint
+                    })
+            })
+        {
+            return Err(ConnectError::Protocol(
+                "invalid agent invitation receipt".into(),
+            ));
+        }
+        Ok(reply)
+    }
+
+    async fn owner_call<T: serde::Serialize, R: serde::de::DeserializeOwned>(
+        client: &Client,
+        invitation: &Invitation,
+        options: ConnectOptions,
+        requested: Vec<String>,
+        command: T,
+    ) -> std::result::Result<R, ConnectError> {
+        use protocol::{HostMessage, ViewerMessage};
         use std::time::Duration;
         if invitation.format() != invite::InvitationFormat::Owner {
             return Err(ConnectError::Denied);
         }
         let config = ViewerConfig::new(Vec::new());
         let (mut stream, _connection) = Self::open(client, invitation, options, &config).await?;
-        let mut requested = vec![CAPABILITY_MANAGE.to_owned()];
-        if command.action.needs_collaboration() {
-            requested.push(CAPABILITY_SHARED.to_owned());
-        }
         let handshake = ViewerMessage::Authenticate {
             token: invitation.token_text(),
             codecs: Vec::new(),
@@ -287,13 +351,10 @@ impl Viewer {
             wire::write_message(&mut stream, &command, None)
                 .await
                 .map_err(|failure| ConnectError::Transport(failure.into()))?;
-            let receipt: Receipt = wire::read_header(&mut stream, Duration::from_secs(6))
+            let receipt = wire::read_header(&mut stream, Duration::from_secs(6))
                 .await
                 .map_err(|failure| ConnectError::Transport(failure.into()))?
                 .ok_or_else(|| ConnectError::Protocol("missing control receipt".into()))?;
-            if receipt.request != command.request {
-                return Err(ConnectError::Protocol("mismatched control receipt".into()));
-            }
             Ok(receipt)
         })
         .await
