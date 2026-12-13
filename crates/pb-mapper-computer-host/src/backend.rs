@@ -12,13 +12,17 @@ use pb_mapper_computer_proto::{
     CaptureTarget, Captured, Observed, Point, Rect,
     activity::{Activity, Kind, Position, Publisher, Source},
 };
-use pb_mapper_desktop_access::{PauseReason, Permit};
+use pb_mapper_desktop_access::{
+    OperatorKind, PauseReason, Permit,
+    operators::{InputLease, Operators, Seat},
+};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use std::time::Instant;
 use tokio::sync::{mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
 
 /// The JSON and binary data of one reply.
 #[derive(Debug, Default)]
@@ -50,8 +54,8 @@ impl Reply {
 /// A GUI request, with what the service adds to `info`.
 pub(crate) enum GuiCall {
     Info(Box<HostInfo>),
-    Screenshot(ScreenshotRequest, u128),
-    Input(InputRequest, Option<(CaptureTarget, u128)>),
+    Screenshot(ScreenshotRequest),
+    Input(InputRequest, Option<CaptureTarget>),
     Windows(WindowsRequest),
     Focus(FocusRequest),
     Launch(LaunchRequest),
@@ -59,7 +63,47 @@ pub(crate) enum GuiCall {
     UiAct(UiActRequest),
 }
 
+/// The native connection serving the request. Its id is private to this
+/// host. Disconnecting it also releases an unfinished drag on an idle lane.
+#[derive(Clone)]
+struct Origin {
+    id: u128,
+    participant: Option<u32>,
+    ended: CancellationToken,
+    seat: Option<Arc<Seat>>,
+}
+
+pub(crate) struct GuiSession {
+    origin: Origin,
+    cleanup: Arc<tokio::sync::Notify>,
+}
+
+impl GuiSession {
+    pub fn participant(&self) -> Option<u32> {
+        self.origin.participant
+    }
+
+    pub fn reserve(&mut self, operators: &Operators) -> Result<(), Failure> {
+        if self.origin.participant.is_none() {
+            let seat = operators
+                .reserve(OperatorKind::Agent, None)
+                .map_err(|error| Failure::new(FailureKind::Busy, error.to_string()))?;
+            self.origin.participant = Some(seat.participant());
+            self.origin.seat = Some(Arc::new(seat));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for GuiSession {
+    fn drop(&mut self) {
+        self.origin.ended.cancel();
+        self.cleanup.notify_one();
+    }
+}
+
 struct Job {
+    origin: Origin,
     permit: Option<Permit>,
     call: GuiCall,
     answer: oneshot::Sender<Result<Reply, Failure>>,
@@ -76,14 +120,31 @@ const GUI_WAIT: Duration = Duration::from_secs(120);
 #[derive(Clone)]
 pub(crate) struct GuiLane {
     sender: mpsc::Sender<Job>,
+    cleanup: Arc<tokio::sync::Notify>,
     /// Set when the host stops: what is still queued is dropped, not run.
     stopped: Arc<AtomicBool>,
 }
 
 impl GuiLane {
+    pub fn session(&self, permit: Option<&Permit>) -> GuiSession {
+        GuiSession {
+            origin: Origin {
+                id: rand::random(),
+                participant: permit.map(Permit::participant),
+                ended: CancellationToken::new(),
+                seat: None,
+            },
+            cleanup: self.cleanup.clone(),
+        }
+    }
+
     /// Start the GUI thread, which makes its backend with `factory` and
     /// ends when every lane is dropped. Fails as `factory` does.
-    pub fn start<B, F>(factory: F, activity: Publisher) -> Result<Self, Failure>
+    pub fn start<B, F>(
+        factory: F,
+        activity: Publisher,
+        operators: Operators,
+    ) -> Result<Self, Failure>
     where
         B: ComputerBackend,
         F: FnOnce() -> Result<B, Failure> + Send + 'static,
@@ -93,6 +154,8 @@ impl GuiLane {
         let stopped = Arc::new(AtomicBool::new(false));
         let halt = Arc::clone(&stopped);
         let runtime = tokio::runtime::Handle::current();
+        let cleanup = Arc::new(tokio::sync::Notify::new());
+        let closed = cleanup.clone();
         std::thread::Builder::new()
             .name("pb-mapper-computer-gui".into())
             .spawn(move || {
@@ -107,29 +170,32 @@ impl GuiLane {
                     }
                 };
                 let mut scope = GuiScope {
+                    operators,
                     activity,
                     ..Default::default()
                 };
                 loop {
-                    let job = if let Some(permit) = &scope.permit {
-                        // A pressed button or tree can outlive its connection.
-                        // Clean up as soon as the grant ends, even on an idle lane.
-                        runtime.block_on(async {
-                            tokio::select! {
-                                biased;
-                                () = permit.cancelled() => None,
-                                next = receiver.recv() => Some(next),
+                    let job = runtime.block_on(async {
+                        let revoked = async {
+                            match &scope.permit {
+                                Some(p) => p.cancelled().await,
+                                None => std::future::pending().await,
                             }
-                        })
-                    } else {
-                        Some(receiver.blocking_recv())
-                    };
+                        };
+                        tokio::select! {
+                            biased;
+                            () = revoked => None,
+                            () = closed.notified() => None,
+                            next = receiver.recv() => Some(next),
+                        }
+                    });
                     let Some(job) = job else {
-                        scope.release(&mut backend);
+                        scope.cleanup(&mut backend);
                         continue;
                     };
                     let Some(Job {
                         permit,
+                        origin,
                         call,
                         answer,
                     }) = job
@@ -148,25 +214,25 @@ impl GuiLane {
                             answer.send(Err(Failure::failed("the computer service is stopping")));
                         continue;
                     }
-                    let result = scope.dispatch(&mut backend, call, permit.as_ref(), &halt);
-                    if let Err(failure) = &result {
-                        // Stale or expired targets can interrupt a drag
-                        // even when no shared turn would cancel it.
-                        if !scope.buttons.is_empty() {
-                            scope.release(&mut backend);
-                        }
-                        if failure.kind == FailureKind::SecureDesktop
-                            && let Some(permit) = &permit
-                        {
+                    let result =
+                        scope.dispatch(&mut backend, call, &origin, permit.as_ref(), &halt);
+                    if let Err(failure) = &result
+                        && failure.kind == FailureKind::SecureDesktop
+                    {
+                        if let Some(permit) = &permit {
                             permit.pause(PauseReason::SecureDesktop);
                         }
-                        if matches!(
-                            failure.kind,
-                            FailureKind::SecureDesktop | FailureKind::Revoked
-                        ) {
-                            scope.activity.clear();
-                            scope.frames.clear();
-                        }
+                        scope.release(&mut backend);
+                        scope.activity.clear();
+                        scope.operators.clear(None, None);
+                        scope.frames.clear();
+                        scope.trees.clear();
+                        backend.clear_snapshots();
+                    }
+                    if scope.writer.as_ref().is_some_and(|w| w.id == origin.id)
+                        && (scope.buttons.is_empty() || result.is_err())
+                    {
+                        scope.release(&mut backend);
                     }
                     let _ = answer.send(result);
                 }
@@ -175,7 +241,11 @@ impl GuiLane {
         started
             .recv()
             .map_err(|_| Failure::failed("the GUI thread ended while starting"))??;
-        Ok(Self { sender, stopped })
+        Ok(Self {
+            sender,
+            stopped,
+            cleanup,
+        })
     }
 
     /// What stops the lane: once set, every queued call is dropped unrun.
@@ -183,10 +253,16 @@ impl GuiLane {
         Arc::clone(&self.stopped)
     }
 
-    pub async fn call(&self, permit: Option<&Permit>, call: GuiCall) -> Result<Reply, Failure> {
+    pub async fn call(
+        &self,
+        permit: Option<&Permit>,
+        session: &GuiSession,
+        call: GuiCall,
+    ) -> Result<Reply, Failure> {
         let (answer, answered) = oneshot::channel();
         self.sender
             .try_send(Job {
+                origin: session.origin.clone(),
                 permit: permit.cloned(),
                 call,
                 answer,
@@ -305,10 +381,22 @@ struct Frame {
     at: Instant,
 }
 
+struct Tree {
+    snapshot: u32,
+    session: u128,
+    revision: Option<u64>,
+    ended: CancellationToken,
+    at: Instant,
+}
+
 #[derive(Default)]
 struct GuiScope {
     generation: u64,
     frames: VecDeque<Frame>,
+    trees: VecDeque<Tree>,
+    operators: Operators,
+    writer: Option<Origin>,
+    lease: Option<InputLease>,
     activity: Publisher,
     permit: Option<Permit>,
     buttons: Vec<MouseButton>,
@@ -319,32 +407,76 @@ impl GuiScope {
         &mut self,
         backend: &mut impl ComputerBackend,
         call: GuiCall,
+        origin: &Origin,
         permit: Option<&Permit>,
         halt: &AtomicBool,
     ) -> Result<Reply, Failure> {
-        if permit.is_some_and(|p| !p.live()) {
+        if origin.ended.is_cancelled() || permit.is_some_and(|p| !p.live()) {
             return Err(revoked());
         }
         match call {
             GuiCall::Info(_) | GuiCall::Windows(_) => return self.run(backend, call),
-            GuiCall::Screenshot(request, session) => {
-                return self.capture(backend, request, permit, session);
+            GuiCall::Screenshot(request) => {
+                return self.capture(backend, request, permit, origin.id);
             }
             _ => {}
         }
-        if let Some(permit) = permit {
-            if !permit.may_write() {
-                return Err(interrupted(permit));
-            }
-            self.permit = Some(permit.clone());
+        if let Some(permit) = permit
+            && !permit.may_write()
+        {
+            return Err(interrupted(permit));
         }
+        if let GuiCall::UiTree(request) = call {
+            let tree = backend.ui_tree(&request)?;
+            self.trees.retain(|t| t.snapshot != tree.snapshot);
+            if self.trees.len() == 6 {
+                self.trees.pop_front();
+            }
+            self.trees.push_back(Tree {
+                snapshot: tree.snapshot,
+                session: origin.id,
+                revision: permit.map(|p| p.access().revision),
+                ended: origin.ended.clone(),
+                at: Instant::now(),
+            });
+            return Reply::ok(&tree);
+        }
+        if let GuiCall::UiAct(request) = &call {
+            let snapshot = request
+                .element
+                .strip_prefix('s')
+                .and_then(|s| s.split_once(':'))
+                .and_then(|(id, _)| id.parse::<u32>().ok());
+            if !self.trees.iter().any(|t| {
+                Some(t.snapshot) == snapshot
+                    && t.session == origin.id
+                    && t.revision == permit.map(|p| p.access().revision)
+                    && t.at.elapsed() < Duration::from_secs(30)
+            }) {
+                return Err(changed());
+            }
+        }
+        let busy = || {
+            Failure::new(
+                FailureKind::Busy,
+                "another controller has an active gesture",
+            )
+        };
+        if self.writer.as_ref().is_some_and(|w| w.id != origin.id) {
+            return Err(busy());
+        }
+        if self.lease.is_none() {
+            self.lease = Some(self.operators.try_native_input().ok_or_else(busy)?);
+        }
+        self.writer = Some(origin.clone());
+        self.permit = permit.cloned();
         if let GuiCall::Input(request, target) = call {
             let screen = target
-                .map(|(target, session)| {
+                .map(|target| {
                     self.frames
                         .iter()
                         .find(|frame| {
-                            frame.session == session
+                            frame.session == origin.id
                                 && frame.target == target
                                 && frame.at.elapsed() < Duration::from_secs(30)
                         })
@@ -352,10 +484,7 @@ impl GuiScope {
                         .ok_or_else(changed)
                 })
                 .transpose()?;
-            if permit.is_some() || screen.is_some() {
-                return self.input(backend, request, screen.as_ref(), permit, halt);
-            }
-            return self.run(backend, GuiCall::Input(request, None));
+            return self.input(backend, request, screen.as_ref(), permit, halt);
         }
         self.run(backend, call)
     }
@@ -395,7 +524,15 @@ impl GuiScope {
             self.frames.clear();
             self.generation = self.generation.wrapping_add(1);
         }
-        if self.frames.len() == 6 {
+        // The newest six targets per stream, also bounded across reconnects.
+        self.frames
+            .retain(|f| f.at.elapsed() < Duration::from_secs(30));
+        if self.frames.iter().filter(|f| f.session == session).count() >= 6
+            && let Some(i) = self.frames.iter().position(|f| f.session == session)
+        {
+            self.frames.remove(i);
+        }
+        if self.frames.len() >= 6 * usize::from(pb_mapper_computer_proto::access::MAX_OPERATORS) {
             self.frames.pop_front();
         }
         self.frames.push_back(Frame {
@@ -415,11 +552,22 @@ impl GuiScope {
         )
     }
 
+    fn cleanup(&mut self, backend: &mut impl ComputerBackend) {
+        if self.writer.as_ref().is_some_and(|w| w.ended.is_cancelled())
+            || self.permit.as_ref().is_some_and(|p| !p.may_write())
+        {
+            self.release(backend);
+        }
+        if !self.trees.is_empty() {
+            self.trees.retain(|t| !t.ended.is_cancelled());
+            if self.trees.is_empty() {
+                backend.clear_snapshots();
+            }
+        }
+    }
+
     fn release(&mut self, backend: &mut impl ComputerBackend) {
-        self.activity.clear_source(Source::Native);
         let permit = self.permit.take();
-        self.frames.clear();
-        backend.clear_snapshots();
         for button in self.buttons.drain(..) {
             let release = InputRequest {
                 actions: vec![Action::Button {
@@ -433,6 +581,73 @@ impl GuiScope {
                 permit.uncertain();
             }
         }
+        self.writer = None;
+        self.lease = None;
+    }
+
+    /// A native batch can start with a press, click or scroll at the OS
+    /// pointer. It may have moved on behalf of a different participant
+    /// since this one last pointed. Restore the caller's physical pixel
+    /// in logical units before planning the batch, including on Android.
+    fn restore_pointer(
+        &self,
+        backend: &mut impl ComputerBackend,
+        request: &mut InputRequest,
+    ) -> Result<(), Failure> {
+        if !self.buttons.is_empty() {
+            return Ok(());
+        }
+        let first = request.actions.iter().position(|a| {
+            !matches!(
+                a,
+                Action::Wait { .. }
+                    | Action::Type { .. }
+                    | Action::Keys { .. }
+                    | Action::Button { down: false, .. }
+            )
+        });
+        let Some(index) = first else { return Ok(()) };
+        if !matches!(
+            request.actions[index],
+            Action::Button { down: true, .. }
+                | Action::Scroll { at: None, .. }
+                | Action::Click { at: None, .. }
+        ) {
+            return Ok(());
+        }
+        let id = self
+            .writer
+            .as_ref()
+            .and_then(|w| w.participant)
+            .ok_or_else(changed)?;
+        let (own, other) = self.operators.pointer(id);
+        if !other {
+            return Ok(());
+        }
+        let p = own.ok_or_else(changed)?;
+        let display = backend
+            .input_displays()
+            .into_iter()
+            .find(|d| {
+                d.id == p.display
+                    && d.scale.is_finite()
+                    && d.scale > 0.0
+                    && p.on_display(
+                        d.id,
+                        (d.bounds.width * d.scale).round() as u32,
+                        (d.bounds.height * d.scale).round() as u32,
+                    )
+            })
+            .ok_or_else(changed)?;
+        let point = Point::new(
+            display.bounds.x + f64::from(p.x) / display.scale,
+            display.bounds.y + f64::from(p.y) / display.scale,
+        );
+        match &mut request.actions[index] {
+            Action::Scroll { at, .. } | Action::Click { at, .. } => *at = Some(point),
+            _ => request.actions.insert(index, Action::Move { at: point }),
+        }
+        Ok(())
     }
 
     /// Split waits and text for revocable grants and bound targets. A
@@ -441,17 +656,21 @@ impl GuiScope {
     fn input(
         &mut self,
         backend: &mut impl ComputerBackend,
-        request: InputRequest,
+        mut request: InputRequest,
         screen: Option<&Screen>,
         permit: Option<&Permit>,
         halt: &AtomicBool,
     ) -> Result<Reply, Failure> {
         request.validate()?;
-        let mut performed = 0;
+        let performed = request.actions.len() as u32;
+        self.restore_pointer(backend, &mut request)?;
         let mut feedback = None;
+        let ended = self.writer.as_ref().map(|w| w.ended.clone());
         let check = || {
             if halt.load(Ordering::Acquire) {
                 Err(Failure::failed("the computer service is stopping"))
+            } else if ended.as_ref().is_some_and(CancellationToken::is_cancelled) {
+                Err(revoked())
             } else if let Some(p) = permit
                 && !p.may_write()
             {
@@ -470,8 +689,19 @@ impl GuiScope {
                 check()
             },
             check,
+            |backend, action| {
+                if let Some(activity) = self.record(backend, action) {
+                    feedback = Some(activity);
+                }
+            },
         ) {
-            return self.applied(backend, &request, result?);
+            if result? as usize != request.actions.len() {
+                return Err(Failure::new(
+                    FailureKind::Partial,
+                    "input stopped before the whole batch completed",
+                ));
+            }
+            return self.applied(performed, feedback);
         }
         let mut applied = false;
         let run = || -> Result<(), Failure> {
@@ -529,7 +759,6 @@ impl GuiScope {
                     }
                     action => step(action)?,
                 }
-                performed += 1;
             }
             Ok(())
         };
@@ -550,6 +779,10 @@ impl GuiScope {
             }
             return Err(failure);
         }
+        self.applied(performed, feedback)
+    }
+
+    fn applied(&self, performed: u32, feedback: Option<Activity>) -> Result<Reply, Failure> {
         Reply::ok(&Observed {
             access: self.permit.as_ref().map(Permit::access),
             reply: InputReply { performed },
@@ -565,6 +798,9 @@ impl GuiScope {
             let access = permit.access();
             (access.participant, access.revision)
         });
+        if let Some(id) = self.writer.as_ref().and_then(|w| w.participant) {
+            self.operators.observe(id, Source::Native, kind, position);
+        }
         self.activity.publish(Source::Native, kind, position, scope)
     }
 
@@ -592,32 +828,6 @@ impl GuiScope {
         })
     }
 
-    fn applied(
-        &self,
-        backend: &mut impl ComputerBackend,
-        request: &InputRequest,
-        performed: u32,
-    ) -> Result<Reply, Failure> {
-        if performed as usize != request.actions.len() {
-            return Err(Failure::new(
-                FailureKind::Partial,
-                "input stopped before the whole batch completed",
-            ));
-        }
-        let agent_activity = request
-            .actions
-            .iter()
-            .take(performed as usize)
-            .rev()
-            .take_while(|a| !matches!(a, Action::Wait { .. }))
-            .find_map(|a| self.record(backend, a));
-        Reply::ok(&Observed {
-            access: self.permit.as_ref().map(Permit::access),
-            reply: InputReply { performed },
-            agent_activity,
-        })
-    }
-
     fn run<B: ComputerBackend>(&self, backend: &mut B, call: GuiCall) -> Result<Reply, Failure> {
         match call {
             GuiCall::Info(mut info) => {
@@ -634,11 +844,8 @@ impl GuiScope {
                 info.features.accessibility = accessibility;
                 Reply::ok(&*info)
             }
-            GuiCall::Screenshot(..) => Err(Failure::invalid("screenshot needs the GUI scope")),
-            GuiCall::Input(request, _) => {
-                request.validate()?;
-                let performed = backend.input(&request)?;
-                self.applied(backend, &request, performed)
+            GuiCall::Screenshot(_) | GuiCall::Input(..) | GuiCall::UiTree(_) => {
+                Err(Failure::invalid("request needs the GUI scope"))
             }
             GuiCall::Windows(request) => Reply::ok(&WindowsReply {
                 windows: backend.windows(&request)?,
@@ -653,7 +860,6 @@ impl GuiScope {
                 }
                 Reply::ok(&backend.launch(&request)?)
             }
-            GuiCall::UiTree(request) => Reply::ok(&backend.ui_tree(&request)?),
             GuiCall::UiAct(request) => {
                 self.observed(backend.ui_act(&request)?, Kind::Accessibility)
             }

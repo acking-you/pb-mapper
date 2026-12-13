@@ -382,6 +382,7 @@ impl Viewer {
                 quality: accepted.quality,
                 host: None,
                 host_at: None,
+                operators: None,
                 activity: None,
                 network: ViewerNetwork::default(),
                 route: None,

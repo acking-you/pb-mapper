@@ -9,6 +9,8 @@ pub(super) struct ViewerSlot {
     pub color: PeerColor,
     pub shared: Arc<SessionShared>,
     pub writing: Option<pb_mapper_desktop_access::Writing>,
+    pub legacy_seat: Option<pb_mapper_desktop_access::operators::Seat>,
+    pub input_lease: Option<pb_mapper_desktop_access::operators::InputLease>,
     pub limits: VideoLimits,
     pub cursor_shapes: bool,
     pub peer_cursors: bool,
@@ -47,6 +49,21 @@ pub(super) struct ViewerSlot {
 impl Drop for ViewerSlot {
     fn drop(&mut self) {
         self.shared.sync_presence(Some(false));
+    }
+}
+
+impl ViewerSlot {
+    pub fn participant(&self) -> Option<u32> {
+        self.legacy_seat
+            .as_ref()
+            .map(|s| s.participant())
+            .or_else(|| self.shared.access.as_ref().map(|p| p.participant()))
+    }
+
+    pub fn retain_input(&mut self, lease: Option<pb_mapper_desktop_access::operators::InputLease>) {
+        if !self.held.is_empty() || self.hold.until.is_some() {
+            self.input_lease = lease;
+        }
     }
 }
 
@@ -96,6 +113,11 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                     _ => false,
                 };
             let lease = if carried { self.lease.take() } else { None };
+            let legacy_seat = if carried {
+                self.slots[idx].as_mut().and_then(|s| s.legacy_seat.take())
+            } else {
+                None
+            };
             if detach_current {
                 self.detach_slot(idx);
             }
@@ -148,6 +170,8 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                     slot: cfg.shared.slot,
                     color: cfg.color,
                     writing: None,
+                    legacy_seat,
+                    input_lease: None,
                     shared: cfg.shared,
                     limits: cfg.limits,
                     cursor_shapes: cfg.cursor_shapes,
@@ -235,6 +259,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
             self.last_pointer_owner = None;
         }
         self.hide_peer_cursor(idx);
+        self.clear_operator(idx);
         if self.slots[idx]
             .as_ref()
             .is_some_and(|slot| slot.shared.stills)
@@ -288,6 +313,11 @@ impl<B: Backend, K: Clock> Engine<B, K> {
         let Some(slot) = &mut self.slots[idx] else {
             return;
         };
+        if slot.shared.operator_cursors {
+            slot.shared
+                .participant
+                .store(slot.participant().unwrap_or(0), Ordering::Release);
+        }
         slot.state.record.state = if slot.paused {
             SessionState::Paused
         } else if self.unavailable.is_some() || slot.still_error.is_some() {

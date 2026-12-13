@@ -91,7 +91,28 @@ and separate idle and retry estimates. To record a target application's
 timeout locally use `await agent.reportApplication(id, "timeout")`. This
 has no effect on remote connectivity. Pass `"unknown"` to clear the report.
 
-For a viewer overlay, use `(await agent.sessionState(id)).agent_activity`.
+Use a separate host-issued `pba1.` invitation and fleet ID for each
+agent, even on the same computer. The same invitation always represents
+the same participant. The gateway credential can access every ID in its
+fleet. Use separate gateways when callers need different permissions.
+
+```js
+const { me, roster } = await agent.operators(id);
+for (const { participant, kind, connected, position, activity } of roster.operators) {
+  if (connected && position) {
+    drawCursor({ participant, kind, mine: me === participant, position, activity });
+  }
+}
+```
+
+`operators()` actively reads the host's `limits` and positions. The passive
+alternative is `(await agent.sessionState(id)).operators`, which includes
+the observation time and age. Each cursor persists across actions. Remove
+positions that leave the list, and expire action hints independently.
+A second agent cannot interrupt a drag or use the first agent's capture.
+Acquire a new screenshot if input reports a changed target.
+
+For a single activity indicator, use `(await agent.sessionState(id)).agent_activity`.
 A sample includes the source, action kind, age in milliseconds and optionally
 a position in physical display pixels. Scale `x` and `y` by the display
 `width` and `height` when mapping to a picture. Remove the overlay on a

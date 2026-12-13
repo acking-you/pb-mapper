@@ -68,6 +68,32 @@ export interface AgentActivity {
   age_ms: number;
 }
 
+export interface ControlLimits {
+  total: number;
+  humans: number;
+  agents: number;
+}
+
+export interface Operator {
+  participant: number;
+  kind: "human" | "agent";
+  owner: boolean;
+  connected: boolean;
+  position: AgentActivity["position"];
+  activity: AgentActivity | null;
+}
+
+export interface Roster {
+  seq: number;
+  limits: ControlLimits;
+  operators: Operator[];
+}
+
+export interface OperatorView {
+  me: number | null;
+  roster: Roster;
+}
+
 export interface AgentControl {
   source: "agent_desktop" | "agent_native";
   observed_at: number;
@@ -114,6 +140,7 @@ export interface Recovery extends Observation {
 export interface SessionState extends Observation {
   source: "controller";
   recovery: Recovery | null;
+  operators?: (OperatorView & Observation & { source: "viewer" | "agent_desktop" | "agent_native" }) | null;
   agent_control?: AgentControl | null;
   agent_activity?: AgentActivity | null;
   state: "connected" | "idle";
@@ -202,10 +229,12 @@ export class ComputerClient {
   tools(): Promise<Tool[]>;
   /** Local observations only. Does not open a connection or reset its idle timer. */
   sessionState(computer: string): Promise<SessionState>;
+  operators(computer: string): Promise<OperatorView>;
   /** Store one availability category locally without sending a network probe. */
   reportApplication(computer: string, state: Application["state"] | "unknown"): Promise<Application | null>;
   /** Active probe. May open a connection and capture a picture. */
   check(computer: string): Promise<Check>;
+  call(computer: string, tool: "computer_operators"): Promise<ToolReply<OperatorView>>;
   call(computer: string, tool: "computer_session_state"): Promise<ToolReply<SessionState>>;
   call(computer: string, tool: "screenshot", args?: Record<string, unknown>): Promise<ToolReply<Picture>>;
   call(computer: string, tool: InputTool, args: ActionOptions): Promise<ToolReply<InputResult>>;

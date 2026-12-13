@@ -59,6 +59,7 @@ pb-mapper/
 │   ├── pb-mapper-network-hints/ # Process-wide hints that the addresses
 │   │                            # changed, which tunnels wait on
 │   ├── pb-mapper-desktop/  # Remote desktop facade: re-exports the crates below
+│   ├── pb-mapper-desktop-operators/ # Device limits, held input and positions across GUI services
 │   ├── pb-mapper-desktop-proto/     # What host and viewer say; no I/O
 │   ├── pb-mapper-desktop-codec/     # Annex B, encoder rules, scaling
 │   ├── pb-mapper-desktop-sps/       # H.264/H.265 SPS: read, rewritten,
@@ -156,6 +157,7 @@ pb-mapper-desktop-host ─▶ pb-mapper-desktop-{codec,qos,transport,platform,st
                           pb-mapper-desktop-android (Android)
 pb-mapper-desktop-{mac,android} ─▶ pb-mapper-desktop-{platform,codec,qos}
 pb-mapper-desktop-android ─▶ pb-mapper-android-bridge
+pb-mapper-desktop-access ─▶ pb-mapper-desktop-operators ─▶ pb-mapper-desktop-proto
 pb-mapper-desktop-still ─▶ pb-mapper-desktop-proto
 pb-mapper-desktop-platform ─▶ pb-mapper-desktop-proto, pb-mapper-core
 pb-mapper-desktop-viewer ─▶ pb-mapper-desktop-{qos,transport}, pb-mapper-client

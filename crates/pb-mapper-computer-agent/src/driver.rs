@@ -302,6 +302,25 @@ impl Driver {
                 })
                 .transpose()?,
         };
+        if let Some(desktop) = &desktop {
+            use pb_mapper_desktop_proto::invite::InvitationFormat;
+            if desktop.format() == InvitationFormat::Owner {
+                return Err(Failure::invalid(
+                    "an owner invitation cannot be given to an agent",
+                ));
+            }
+            if desktop.format() == InvitationFormat::Agent
+                && let Some(native) = &computer
+                && (native.fingerprint != desktop.fingerprint
+                    || native.token != desktop.token_text()
+                    || pb_mapper_computer_proto::service_beside(&desktop.service).as_ref()
+                        != Some(&native.service))
+            {
+                return Err(Failure::invalid(
+                    "desktop and computer must share the same agent invitation",
+                ));
+            }
+        }
         if computer.is_none() && desktop.is_none() {
             return Err(Failure::invalid(
                 "give a computer invitation (pbc1.…) or a desktop invitation (pbd1.…)",
@@ -410,6 +429,7 @@ impl Driver {
         }
         self.inner.sessions.native_control(None);
         self.inner.sessions.native_activity(None);
+        self.inner.sessions.native_operators(None);
         if let Some(remote) = &self.inner.remote {
             remote.close();
         }
@@ -484,6 +504,7 @@ impl Driver {
                         if self.closed() || self.inner.revoked.load(Ordering::Acquire) {
                             self.inner.sessions.native_control(None);
                             self.inner.sessions.native_activity(None);
+                            self.inner.sessions.native_operators(None);
                         }
                     }
                     (observed.reply, bytes, session)
@@ -496,6 +517,7 @@ impl Driver {
         {
             self.inner.sessions.native_control(None);
             self.inner.sessions.native_activity(None);
+            self.inner.sessions.native_operators(None);
         }
         if matches!(result, Err(CallError::Denied(DenyReason::Revoked)))
             || matches!(&result, Err(CallError::Remote(failure)) if failure.kind == FailureKind::Revoked)

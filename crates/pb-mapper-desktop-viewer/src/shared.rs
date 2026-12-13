@@ -10,6 +10,11 @@ pub(super) struct ViewerStateSlot {
     /// The last host `State`.
     pub(super) host: Option<StateRecord>,
     pub(super) host_at: Option<Instant>,
+    pub(super) operators: Option<(
+        u64,
+        Instant,
+        Box<pb_mapper_desktop_proto::access::OperatorView>,
+    )>,
     pub(super) activity: Option<(u64, pb_mapper_desktop_proto::activity::Sample)>,
     pub(super) network: ViewerNetwork,
     pub(super) route: Option<Route>,
@@ -72,10 +77,45 @@ impl ViewerStateSlot {
             Some(SessionState::CaptureUnavailable) => ViewerState::CaptureUnavailable,
         }
     }
+    pub(super) fn operator_snapshot(
+        &self,
+    ) -> Option<(Instant, &pb_mapper_desktop_proto::access::OperatorView)> {
+        let (generation, at, view) = self.operators.as_ref()?;
+        (self.stopped.is_none() && !self.paused && self.generation() == *generation)
+            .then_some((*at, view))
+    }
+
+    pub(super) fn operators(
+        &self,
+        now: Instant,
+    ) -> Option<pb_mapper_desktop_proto::access::OperatorView> {
+        let (at, view) = self.operator_snapshot()?;
+        let mut view = view.clone();
+        view.age(at, now);
+        self.host.as_ref()?.filter_operators(&mut view);
+        Some(view)
+    }
+
     pub(super) fn activity(
         &self,
         now: Instant,
     ) -> Option<pb_mapper_desktop_proto::activity::Activity> {
+        if let Some((at, view)) = self.operator_snapshot() {
+            let host = self.host.as_ref()?;
+            if !self.streaming() || host.desktop != crate::DesktopKind::Ordinary {
+                return None;
+            }
+            return view
+                .roster
+                .operators
+                .iter()
+                .filter(|m| m.kind == pb_mapper_desktop_proto::access::OperatorKind::Agent)
+                .filter_map(|m| m.activity)
+                .max_by_key(|a| a.seq)
+                .and_then(|a| {
+                    pb_mapper_desktop_proto::activity::Sample::received(a, at).current(now)
+                });
+        }
         let (generation, sample) = self.activity?;
         let host = self.host.as_ref()?;
         let current = sample.current(now)?;
@@ -338,6 +378,7 @@ pub(super) fn current_status(shared: &ViewerShared, sink: &VideoSink) -> ViewerS
             Some(stopped) => stopped.message.clone(),
             None => host.map(|host| host.message.clone()).unwrap_or_default(),
         },
+        operators: state.operators(now),
         agent_activity: state.activity(now),
         room: state.host.as_ref().and_then(|host| host.room),
         access: state.host.as_ref().and_then(|host| host.access),

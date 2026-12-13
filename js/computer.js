@@ -60,6 +60,11 @@ class ComputerClient {
     return this.#request("/computers/" + segment(computer) + "/session-state");
   }
 
+  /** Ask the host for a live roster. sessionState() reads only cached observations. */
+  async operators(computer) {
+    return (await this.call(computer, "computer_operators")).result;
+  }
+
   async reportApplication(computer, state) {
     const reply = await this.call(computer, "report_application", { state });
     return reply.result.application;

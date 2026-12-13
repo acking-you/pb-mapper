@@ -159,6 +159,7 @@ impl Host {
             None => HostIdentity::generate()?,
         };
         identity.begin_sharing(options.allow_control);
+        identity.operators().set_limits(options.control_limits)?;
         let tls = identity.acceptor()?;
         let invitation = identity.invitation(options.service.clone())?;
         let listener = pb_mapper_core::listener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))?;
@@ -207,6 +208,7 @@ impl Host {
             policy: Arc::new(Policy::new(
                 options.allow_control,
                 identity.activity().clone(),
+                identity.operators().clone(),
             )),
             fallback: launch.fallback_caps().values(),
             room: Mutex::new(None),
@@ -271,17 +273,69 @@ impl Host {
     /// Issue a short-lived role on this run of a paired host. A caller
     /// presenting the ordinary invitation cannot make this local call.
     pub fn issue_invitation(&self, role: pb_mapper_desktop_access::Role) -> Result<Invitation> {
+        self.issue_numbered(role).map(|(_, grant)| grant)
+    }
+
+    /// Return the host-assigned participant number with its invitation.
+    pub fn issue_numbered(
+        &self,
+        role: pb_mapper_desktop_access::Role,
+    ) -> Result<(u32, Invitation)> {
         let access = self
             .identity
             .access()
             .ok_or_else(|| error("separate invitations are disabled"))?;
-        let grant = access.issue(self.invitation(), role)?;
+        let grant = access.issue_numbered(self.invitation(), role)?;
+        self.notify_control();
+        Ok(grant)
+    }
+
+    fn notify_control(&self) {
         self.shared.changes.bump();
         if let Some(room) = self.shared.room.lock().clone() {
             room.shared.wake.notify();
         }
-        Ok(grant)
     }
+
+    /// Active identities and grants, including any awaiting connection.
+    pub fn operators(&self) -> pb_mapper_desktop_access::Roster {
+        self.identity
+            .access()
+            .map_or_else(|| self.identity.operators().roster(), |a| a.roster())
+    }
+
+    pub fn control_limits(&self) -> pb_mapper_desktop_access::ControlLimits {
+        self.identity.operators().limits()
+    }
+
+    /// Live device policy. Reducing it never evicts existing operators.
+    pub fn set_control_limits(
+        &self,
+        limits: pb_mapper_desktop_access::ControlLimits,
+    ) -> Result<()> {
+        if let Some(access) = self.identity.access() {
+            access.set_limits(limits)?;
+        } else {
+            self.identity.operators().set_limits(limits)?;
+        }
+        self.notify_control();
+        Ok(())
+    }
+
+    /// Cancel one paired agent across all of its input paths.
+    pub async fn revoke_agent(
+        &self,
+        participant: u32,
+    ) -> Result<pb_mapper_desktop_access::Outcome> {
+        let access = self
+            .identity
+            .access()
+            .ok_or_else(|| error("separate invitations are disabled"))?;
+        let outcome = access.revoke_agent(participant).await?;
+        self.notify_control();
+        Ok(outcome)
+    }
+
     /// The options this host started with. Its live control policy is in
     /// [`Self::status`].
     pub fn options(&self) -> &HostOptions {
@@ -313,7 +367,14 @@ impl Host {
     ) -> Result<Host> {
         let mut options = self.options.clone();
         options.allow_control = self.shared.policy.allowed();
+        options.control_limits = self.control_limits();
         change(&mut options);
+        if !options.control_limits.valid() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid control limits",
+            ));
+        }
         let invalid = |failure: io::Error| io::Error::new(io::ErrorKind::InvalidInput, failure);
         if !crate::valid_service(&options.service) {
             return Err(invalid(error("invalid desktop service")));

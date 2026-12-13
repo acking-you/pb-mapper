@@ -333,6 +333,7 @@ impl Remote {
         let read_only = matches!(
             request,
             Request::Info
+                | Request::Operators
                 | Request::Screenshot(_)
                 | Request::Windows(_)
                 | Request::UiTree(_)

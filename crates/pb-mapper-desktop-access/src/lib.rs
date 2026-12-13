@@ -3,11 +3,14 @@
 //! never included in saved trust. Only their digests live here. Admissions
 //! on both protocols share the same cancellation and cleanup barrier.
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use operators::{Operators, Seat};
 use parking_lot::Mutex;
+pub use pb_mapper_desktop_operators as operators;
 use pb_mapper_desktop_proto::Invitation;
 pub use pb_mapper_desktop_proto::access::{
     Access, Action, Collaboration, Command, Outcome, PauseReason, Phase, Receipt, Role, TaskCounts,
 };
+pub use pb_mapper_desktop_proto::access::{ControlLimits, OperatorKind, Roster};
 use ring::{
     digest::{SHA256, digest},
     rand::{SecureRandom, SystemRandom},
@@ -53,6 +56,7 @@ fn digest_of(token: &str) -> [u8; 32] {
 }
 
 struct Grant {
+    seat: Mutex<Option<Seat>>,
     id: u32,
     role: Role,
     digest: [u8; 32],
@@ -61,6 +65,7 @@ struct Grant {
     active: AtomicU32,
     viewers: AtomicU32,
     watching: AtomicU32,
+    scoped: AtomicU32,
     native: AtomicU32,
     require_target: AtomicBool,
     uncertain: AtomicBool,
@@ -71,6 +76,7 @@ struct Grant {
 impl Grant {
     fn new(id: u32, role: Role, token: &str) -> Arc<Self> {
         Arc::new(Self {
+            seat: Mutex::default(),
             id,
             role,
             digest: digest_of(token),
@@ -79,12 +85,36 @@ impl Grant {
             active: AtomicU32::new(0),
             viewers: AtomicU32::new(0),
             watching: AtomicU32::new(0),
+            scoped: AtomicU32::new(0),
             native: AtomicU32::new(0),
             require_target: AtomicBool::new(false),
             uncertain: AtomicBool::new(false),
             tasks: Mutex::default(),
             drained: tokio::sync::Notify::new(),
         })
+    }
+
+    fn reserve(&self, operators: &Operators) -> io::Result<()> {
+        let mut seat = self.seat.lock();
+        if seat.is_none() {
+            let kind = if self.role == Role::Agent {
+                OperatorKind::Agent
+            } else {
+                OperatorKind::Human
+            };
+            *seat = Some(operators.reserve(kind, Some(self.id))?);
+            self.sync_presence(operators);
+        }
+        Ok(())
+    }
+
+    fn sync_presence(&self, operators: &Operators) {
+        operators.connected(
+            self.id,
+            self.native.load(Ordering::Acquire) != 0
+                || self.watching.load(Ordering::Acquire) != 0
+                || self.scoped.load(Ordering::Acquire) != 0,
+        );
     }
 
     fn live(&self) -> bool {
@@ -123,6 +153,10 @@ struct Shared {
 }
 
 struct State {
+    operators: Operators,
+    // A roster edit changes the owner's compare-and-set revision, but
+    // must not invalidate an unrelated agent's input or running work.
+    turn_revision: u64,
     shared: Option<Shared>,
     turn: Arc<Turn>,
     draining: Option<Arc<Turn>>,
@@ -132,8 +166,8 @@ struct State {
     observers: Arc<Grant>,
     owners: Vec<Arc<Grant>>,
     owner: Option<u32>,
-    agent: Option<Arc<Grant>>,
-    retiring: Option<Arc<Grant>>,
+    agents: Vec<Arc<Grant>>,
+    retiring: Vec<Arc<Grant>>,
     revoked: VecDeque<[u8; 32]>,
     last_tasks: Option<TaskCounts>,
     recent: VecDeque<Transaction>,
@@ -142,6 +176,8 @@ struct State {
 impl State {
     fn advance(&mut self) {
         self.revision += 1;
+        self.turn_revision = self.revision;
+        self.operators.clear(None, None);
         let turn = std::mem::take(&mut self.turn);
         turn.cancelled.cancel();
         // At most one turn can be draining. A new writer can start only
@@ -171,14 +207,14 @@ impl State {
         let Some(shared) = &self.shared else { return };
         let owner = self.owners.iter().find(|g| Some(g.id) == self.owner);
         if self
-            .agent
+            .agents
             .iter()
             .chain(owner)
             .any(|g| g.uncertain.load(Ordering::Acquire))
         {
             self.pause(PauseReason::Cleanup);
         } else if owner.is_none_or(|g| !g.live() || g.watching.load(Ordering::Acquire) == 0)
-            || self.agent.as_ref().is_none_or(|g| !g.live())
+            || !self.agents.iter().any(|g| g.live())
         {
             self.pause(PauseReason::Disconnected);
         } else if Instant::now() >= shared.until {
@@ -186,68 +222,102 @@ impl State {
         }
     }
 
-    fn retire(&mut self) {
-        if let Some(agent) = self.agent.take() {
-            agent.cancel.cancel();
-            if self.revoked.len() == HISTORY {
-                self.revoked.pop_front();
-            }
-            self.revoked.push_back(agent.digest);
-            self.retiring = Some(agent);
+    fn retire(&mut self, index: usize) {
+        let agent = self.agents.remove(index);
+        agent.cancel.cancel();
+        agent.seat.lock().take();
+        if self.revoked.len() == HISTORY {
+            self.revoked.pop_front();
         }
+        self.revoked.push_back(agent.digest);
+        self.retiring.push(agent);
+        self.revision += 1;
+    }
+
+    fn retire_all(&mut self) {
+        while !self.agents.is_empty() {
+            self.retire(0);
+        }
+    }
+
+    fn release_owner(&mut self) {
+        if let Some(grant) = self.owners.iter().find(|g| Some(g.id) == self.owner) {
+            grant.seat.lock().take();
+            self.retiring.push(grant.clone());
+        }
+        self.owner = None;
+    }
+
+    fn tasks(&self, include_active: bool) -> Option<TaskCounts> {
+        let mut counts = self.last_tasks;
+        for grant in self
+            .retiring
+            .iter()
+            .chain(self.agents.iter().filter(|_| include_active))
+            .filter(|g| g.role == Role::Agent)
+        {
+            let task = *grant.tasks.lock();
+            let total = counts.get_or_insert_default();
+            total.completed = total.completed.saturating_add(task.completed);
+            total.cancelled = total.cancelled.saturating_add(task.cancelled);
+            total.unconfirmed = total.unconfirmed.saturating_add(task.unconfirmed);
+        }
+        counts
+    }
+
+    fn pending(&self) -> u32 {
+        self.retiring.iter().map(|g| g.pending()).sum()
     }
 
     fn refresh(&mut self) {
         self.refresh_shared();
-        if self.agent.as_ref().is_some_and(|a| !a.live()) {
-            self.retire();
-            self.advance();
+        while let Some(index) = self.agents.iter().position(|g| !g.live()) {
+            self.retire(index);
         }
-        if self.retiring.is_none()
-            && let Some(owner) = self
-                .owners
-                .iter()
-                .find(|grant| Some(grant.id) == self.owner && !grant.live())
+        if self
+            .owners
+            .iter()
+            .any(|g| Some(g.id) == self.owner && !g.live())
         {
-            self.retiring = Some(owner.clone());
+            self.release_owner();
+            self.advance();
         }
         self.owners.retain(|grant| grant.live());
-        if self
-            .owner
-            .is_some_and(|id| !self.owners.iter().any(|grant| grant.id == id))
-        {
-            self.owner = None;
-            self.advance();
+        if self.retiring.is_empty() || self.pending() != 0 {
+            return;
         }
-        if let Some(old) = &self.retiring
-            && old.pending() == 0
-        {
-            let unconfirmed = old.uncertain.load(Ordering::Acquire);
-            if old.role == Role::Agent {
-                self.last_tasks = Some(*old.tasks.lock());
-            }
-            if !unconfirmed {
-                self.retiring = None;
-            }
-            for item in &mut self.recent {
-                if item.outcome == Outcome::Pending {
-                    item.outcome = if unconfirmed {
-                        Outcome::Unconfirmed
-                    } else {
-                        Outcome::Applied
-                    };
-                }
+        let unconfirmed = self
+            .retiring
+            .iter()
+            .any(|old| old.uncertain.load(Ordering::Acquire));
+        if !unconfirmed {
+            self.last_tasks = self.tasks(false);
+            self.retiring.clear();
+        }
+        for item in &mut self.recent {
+            if item.outcome == Outcome::Pending {
+                item.outcome = if unconfirmed {
+                    Outcome::Unconfirmed
+                } else {
+                    Outcome::Applied
+                };
             }
         }
     }
 
     fn phase(&self) -> Phase {
-        if let Some(old) = &self.retiring {
-            return if old.pending() == 0 && old.uncertain.load(Ordering::Acquire) {
-                Phase::Unconfirmed
-            } else {
-                Phase::Stopping
-            };
+        if !self.retiring.is_empty() {
+            if self.pending() == 0
+                && self
+                    .retiring
+                    .iter()
+                    .any(|g| g.uncertain.load(Ordering::Acquire))
+            {
+                return Phase::Unconfirmed;
+            }
+            if self.agents.is_empty() || self.retiring.iter().any(|g| g.role == Role::Owner) {
+                return Phase::Stopping;
+            }
         }
         if let Some(shared) = &self.shared {
             if shared.paused.is_none() {
@@ -261,7 +331,7 @@ impl State {
         }
         if self.owner.is_some() {
             Phase::Owner
-        } else if self.agent.is_some() {
+        } else if !self.agents.is_empty() {
             Phase::Agent
         } else {
             Phase::Watching
@@ -279,22 +349,26 @@ impl State {
                     .div_ceil(1000) as u32,
                 draining: self.draining.is_some(),
             }),
-            revision: self.revision,
+            revision: if grant.role == Role::Agent {
+                self.turn_revision
+            } else {
+                self.revision
+            },
             role: grant.role,
             participant: grant.id,
             phase: self.phase(),
             tasks: if grant.role == Role::Owner {
-                self.agent
-                    .as_ref()
-                    .or_else(|| self.retiring.as_ref().filter(|g| g.role == Role::Agent))
-                    .map(|g| *g.tasks.lock())
-                    .or(self.last_tasks)
+                self.tasks(true)
             } else {
                 None
             },
             owner: self.owner,
-            agent: self.agent.as_ref().map(|a| a.id),
-            outstanding: self.retiring.as_ref().map_or(0, |old| old.pending()),
+            agent: if grant.role == Role::Agent {
+                self.agents.iter().find(|a| a.id == grant.id).map(|a| a.id)
+            } else {
+                self.agents.first().map(|a| a.id)
+            },
+            outstanding: self.pending(),
             expires_in_secs: grant.until.map_or(0, |until| {
                 until.saturating_duration_since(Instant::now()).as_secs() as u32
             }),
@@ -304,9 +378,9 @@ impl State {
     fn uncertain(&self, owner: &Grant) -> bool {
         owner.uncertain.load(Ordering::Acquire)
             || self
-                .agent
-                .as_ref()
-                .is_some_and(|g| g.uncertain.load(Ordering::Acquire))
+                .agents
+                .iter()
+                .any(|g| g.uncertain.load(Ordering::Acquire))
     }
 
     fn receipt(&self, grant: &Grant, command: Command, outcome: Outcome) -> Receipt {
@@ -347,31 +421,39 @@ impl State {
                 if self.phase() == Phase::Unconfirmed
                     && self.owner.is_none_or(|id| id == grant.id) =>
             {
-                self.retiring = None;
-                self.owner = None;
-                if self.agent.is_none() {
+                self.retiring.clear();
+                self.release_owner();
+                if self.agents.is_empty() {
                     self.shared = None;
                 }
             }
-            _ if self.retiring.is_some() => return self.receipt(grant, command, Outcome::Conflict),
+            _ if !self.retiring.is_empty() => {
+                return self.receipt(grant, command, Outcome::Conflict);
+            }
             Action::TakeOver
                 if self.owner.is_none()
                     || self.owner == Some(grant.id) && self.shared.is_some() =>
             {
                 self.shared = None;
+                self.retire_all();
+                // Removing agent reservations always leaves one place
+                // for human takeover, even in a full room.
+                if grant.reserve(&self.operators).is_err() {
+                    return self.receipt(grant, command, Outcome::Conflict);
+                }
                 self.owner = Some(grant.id);
-                self.retire();
             }
             Action::Share { seconds }
                 if (1..=900).contains(&seconds)
                     && self.owner.is_none_or(|id| id == grant.id)
                     && grant.watching.load(Ordering::Acquire) > 0
-                    && !self.uncertain(grant) =>
+                    && !self.uncertain(grant)
+                    && grant.reserve(&self.operators).is_ok() =>
             {
                 self.owner = Some(grant.id);
                 self.shared = Some(Shared {
                     until: Instant::now() + Duration::from_secs(u64::from(seconds)),
-                    paused: self.agent.is_none().then_some(PauseReason::Owner),
+                    paused: self.agents.is_empty().then_some(PauseReason::Owner),
                 });
             }
             Action::Pause
@@ -383,7 +465,7 @@ impl State {
             }
             Action::Resume
                 if self.owner == Some(grant.id)
-                    && self.agent.is_some()
+                    && !self.agents.is_empty()
                     && grant.watching.load(Ordering::Acquire) > 0
                     && !self.uncertain(grant)
                     && self.draining.is_none()
@@ -396,19 +478,21 @@ impl State {
             Action::HandOver
                 if self.owner == Some(grant.id)
                     && self.shared.is_some()
-                    && let Some(agent) = &self.agent
+                    && !self.agents.is_empty()
                     && grant.watching.load(Ordering::Acquire) > 0
                     && !self.uncertain(grant) =>
             {
                 // A delayed unscoped input from the shared interval must
                 // not turn into an exclusive write after hand-over.
-                agent.require_target.store(true, Ordering::Release);
+                for agent in &self.agents {
+                    agent.require_target.store(true, Ordering::Release);
+                }
+                grant.seat.lock().take();
                 self.shared = None;
                 self.owner = None;
             }
             Action::Release if self.owner == Some(grant.id) && self.shared.is_none() => {
-                self.retiring = self.owners.iter().find(|g| g.id == grant.id).cloned();
-                self.owner = None;
+                self.release_owner();
             }
             _ => return self.receipt(grant, command, Outcome::Conflict),
         }
@@ -438,7 +522,13 @@ pub struct Authority(Arc<Mutex<State>>);
 
 impl Authority {
     pub fn new(observer: &str, enabled: bool) -> Self {
+        Self::with_operators(observer, enabled, Operators::default())
+    }
+
+    pub fn with_operators(observer: &str, enabled: bool, operators: Operators) -> Self {
         Self(Arc::new(Mutex::new(State {
+            operators,
+            turn_revision: 1,
             enabled,
             shared: None,
             turn: Arc::default(),
@@ -448,8 +538,8 @@ impl Authority {
             observers: Grant::new(0, Role::Observer, observer),
             owners: Vec::new(),
             owner: None,
-            agent: None,
-            retiring: None,
+            agents: Vec::new(),
+            retiring: Vec::new(),
             revoked: VecDeque::new(),
             last_tasks: None,
             recent: VecDeque::new(),
@@ -466,15 +556,8 @@ impl Authority {
         state.advance();
         if !enabled {
             state.shared = None;
-            state.retire();
-            if state.retiring.is_none() {
-                state.retiring = state
-                    .owners
-                    .iter()
-                    .find(|g| Some(g.id) == state.owner)
-                    .cloned();
-            }
-            state.owner = None;
+            state.retire_all();
+            state.release_owner();
             for grant in state.owners.drain(..) {
                 grant.cancel.cancel();
             }
@@ -484,6 +567,15 @@ impl Authority {
     /// Accessible only at the serving device. Issuing an agent invitation
     /// cannot displace a controlling owner or abandon unfinished cleanup.
     pub fn issue(&self, invitation: &Invitation, role: Role) -> io::Result<Invitation> {
+        self.issue_numbered(invitation, role)
+            .map(|(_, grant)| grant)
+    }
+
+    pub fn issue_numbered(
+        &self,
+        invitation: &Invitation,
+        role: Role,
+    ) -> io::Result<(u32, Invitation)> {
         let mut state = self.0.lock();
         state.refresh();
         if !state.enabled
@@ -500,14 +592,13 @@ impl Authority {
             ));
         }
         match role {
-            Role::Observer => return Ok(invitation.clone()),
+            Role::Observer => return Ok((0, invitation.clone())),
             Role::Owner if state.owners.len() >= MAX_OWNERS => {
                 return Err(io::Error::other("owner limit reached"));
             }
             Role::Agent
                 if (state.owner.is_some() && state.shared.is_none())
-                    || state.agent.is_some()
-                    || state.retiring.is_some() =>
+                    || !state.retiring.is_empty() =>
             {
                 return Err(io::Error::other(
                     "release the current grant before issuing another",
@@ -519,7 +610,8 @@ impl Authority {
         SystemRandom::new()
             .fill(&mut raw)
             .map_err(io::Error::other)?;
-        let grant = Grant::new(state.next, role, &URL_SAFE_NO_PAD.encode(raw));
+        let participant = state.next;
+        let grant = Grant::new(participant, role, &URL_SAFE_NO_PAD.encode(raw));
         state.next = state
             .next
             .checked_add(1)
@@ -527,10 +619,61 @@ impl Authority {
         if role == Role::Owner {
             state.owners.push(grant);
         } else {
-            state.agent = Some(grant);
-            state.advance();
+            grant.reserve(&state.operators)?;
+            if state.agents.is_empty() {
+                state.last_tasks = None;
+            } else {
+                for member in state.agents.iter().chain(std::iter::once(&grant)) {
+                    member.require_target.store(true, Ordering::Release);
+                }
+            }
+            state.revision += 1;
+            if state.agents.is_empty() {
+                state.turn_revision = state.revision;
+            }
+            state.agents.push(grant);
         }
-        Ok(invitation.with_grant(raw, role))
+        Ok((participant, invitation.with_grant(raw, role)))
+    }
+
+    /// Management reads refresh expiring credentials even in an empty room.
+    pub fn roster(&self) -> Roster {
+        let mut state = self.0.lock();
+        state.refresh();
+        state.operators.roster()
+    }
+
+    pub fn set_limits(&self, limits: ControlLimits) -> io::Result<()> {
+        let mut state = self.0.lock();
+        state.refresh();
+        state.operators.set_limits(limits)?;
+        state.revision += 1;
+        Ok(())
+    }
+
+    /// Withdraw one invitation. Its other connections cannot reconnect.
+    /// Unrelated grants retain their input turn.
+    pub async fn revoke_agent(&self, participant: u32) -> io::Result<Outcome> {
+        let old = {
+            let mut state = self.0.lock();
+            state.refresh();
+            let Some(idx) = state.agents.iter().position(|a| a.id == participant) else {
+                return Err(io::Error::new(io::ErrorKind::NotFound, "agent not found"));
+            };
+            let old = state.agents[idx].clone();
+            state.retire(idx);
+            state.refresh_shared();
+            old
+        };
+        wait_for_cleanup(vec![old.clone()]).await;
+        self.0.lock().refresh();
+        Ok(if old.pending() != 0 {
+            Outcome::Pending
+        } else if old.uncertain.load(Ordering::Acquire) {
+            Outcome::Unconfirmed
+        } else {
+            Outcome::Applied
+        })
     }
 
     pub fn admit(&self, token: &str, channel: Channel) -> Result<Permit, Refusal> {
@@ -540,7 +683,7 @@ impl Authority {
         let mut matched = None;
         for grant in std::iter::once(&state.observers)
             .chain(&state.owners)
-            .chain(&state.agent)
+            .chain(&state.agents)
         {
             if bool::from(grant.digest.ct_eq(&presented)) {
                 matched = Some(grant.clone());
@@ -634,16 +777,23 @@ impl Drop for Writing {
 
 /// Only a primary actually installed on the GUI thread can sponsor a
 /// shared session. Management connections and idle standbys never count.
-pub struct Presence(Permit);
+pub struct Presence {
+    permit: Permit,
+    scoped_only: bool,
+}
 
 impl Drop for Presence {
     fn drop(&mut self) {
-        let permit = &self.0;
-        let last = if permit.0.channel == Channel::Native {
+        let permit = &self.permit;
+        let last = if self.scoped_only {
+            permit.0.grant.scoped.fetch_sub(1, Ordering::AcqRel);
+            false
+        } else if permit.0.channel == Channel::Native {
             permit.0.grant.native.fetch_sub(1, Ordering::AcqRel) == 1
         } else {
             permit.0.grant.watching.fetch_sub(1, Ordering::AcqRel) == 1
         };
+        permit.sync_presence();
         if last {
             permit.pause(PauseReason::Disconnected);
         }
@@ -656,6 +806,10 @@ impl Drop for Presence {
 pub struct Permit(Arc<Admission>, Option<Arc<Writing>>);
 
 impl Permit {
+    pub fn participant(&self) -> u32 {
+        self.0.grant.id
+    }
+
     pub fn access(&self) -> Access {
         let mut state = self.0.authority.0.lock();
         state.refresh();
@@ -682,13 +836,33 @@ impl Permit {
         } else {
             self.0.grant.watching.fetch_add(1, Ordering::AcqRel);
         }
-        Presence(self.clone())
+        self.sync_presence();
+        Presence {
+            permit: self.clone(),
+            scoped_only: false,
+        }
+    }
+
+    /// An older installed primary can move a pointer and appear online.
+    /// It cannot supervise a shared turn or keep one alive on its own.
+    pub fn scoped_presence(&self) -> Presence {
+        self.0.grant.scoped.fetch_add(1, Ordering::AcqRel);
+        self.sync_presence();
+        Presence {
+            permit: self.clone(),
+            scoped_only: true,
+        }
+    }
+
+    fn sync_presence(&self) {
+        let state = self.0.authority.0.lock();
+        self.0.grant.sync_presence(&state.operators);
     }
 
     pub fn pause(&self, reason: PauseReason) {
         let mut state = self.0.authority.0.lock();
         let grant = &self.0.grant;
-        if state.owner == Some(grant.id) || state.agent.as_ref().is_some_and(|g| g.id == grant.id) {
+        if state.owner == Some(grant.id) || state.agents.iter().any(|g| g.id == grant.id) {
             state.pause(reason);
         }
     }
@@ -728,7 +902,11 @@ impl Permit {
         Some(Writing {
             grant: grant.clone(),
             turn: state.turn.clone(),
-            revision: state.revision,
+            revision: if grant.role == Role::Agent {
+                state.turn_revision
+            } else {
+                state.revision
+            },
         })
     }
 
@@ -792,12 +970,19 @@ impl Permit {
             }
             state.retiring.clone()
         };
-        if let Some(old) = retiring {
-            let drained = old.drained.notified();
-            if old.pending() > 0 {
-                let _ = tokio::time::timeout(CLEANUP, drained).await;
-            }
-        }
+        wait_for_cleanup(retiring).await;
         authority.0.lock().command(grant, command)
     }
+}
+
+async fn wait_for_cleanup(retiring: Vec<Arc<Grant>>) {
+    let _ = tokio::time::timeout(CLEANUP, async {
+        for old in retiring {
+            let drained = old.drained.notified();
+            if old.pending() > 0 {
+                drained.await;
+            }
+        }
+    })
+    .await;
 }

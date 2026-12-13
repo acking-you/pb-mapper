@@ -128,6 +128,8 @@ pub const CAPABILITY_MANAGE: &str = "manage_control";
 pub const CAPABILITY_STILLS: &str = "jpeg_stills";
 /// A transient marker for agent input, independent of controlling viewers.
 pub const CAPABILITY_ACTIVITY: &str = "agent_activity";
+/// Separate positions for the operators of both GUI services.
+pub const CAPABILITY_OPERATORS: &str = "operator_cursors";
 /// Both ways: this end speaks remote lock-screen wake and password unlock.
 /// Only when both listed it may the viewer write `ViewerMessage::Unlock`, and
 /// only then does the host write `NoticeCode::UnlockFailed`.
@@ -524,6 +526,11 @@ pub enum HostMessage {
         generation: u64,
         activity: Option<crate::activity::Activity>,
     },
+    /// Latest bounded roster, only to an operator_cursors viewer.
+    Operators {
+        generation: u64,
+        view: Box<crate::access::OperatorView>,
+    },
     /// Another controlling viewer's pointer, in the display's physical pixels.
     /// Only when both ends listed `peer_cursors`.
     PeerCursor {
@@ -703,6 +710,25 @@ pub struct StateRecord {
 }
 
 impl StateRecord {
+    /// Coordinates cannot cross a display or secure desktop boundary.
+    pub fn filter_operators(&self, view: &mut crate::access::OperatorView) {
+        for member in &mut view.roster.operators {
+            if !matches!(
+                self.state,
+                SessionState::Streaming | SessionState::Connecting
+            ) || self.desktop != DesktopKind::Ordinary
+                || self.display.as_ref().is_none_or(|d| {
+                    member
+                        .position
+                        .is_some_and(|p| !p.on_display(d.id, d.width, d.height))
+                })
+            {
+                member.position = None;
+                member.activity = None;
+            }
+        }
+    }
+
     /// Reject stale coordinates on either side of the stream, including
     /// a delayed report from the previous controller of the same screen.
     pub fn accepts_activity(&self, activity: crate::activity::Activity) -> bool {

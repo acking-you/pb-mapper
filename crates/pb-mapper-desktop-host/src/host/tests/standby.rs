@@ -239,7 +239,17 @@ async fn a_standby_takes_no_slot_and_no_keyframe_until_it_takes_its_pairs_place(
         primary.last_state().is_some_and(|s| s.access.is_some()) && secondary.last_state().is_some()
     })
     .await;
-    let revision = primary.last_state().unwrap().access.unwrap().revision;
+    // This old primary speaks scoped_control only. It must still appear
+    // to newer observers as the connected owner of its reserved pointer.
+    let access = primary.last_state().unwrap().access.unwrap();
+    until(|| {
+        host.operators()
+            .operators
+            .iter()
+            .any(|m| m.participant == access.participant && m.connected)
+    })
+    .await;
+    let revision = access.revision;
     let receipt = pb_mapper_desktop_viewer::Viewer::manage(
         &client,
         &owner,

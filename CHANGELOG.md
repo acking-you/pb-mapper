@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Set a combined device control limit and separate human and agent limits. Issue and revoke individual agent grants. Rust and Node clients can read the same numbered participants and cursor positions across the native and desktop paths.
+
 - New native screenshots bind subsequent input to the observed display, foreground and window for up to 30 seconds, including single-agent sessions. Take a new picture after changing focus. Starting a shared turn stops the agent’s previous commands, jobs and port forwards.
 
 - Keep action receipts separate from follow-up screenshots. Rust, Node, MCP and REST callers can query an action ID without replaying it. HTTP clients must return their session header to reuse captures, elements and receipts.

@@ -166,6 +166,11 @@ fn tools() -> Vec<Tool> {
             schema(json!({}), &[]),
         ),
         tool(
+            "computer_operators",
+            "Actively read the limits, participant IDs and their last accepted GUI positions. Uses the native service or joins a stills session without requesting control. Use computer_session_state for a passive snapshot.",
+            schema(json!({}), &[]),
+        ),
+        tool(
             "action_result",
             "Read this session's receipt without sending input, reconnecting or extending idle time. A missing result is not permission to retry.",
             schema(

@@ -468,6 +468,12 @@ async fn bounded<T>(
 async fn execute(driver: &Driver, name: &str, arguments: Value) -> Result<Reply, Failure> {
     match name {
         "computer_session_state" => Ok(state_reply(&driver.session_state())),
+        "computer_operators" => {
+            let view = driver.operators().await?;
+            let value = json!(view);
+            let text = value.to_string();
+            Ok(Reply::new(value, text))
+        }
         "report_application" => {
             use pb_mapper_computer_agent::ApplicationState;
             let state = match arguments["state"].as_str() {

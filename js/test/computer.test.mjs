@@ -23,7 +23,7 @@ test.skipIf(!example)(
         stopped.then(() => { throw new Error("Gateway exited before listening"); }),
       ]);
       const sdk = new ComputerClient({ token, port: Number(port), timeoutMs: 10_000 });
-      const [{ id }] = await sdk.computers();
+      const [{ id }, { id: partner }] = await sdk.computers();
       expect((await sdk.sessionState(id)).state).toBe("idle");
       const shot = await sdk.call(id, "screenshot", { via: "desktop" });
       expect(shot.images[0].mime).toBe("image/jpeg");
@@ -40,6 +40,14 @@ test.skipIf(!example)(
       });
       expect((await sdk.actionResult(id, "pointer")).status).toBe("accepted");
       expect((await other.actionResult(id, "pointer")).status).toBe("stale_capture");
+      const one = await sdk.operators(id);
+      expect(one.roster.limits).toEqual({ total: 3, humans: 1, agents: 2 });
+      const two = await other.operators(partner);
+      expect(two.me).not.toBe(one.me);
+      expect(two.roster.operators.map((member) => member.participant)).toContain(one.me);
+      expect(two.roster.operators.find((member) => member.participant === one.me)?.position)
+        .toMatchObject({ x: 40, y: 50 });
+      expect((await other.sessionState(partner)).operators.me).toBe(two.me);
       await other.close();
       expect(clicked.result.tier).toBe("desktop");
       await sdk.reportApplication(id, "timeout");

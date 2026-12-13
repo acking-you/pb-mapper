@@ -38,6 +38,8 @@ pub struct HostOptions {
     pub access: Access,
     /// Whether a viewer may take control. Off by default: viewing only.
     pub allow_control: bool,
+    /// Distinct input identities, independent of the video room.
+    pub control_limits: pb_mapper_desktop_proto::access::ControlLimits,
     /// The registration's [`RegisterOptions::allow_direct`].
     pub allow_direct: bool,
     /// The registration's [`RegisterOptions::lan_first`]: probe a viewer's
@@ -60,6 +62,7 @@ impl HostOptions {
             display: DisplaySelection::default(),
             access: Access::default(),
             allow_control: false,
+            control_limits: Default::default(),
             allow_direct: register.allow_direct,
             lan_first: register.lan_first,
             lan_tcp: register.lan_tcp,

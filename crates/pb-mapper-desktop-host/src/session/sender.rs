@@ -84,6 +84,8 @@ pub(super) struct Sender<'a, W> {
     cursor: watch::Receiver<Option<CursorReport>>,
     peer_cursors: watch::Receiver<PeerCursorSnapshot>,
     activity: watch::Receiver<(u64, Option<pb_mapper_desktop_proto::activity::Sample>)>,
+    operators: watch::Receiver<u64>,
+    last_operators: Option<(u64, u64, u32, bool)>,
     last_activity: Option<u64>,
     next_activity: Instant,
     /// The engine state last written as `State`.
@@ -116,6 +118,8 @@ impl<'a, W: AsyncWrite + Unpin> Sender<'a, W> {
             cursor: session.shared.cursor.subscribe(),
             peer_cursors: session.shared.peer_cursors.subscribe(),
             activity: session.shared.policy.activity.subscribe(),
+            operators: session.shared.policy.operators.subscribe(),
+            last_operators: None,
             last_activity: None,
             next_activity: now,
             written: None,
@@ -203,8 +207,12 @@ impl<'a, W: AsyncWrite + Unpin> Sender<'a, W> {
         }
         // Paused: no cursor and no video, while probes, state and stats go on.
         if !self.session.shared.targets.paused.load(Ordering::Acquire) {
-            if self.session.shared.activity {
-                self.write_activity(now).await?;
+            if self.session.shared.activity || self.session.shared.operator_cursors {
+                if self.session.shared.operator_cursors {
+                    self.write_operators(now).await?;
+                } else {
+                    self.write_activity(now).await?;
+                }
                 if self.next_activity > now {
                     wake_at = wake_at.min(self.next_activity);
                 }
@@ -216,6 +224,8 @@ impl<'a, W: AsyncWrite + Unpin> Sender<'a, W> {
             if self.video().await? {
                 wake_at = wake_at.min(Instant::now() + CREDIT_RECHECK);
             }
+        } else {
+            self.last_operators = None;
         }
         Ok(wake_at)
     }
@@ -233,6 +243,8 @@ impl<'a, W: AsyncWrite + Unpin> Sender<'a, W> {
             () = session.credit_changed.notified() => {}
             _ = self.state.changed() => {}
             _ = self.cursor.changed(), if !paused => {}
+            _ = self.operators.changed(), if !paused && session.shared.operator_cursors
+                && Instant::now() >= self.next_activity => {}
             _ = self.activity.changed(), if !paused && session.shared.activity
                 && Instant::now() >= self.next_activity => {}
             _ = self.peer_cursors.wait_for(|snapshot| {
@@ -312,6 +324,46 @@ impl<'a, W: AsyncWrite + Unpin> Sender<'a, W> {
             sent.message = CONTROL_DENIED.into();
         }
         self.send(&HostMessage::State(sent), None).await
+    }
+
+    async fn write_operators(&mut self, now: Instant) -> Result<(), Abandoned> {
+        if now < self.next_activity {
+            return Ok(());
+        }
+        let Some(record) = &self.written else {
+            return Ok(());
+        };
+        // Do not publish a first, unpositioned copy of the roster
+        // while a newly attached slot is still waiting for geometry.
+        // Its sequence would mask the real positions in watch clients.
+        if record.state == crate::protocol::SessionState::Connecting && record.display.is_none() {
+            return Ok(());
+        }
+        let shared = &self.session.shared;
+        let participant = shared.participant.load(Ordering::Acquire);
+        let seq = *self.operators.borrow_and_update();
+        let generation = record.generation;
+        let ordinary = matches!(
+            record.state,
+            crate::protocol::SessionState::Streaming | crate::protocol::SessionState::Connecting
+        ) && record.display.is_some()
+            && record.desktop == crate::DesktopKind::Ordinary;
+        let key = (generation, seq, participant, ordinary);
+        if self.last_operators == Some(key) {
+            return Ok(());
+        }
+        self.last_operators = Some(key);
+        let roster = shared.policy.operators.roster();
+        let me = roster
+            .operators
+            .iter()
+            .find(|m| m.participant == participant)
+            .map(|m| m.participant);
+        let mut view = Box::new(pb_mapper_desktop_proto::access::OperatorView { me, roster });
+        record.filter_operators(&mut view);
+        self.next_activity = now + Duration::from_millis(33);
+        self.send(&HostMessage::Operators { generation, view }, None)
+            .await
     }
 
     // One coalesced marker per 33 ms during activity, with no periodic
@@ -431,7 +483,9 @@ impl<'a, W: AsyncWrite + Unpin> Sender<'a, W> {
             self.peer_cursor_seq[index] = entry.seq;
             // Slot reuse can coalesce an ordinary peer's hide with
             // a new agent move. Withdraw the cursor we actually sent.
-            let visible = entry.visible && !(entry.agent && self.session.shared.activity);
+            let visible = entry.visible
+                && !(entry.agent
+                    && (self.session.shared.activity || self.session.shared.operator_cursors));
             if !visible && !self.peer_visible[index] {
                 continue;
             }

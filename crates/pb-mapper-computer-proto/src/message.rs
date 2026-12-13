@@ -178,6 +178,8 @@ impl FailureKind {
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
     Info,
+    /// Read the host's current participant list without taking control.
+    Operators,
     Screenshot(ScreenshotRequest),
     Input(InputRequest),
     /// A write bound to the frame that supplied its coordinates.
@@ -211,6 +213,7 @@ impl Request {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Info => "info",
+            Self::Operators => "operators",
             Self::Screenshot(_) => "screenshot",
             Self::Input(_) | Self::InputAt { .. } => "input",
             Self::Windows(_) => "windows",

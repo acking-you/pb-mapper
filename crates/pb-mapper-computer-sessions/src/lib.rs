@@ -3,7 +3,7 @@
 use parking_lot::Mutex;
 use pb_mapper_client::sdk::{Connection, PathSnapshot, TunnelStatus};
 use pb_mapper_desktop_proto::{
-    access::{Access, Role},
+    access::{Access, OperatorView, Role},
     activity::{Activity, Sample},
 };
 use pb_mapper_desktop_viewer::Viewer;
@@ -89,7 +89,17 @@ pub struct Recovery {
 }
 
 #[derive(Clone, Debug, Serialize)]
+pub struct OperatorSnapshot {
+    pub observed_at: u64,
+    pub age_ms: u64,
+    pub source: Source,
+    #[serde(flatten)]
+    pub view: OperatorView,
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub struct SessionState {
+    pub operators: Option<OperatorSnapshot>,
     pub observed_at: u64,
     pub age_ms: u64,
     pub source: &'static str,
@@ -213,6 +223,7 @@ impl Entry {
 struct Book {
     native_activity: Option<Sample>,
     native_control: Option<(Access, Instant)>,
+    native_operators: Option<(OperatorView, Instant)>,
     entries: Vec<Entry>,
     history: VecDeque<Change>,
     seq: u64,
@@ -334,6 +345,11 @@ impl Sessions {
         self.0.lock().native_activity = activity.map(|a| Sample::received(a, Instant::now()));
     }
 
+    /// Latest explicit native roster read. Never retained in history.
+    pub fn native_operators(&self, view: Option<OperatorView>) {
+        self.0.lock().native_operators = view.map(|r| (r, Instant::now()));
+    }
+
     /// Only a paired agent can publish this snapshot.
     pub fn native_control(&self, access: Option<Access>) {
         self.0.lock().native_control = access
@@ -354,7 +370,32 @@ impl Sessions {
         if !participants.iter().any(|p| p.source == Source::AgentNative) {
             book.native_activity = None;
             book.native_control = None;
+            book.native_operators = None;
         }
+        let operators = book
+            .entries
+            .iter()
+            .filter_map(|entry| {
+                let Watch::Desktop(viewer) = &entry.watch else {
+                    return None;
+                };
+                let (view, at) = viewer.upgrade()?.operator_snapshot()?;
+                Some((view, at, entry.last.source))
+            })
+            .chain(book.native_operators.clone().map(|(mut view, at)| {
+                view.age(at, now);
+                (view, at, Source::AgentNative)
+            }))
+            .max_by_key(|(view, at, _)| (view.roster.seq, *at))
+            .map(|(view, at, source)| {
+                let age_ms = ms(now.saturating_duration_since(at));
+                OperatorSnapshot {
+                    observed_at: unix_ms().saturating_sub(age_ms),
+                    age_ms,
+                    source,
+                    view,
+                }
+            });
         let agent_control = book
             .entries
             .iter()
@@ -404,6 +445,7 @@ impl Sessions {
             observed_at: unix_ms(),
             age_ms: 0,
             recovery: None,
+            operators,
             agent_control,
             agent_activity,
             state: if connected { "connected" } else { "idle" },

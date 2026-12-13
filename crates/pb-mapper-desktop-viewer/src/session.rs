@@ -141,6 +141,7 @@ pub(super) async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
             | HostMessage::Video { .. }
             | HostMessage::Cursor { .. }
             | HostMessage::CursorShape(_)
+            | HostMessage::Operators { .. }
             | HostMessage::AgentActivity { .. }
             | HostMessage::PeerCursor { .. }
             | HostMessage::Probe { .. }
@@ -494,6 +495,7 @@ impl Reader<'_> {
             HostMessage::Video { .. }
             | HostMessage::Cursor { .. }
             | HostMessage::CursorShape(_)
+            | HostMessage::Operators { .. }
             | HostMessage::AgentActivity { .. }
             | HostMessage::PeerCursor { .. } => {
                 return Err(Ended::protocol("a picture or pointer on a standby"));
@@ -525,6 +527,7 @@ impl Reader<'_> {
             }
             HostMessage::State(_)
             | HostMessage::Cursor { .. }
+            | HostMessage::Operators { .. }
             | HostMessage::AgentActivity { .. }
             | HostMessage::PeerCursor { .. }
             | HostMessage::Probe { .. }
@@ -700,6 +703,22 @@ impl Reader<'_> {
                 let mut cursor = self.shared.cursor.lock();
                 if cursor.slot == Some(record.id) {
                     cursor.shape = number;
+                }
+            }
+            HostMessage::Operators {
+                generation,
+                mut view,
+            } => {
+                let mut state = self.shared.state.lock();
+                if !state.listed(crate::protocol::CAPABILITY_OPERATORS) || !view.valid() {
+                    return Err(Ended::protocol("unexpected or invalid operator cursors"));
+                }
+                if generation == self.generation
+                    && !state.paused
+                    && let Some(host) = &state.host
+                {
+                    host.filter_operators(&mut view);
+                    state.operators = Some((generation, at, view));
                 }
             }
             HostMessage::AgentActivity {

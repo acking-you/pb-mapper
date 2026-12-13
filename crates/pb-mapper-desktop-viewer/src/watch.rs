@@ -28,6 +28,7 @@ impl Viewer {
 /// The same viewer status, what moves with every frame aside.
 fn same_viewer(a: &ViewerStatus, b: &ViewerStatus) -> bool {
     let ViewerStatus {
+        operators,
         agent_activity,
         room,
         access,
@@ -56,6 +57,22 @@ fn same_viewer(a: &ViewerStatus, b: &ViewerStatus) -> bool {
         stats: _,
     } = a;
     agent_activity.map(|a| a.seq) == b.agent_activity.map(|a| a.seq)
+        && match (operators, &b.operators) {
+            (Some(a), Some(b)) => {
+                a.me == b.me
+                    && a.roster.seq == b.roster.seq
+                    && a.roster
+                        .operators
+                        .iter()
+                        .map(|m| (m.participant, m.activity.map(|a| a.seq)))
+                        .eq(b
+                            .roster
+                            .operators
+                            .iter()
+                            .map(|m| (m.participant, m.activity.map(|a| a.seq))))
+            }
+            (a, b) => a.is_none() && b.is_none(),
+        }
         && *room == b.room
         && *access == b.access
         && *state == b.state

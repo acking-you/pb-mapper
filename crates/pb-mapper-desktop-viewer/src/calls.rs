@@ -14,6 +14,21 @@ impl Viewer {
         Some((state.host.as_ref()?.access?, state.host_at?))
     }
 
+    /// All participant numbers and their last accepted cursor positions.
+    /// Passive and local. None for older hosts and paused views.
+    pub fn operators(&self) -> Option<pb_mapper_desktop_proto::access::OperatorView> {
+        self.shared.state.lock().operators(Instant::now())
+    }
+
+    /// Roster and local delivery time. Does not extend a session.
+    pub fn operator_snapshot(
+        &self,
+    ) -> Option<(pb_mapper_desktop_proto::access::OperatorView, Instant)> {
+        let state = self.shared.state.lock();
+        let at = state.operator_snapshot()?.0;
+        Some((state.operators(Instant::now())?, at))
+    }
+
     /// The per-vsync view: no allocation, no waiting.
     pub fn view(&self) -> DesktopView {
         let now = Instant::now();
@@ -46,6 +61,7 @@ impl Viewer {
             }
         }
         DesktopView {
+            operator_seq: state.operator_snapshot().map(|(_, view)| view.roster.seq),
             agent_activity: state.activity(now),
             generation,
             presented_frame_id: current.map_or(0, |presented| presented.frame_id),
@@ -349,6 +365,7 @@ impl Viewer {
             }
             state.paused = true;
             state.activity = None;
+            state.operators = None;
             state.control_requested = false;
             self.shared.outbound.barrier(Barrier::Revoke);
         }

@@ -52,7 +52,7 @@ async fn display_modes_reach_only_a_viewer_that_listed_them() {
             vec![]
         };
         let session = Session::new(
-            Arc::new(Policy::new(true, Default::default())),
+            Arc::new(Policy::new(true, Default::default(), Default::default())),
             CancellationToken::new(),
             VideoCodec::H264,
             VideoLimits::for_viewer(60.0),
