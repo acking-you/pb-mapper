@@ -120,6 +120,7 @@ impl ViewerConfig {
     #[doc(hidden)]
     pub fn capabilities(&self) -> Vec<String> {
         let mut capabilities = vec![
+            crate::protocol::CAPABILITY_ROOM.to_owned(),
             CAPABILITY_ENCODER_DWELL.to_owned(),
             CAPABILITY_CURSOR_SEQUENCE.to_owned(),
             CAPABILITY_DISPLAY_MODE.to_owned(),

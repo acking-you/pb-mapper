@@ -122,6 +122,7 @@ fn strict_parsing() {
             reason: RejectReason::Busy,
         },
         HostMessage::State(StateRecord {
+            room: None,
             state: SessionState::CaptureUnavailable,
             reason: Some(StateReason::SecureDesktop),
             message: "secure desktop".into(),

@@ -1406,6 +1406,9 @@ class DesktopStore {
   /// Running for a second after control was asked for; no second request
   /// goes out meanwhile.
   Timer? _controlCooldown;
+  // An explicit retry can be queued while the previous refusal is still
+  // being displayed. Each new host decision advances the generation.
+  (int, String?)? _priorRefusal;
 
   /// A stop seen while hidden, acted on when the viewer is visible again.
   String? _stoppedWhileHidden;
@@ -1432,7 +1435,8 @@ class DesktopStore {
     _failure = null;
     _identityChanged = false;
     _stoppedWhileHidden = null;
-    _controlWanted = true;
+    // A new viewer joins as a spectator even on a share that permits control.
+    _controlWanted = false;
     _cancelControlCooldown();
     _quality.value = target.quality;
     if (!sameComputer) {
@@ -1562,7 +1566,7 @@ class DesktopStore {
   void _connectFailed(DesktopFailure failure) {
     if (failure.code == 'DECODER' && _fallBackFromH265()) return;
     switch (failure.code) {
-      case 'IO' || 'HOST_BUSY':
+      case 'IO' || 'HOST_BUSY' || 'ROOM_RESTARTING' || 'ROOM_FULL':
         _scheduleReconnect(failure);
       case 'IDENTITY_CHANGED':
         // The pinned identity is kept; only a deliberate new invitation
@@ -1788,9 +1792,14 @@ class DesktopStore {
         } else {
           _hasPicture = true;
         }
-        if (status.reason == 'input_failed') {
-          // The host's input failed: do not win control back by itself.
-          _controlWanted = false;
+        if (status.controlling ||
+            _priorRefusal != (status.generation, status.reason)) {
+          _priorRefusal = null;
+          if (!status.controlling &&
+              (status.reason == 'input_failed' ||
+                  status.reason == 'control_denied')) {
+            _controlWanted = false;
+          }
         }
         if (_phase() == DesktopPhase.live) {
           _resetRetries();
@@ -1816,7 +1825,7 @@ class DesktopStore {
   /// the user's ([setDisplayMode]), never sent again from here, even while
   /// the host has not yet shown it.
   void _reapplyFitLocal(DesktopViewerStatus status) {
-    if (!status.controlling) {
+    if (!_controlWanted || !status.controlling) {
       _fitLocalDue = true;
       return;
     }
@@ -1868,6 +1877,7 @@ class DesktopStore {
   void _cancelControlCooldown() {
     _controlCooldown?.cancel();
     _controlCooldown = null;
+    _priorRefusal = null;
   }
 
   /// At most once a second, while [stats] has listeners (D14).
@@ -1924,7 +1934,10 @@ class DesktopStore {
       failure: _failure,
       controlAllowed: status?.controlAllowed ?? false,
       controlWanted: _controlWanted,
-      controlling: (status?.controlling ?? false) && !_controlSuppressed,
+      controlling:
+          _controlWanted &&
+          (status?.controlling ?? false) &&
+          !_controlSuppressed,
       fresh: status?.fresh ?? false,
       secureDesktop: status?.secureDesktop ?? false,
       hasPicture: _hasPicture,
@@ -2759,6 +2772,10 @@ class DesktopStore {
   /// for once the picture is fresh; ending it is immediate and local first.
   void control(bool enabled) {
     if (_disposed || _target == null) return;
+    final current = _status;
+    _priorRefusal = enabled && current != null
+        ? (current.generation, current.reason)
+        : null;
     _controlWanted = enabled;
     _controlSuppressed = !enabled;
     if (!enabled) _invalidateInput();
@@ -2807,7 +2824,9 @@ class DesktopStore {
   /// needing a live video frame. Once unlocked, control is requested as soon
   /// as the first fresh frame arrives.
   bool unlockRemote(String password) {
-    if (_disposed || _media == null || password.isEmpty) return false;
+    if (_disposed || _media == null || !_controlWanted || password.isEmpty) {
+      return false;
+    }
     try {
       _api.unlock(password);
       _controlWanted = true;

@@ -14,6 +14,7 @@ mod displays;
 mod hold;
 mod modes;
 mod slots;
+mod stills;
 #[cfg(test)]
 mod tests;
 mod throughput;
@@ -431,6 +432,7 @@ struct Engine<B: Backend, K: Clock = Monotonic> {
     /// reads them.
     displays_due: Instant,
     video: Option<VideoSize>,
+    stills: stills::Stills,
     gop: u32,
     /// Why capture is unavailable, while it is.
     unavailable: Option<(StateReason, String)>,
@@ -508,6 +510,9 @@ impl<B: Backend, K: Clock> Engine<B, K> {
             let mut pace_fps: Option<u32> = None;
             for (_, cfg) in state.slots.iter().flatten() {
                 cfg.limits.validate()?;
+                if cfg.shared.stills {
+                    continue;
+                }
                 limits = Some(match limits {
                     None => cfg.limits,
                     Some(cur) => VideoLimits {
@@ -542,6 +547,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
             displays: None,
             displays_due: now,
             video: None,
+            stills: Default::default(),
             gop: 0,
             unavailable: None,
             streaming: false,
@@ -649,6 +655,9 @@ impl<B: Backend, K: Clock> Engine<B, K> {
         if self.fatal.is_none() {
             self.renew_leases(now);
             self.capture_step(self.clock.now());
+            if self.stills.subscribed && self.fatal.is_none() {
+                self.capture_stills(self.clock.now());
+            }
         }
         // Only a live capture may execute input queued during its backend call.
         if self.fatal.is_none() {
@@ -701,6 +710,9 @@ impl<B: Backend, K: Clock> Engine<B, K> {
     /// on a wake.
     fn deadline(&self, now: Instant) -> Instant {
         let mut deadline = now + CONTEXT_CHECK_INTERVAL;
+        if let Some(due) = self.stills.due {
+            deadline = deadline.min(due);
+        }
         for slot in self.slots.iter().flatten() {
             if let Some(until) = slot.hold.until {
                 deadline = deadline.min(until);

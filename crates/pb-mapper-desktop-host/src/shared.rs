@@ -51,6 +51,11 @@ impl Policy {
 pub(crate) struct SessionShared {
     /// Session start, for the host status's `since_ms`.
     pub epoch: Instant,
+    pub offered: crate::protocol::Codecs,
+    pub room_info: bool,
+    pub stills: bool,
+    /// Latest requested JPEG. Thread C keeps the last one it served.
+    pub still_request: AtomicU64,
     /// This viewer's slot in the shared room.
     pub slot: PeerSlot,
     pub cancel: CancellationToken,
@@ -74,6 +79,30 @@ pub(crate) struct SessionShared {
     /// Wakes C's waiter.
     pub wake: Wake,
 }
+/// Describe the common video decoders separately from the still subscribers.
+pub(crate) fn room_info<'a>(
+    sessions: impl Iterator<Item = &'a SessionShared>,
+    codec: crate::VideoCodec,
+    offered: crate::protocol::Codecs,
+    stills: bool,
+) -> crate::protocol::RoomInfo {
+    let mut seats_free = MAX_VIEWERS as u8;
+    let common = sessions
+        .filter(|session| {
+            seats_free = seats_free.saturating_sub(1);
+            !session.stills
+        })
+        .map(|session| session.offered)
+        .reduce(crate::protocol::Codecs::intersect);
+    crate::protocol::RoomInfo {
+        video: common.map(|_| codec),
+        common,
+        offered,
+        seats_free,
+        stills,
+    }
+}
+
 impl SessionShared {
     #[cfg(test)]
     pub fn new(policy: Arc<Policy>, cancel: CancellationToken, targets: Targets) -> Self {
@@ -100,6 +129,10 @@ impl SessionShared {
         let control_allowed = policy.allowed();
         Self {
             epoch: Instant::now(),
+            offered: Default::default(),
+            room_info: false,
+            stills: false,
+            still_request: AtomicU64::new(0),
             slot,
             cancel,
             policy,
@@ -187,6 +220,7 @@ impl EngineState {
     pub fn connecting(control_allowed: bool) -> Self {
         Self {
             record: StateRecord {
+                room: None,
                 state: SessionState::Connecting,
                 reason: None,
                 message: String::new(),

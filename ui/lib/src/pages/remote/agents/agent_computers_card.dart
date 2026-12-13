@@ -265,6 +265,24 @@ class _ComputerRow extends StatelessWidget {
     }
   }
 
+  Future<void> _legacy(BuildContext context) async {
+    final l10n = context.l10n;
+    final yes = await confirmDestructive(
+      context,
+      title: l10n.agentsLegacyTitle(computer.name),
+      body: l10n.agentsLegacyWarning,
+      action: l10n.agentsLegacyAction,
+    );
+    if (!yes || !context.mounted) return;
+    try {
+      await store.legacyVideo(computer.id);
+    } catch (error) {
+      if (context.mounted) {
+        showAgentFailure(context, l10n.agentsTestFailed(computer.name), error);
+      }
+    }
+  }
+
   Future<void> _preview(BuildContext context) async {
     final l10n = context.l10n;
     final c = computer;
@@ -405,6 +423,16 @@ class _ComputerRow extends StatelessWidget {
               Padding(
                 padding: const EdgeInsetsDirectional.only(start: 54, top: 10),
                 child: actions,
+              ),
+            if (check?.desktop.code == 'LEGACY_VIDEO')
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TextButton(
+                  onPressed: checking
+                      ? null
+                      : () => unawaited(_legacy(context)),
+                  child: Text(l10n.agentsLegacyAction),
+                ),
               ),
             if (check != null)
               Padding(

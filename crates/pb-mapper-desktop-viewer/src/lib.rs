@@ -135,7 +135,36 @@ impl Viewer {
         options: ConnectOptions,
         config: ViewerConfig,
     ) -> std::result::Result<Self, ConnectError> {
-        let base = (options.path == PathPolicy::Auto).then(|| PlanBase {
+        Self::connect_mode(client, invitation, options, config, false).await
+    }
+
+    /// Subscribe to JPEG stills without constraining the video room.
+    /// Older hosts reject the empty list of video codecs before they can
+    /// renegotiate a live room. A legacy JPEG stream requires explicit consent.
+    pub async fn connect_stills(
+        client: &Client,
+        invitation: &Invitation,
+        options: ConnectOptions,
+    ) -> std::result::Result<Self, ConnectError> {
+        Self::connect_mode(
+            client,
+            invitation,
+            options,
+            ViewerConfig::new(vec![VideoCodec::Jpeg]),
+            true,
+        )
+        .await
+    }
+
+    async fn connect_mode(
+        client: &Client,
+        invitation: &Invitation,
+        options: ConnectOptions,
+        config: ViewerConfig,
+        stills: bool,
+    ) -> std::result::Result<Self, ConnectError> {
+        let base = (stills || options.path == PathPolicy::Auto).then(|| PlanBase {
+            stills,
             client: client.clone(),
             invitation: invitation.clone(),
             options,
@@ -156,6 +185,7 @@ impl Viewer {
         hooks: standby::Hooks,
     ) -> std::result::Result<Self, ConnectError> {
         let base = PlanBase {
+            stills: false,
             client: client.clone(),
             invitation: invitation.clone(),
             options,
@@ -243,7 +273,8 @@ impl Viewer {
     where
         S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
     {
-        let accepted = handshake(&mut stream, token, &config, None).await?;
+        let stills = base.as_ref().is_some_and(|plan| plan.stills);
+        let accepted = handshake(&mut stream, token, &config, None, stills).await?;
         let plan = Plan::new(base, &accepted);
         tracing::info!(
             target: "pb_mapper_desktop::session",

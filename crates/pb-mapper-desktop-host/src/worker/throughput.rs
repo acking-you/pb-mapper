@@ -372,7 +372,12 @@ impl<B: Backend, K: Clock> Engine<B, K> {
         }
         let mut asked: Option<u32> = None;
         let mut floor = 1;
-        for slot in self.slots.iter().flatten().filter(|slot| !slot.paused) {
+        for slot in self
+            .slots
+            .iter()
+            .flatten()
+            .filter(|slot| !slot.paused && !slot.shared.stills)
+        {
             let targets = &slot.shared.targets;
             let pace = targets.pace_fps.load(Ordering::Acquire).max(1);
             asked = Some(asked.map_or(pace, |least| least.min(pace)));

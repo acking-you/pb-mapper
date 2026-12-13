@@ -46,6 +46,7 @@ pub enum ViewerState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ViewerReason {
+    StillUnsupported,
     SecureDesktop,
     HelperUnavailable,
     DisplayLost,
@@ -69,6 +70,7 @@ pub enum ViewerReason {
 impl From<StateReason> for ViewerReason {
     fn from(reason: StateReason) -> Self {
         match reason {
+            StateReason::StillUnsupported => Self::StillUnsupported,
             StateReason::SecureDesktop => Self::SecureDesktop,
             StateReason::HelperUnavailable => Self::HelperUnavailable,
             StateReason::CaptureFailed => Self::CaptureFailed,
@@ -96,6 +98,7 @@ impl From<StopReason> for ViewerReason {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct ViewerStatus {
+    pub room: Option<pb_mapper_desktop_proto::RoomInfo>,
     pub state: ViewerState,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stage: Option<ConnectStage>,

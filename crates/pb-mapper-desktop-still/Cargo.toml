@@ -1,0 +1,17 @@
+[package]
+name = "pb-mapper-desktop-still"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Bounded, on-demand screen capture for pb-mapper's desktop host"
+publish = ["crates-io"]
+
+[dependencies]
+pb-mapper-desktop-proto.workspace = true
+
+[lints]
+workspace = true

@@ -62,6 +62,11 @@ pub(crate) enum Request {
     // tagged unit variant, which would undo `deny_unknown_fields`.
     Context {},
     Capture {},
+    /// A negotiated still subscription. An empty successful reply means pending.
+    PollStill {
+        id: u64,
+        expected: DesktopContext,
+    },
     ConfigureVideo {
         limits: crate::VideoLimits,
         nominal_fps: u32,
@@ -138,6 +143,7 @@ impl Request {
             Self::Attach { .. }
             | Self::Context {}
             | Self::Capture {}
+            | Self::PollStill { .. }
             | Self::ConfigureVideo { .. }
             | Self::Video { .. }
             | Self::Stream { .. }
@@ -161,6 +167,7 @@ impl Request {
             | Self::Attach { .. }
             | Self::Context {}
             | Self::Capture {}
+            | Self::PollStill { .. }
             | Self::ConfigureVideo { .. }
             | Self::Video { .. }
             | Self::Presented { .. }
@@ -178,6 +185,7 @@ impl Request {
     pub(crate) fn observes_cursor(&self) -> bool {
         match self {
             Self::Context {} | Self::Capture {} | Self::CursorShape {} => true,
+            Self::PollStill { .. } => false,
             Self::Start { .. }
             | Self::Attach { .. }
             | Self::ConfigureVideo { .. }

@@ -42,6 +42,22 @@ impl SckStill {
 }
 
 impl StillCapture for SckStill {
+    fn independent(&self) -> impl FnOnce() -> Option<Self> + Send + 'static {
+        || Some(Self::default())
+    }
+    fn observe(&mut self, display: &Display) -> Result<Vec<u8>> {
+        let check = || match super::desktop::on_console()? {
+            pb_mapper_desktop_proto::DesktopKind::Ordinary => Ok(()),
+            _ => Err(std::io::Error::from(BackendError::new(
+                FailureKind::SecureDesktop,
+                "screen is locked",
+            ))),
+        };
+        check()?;
+        let jpeg = self.jpeg(display)?;
+        check()?;
+        Ok(jpeg)
+    }
     /// In an autorelease pool of its own, which thread C lacks.
     fn jpeg(&mut self, display: &Display) -> Result<Vec<u8>> {
         objc2::rc::autoreleasepool(|_| self.screenshot(display))

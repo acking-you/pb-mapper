@@ -456,6 +456,9 @@ impl CursorSource for SynCursor {
 
 pub(crate) struct SynStill;
 impl StillCapture for SynStill {
+    fn independent(&self) -> impl FnOnce() -> Option<Self> + Send + 'static {
+        || Some(Self)
+    }
     fn jpeg(&mut self, _: &Display) -> Result<Vec<u8>> {
         Ok(vec![0xff, 0xd8, 0xff, 0xd9])
     }

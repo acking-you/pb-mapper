@@ -438,6 +438,9 @@ abstract interface class ComputerUseApi {
   Future<ComputerUseStatus> computerUseRemove(String id);
   Future<ComputerUseStatus> computerUseRename(String id, String name);
 
+  /// A single JPEG video session, following explicit local confirmation.
+  Future<ComputerUseStatus> computerUseLegacyVideo(String id);
+
   /// Tries each way to the computer [id].
   Future<ComputerUseCheck> computerUseCheck(String id);
 
@@ -504,6 +507,10 @@ mixin ComputerUseCalls implements ComputerUseApi {
   @override
   Future<ComputerUseStatus> computerUseRename(String id, String name) =>
       _status('computer_use_rename', {'id': id, 'name': name});
+
+  @override
+  Future<ComputerUseStatus> computerUseLegacyVideo(String id) =>
+      _status('computer_use_legacy_video', {'id': id});
 
   @override
   Future<ComputerUseCheck> computerUseCheck(String id) async =>

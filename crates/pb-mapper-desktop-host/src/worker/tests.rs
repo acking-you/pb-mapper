@@ -28,6 +28,7 @@ impl Clock for Manual {
 struct Log {
     inputs: Vec<Input>,
     releases: u32,
+    stills: u32,
     /// Desktop reads, by context checks and the injection boundary.
     contexts: u32,
 }
@@ -63,6 +64,10 @@ impl Backend for Fake {
             generation: 1,
             desktop: crate::DesktopKind::Ordinary,
         })
+    }
+    fn capture(&mut self) -> Result<Vec<u8>> {
+        self.log.lock().stills += 1;
+        Ok(vec![1; 64])
     }
     /// Each unit comes out in the call that submits it.
     fn capture_video(
@@ -212,3 +217,54 @@ impl Harness {
 }
 
 mod control;
+
+/// A single capture supplies every pending observer, independently of
+/// the video. A slow observer only keeps the latest response.
+#[test]
+fn simultaneous_observers_share_one_picture() {
+    let mut h = Harness::new(true, None);
+    let observers = [1, 2].map(|index| {
+        let mut shared = SessionShared::new(
+            h.shared.policy.clone(),
+            CancellationToken::new(),
+            Targets::new(1, 1_000, 1),
+        );
+        shared.stills = true;
+        shared.slot = PeerSlot::new(index).unwrap();
+        let shared = Arc::new(shared);
+        h.engine.room.set_slot(
+            shared.slot,
+            index as u64 + 1,
+            RoomSlotConfig {
+                shared: shared.clone(),
+                color: PeerColor::default(),
+                limits: LIMITS,
+                cursor_shapes: false,
+                peer_cursors: false,
+                display_switch: false,
+                succeeds: None,
+            },
+        );
+        shared
+    });
+    h.run(Duration::from_secs(2));
+    assert_eq!(h.fake.log.lock().stills, 0);
+    for session in &observers {
+        session.still_request.store(1, Ordering::Release);
+    }
+    h.run(Duration::from_millis(40));
+    assert_eq!(h.fake.log.lock().stills, 1);
+    assert_eq!(observers[0].outgoing.pop().unwrap().frame_id, 1);
+    for id in 2..=100 {
+        for session in &observers {
+            session.still_request.store(id, Ordering::Release);
+        }
+    }
+    h.run(Duration::from_millis(300));
+    assert_eq!(h.fake.log.lock().stills, 2);
+    for session in observers {
+        assert_eq!(session.outgoing.len(), 1);
+        assert_eq!(session.outgoing.pop().unwrap().frame_id, 100);
+    }
+    assert_eq!(h.engine.pace_fps, 60);
+}

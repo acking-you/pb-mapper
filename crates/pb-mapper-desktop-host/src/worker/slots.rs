@@ -19,6 +19,8 @@ pub(super) struct ViewerSlot {
     pub control_note: Option<(StateReason, String)>,
     /// A frame was produced for this slot since the last desktop change.
     pub streaming: bool,
+    pub still_served: u64,
+    pub still_error: Option<(StateReason, String)>,
     pub paused: bool,
     /// The last input sequence taken off the lane, applied or not.
     pub sequence: u64,
@@ -103,7 +105,9 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                 }
                 state.record.modes = self.modes.clone();
                 state.record.displays = self.displays.clone();
-                state.record.video = self.video;
+                if !cfg.shared.stills {
+                    state.record.video = self.video;
+                }
                 state.gop = self.gop;
                 state.capture_fps = self.stats.capture_fps;
                 state.encoder_dwell = self.stats.encoder_dwell;
@@ -126,6 +130,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                 // its viewer resumed it, costs the room no keyframe: its
                 // resume asks for one.
                 let paused = cfg.shared.targets.paused.load(Ordering::Acquire);
+                let starts_video = !paused && !cfg.shared.stills;
                 self.slots[idx] = Some(ViewerSlot {
                     conn_id,
                     slot: cfg.shared.slot,
@@ -138,6 +143,8 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                     state,
                     control_note: None,
                     streaming: false,
+                    still_served: 0,
+                    still_error: None,
                     paused,
                     sequence: 0,
                     cursor,
@@ -150,7 +157,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                     notice_serial: 0,
                     notice_until: None,
                 });
-                if !paused {
+                if starts_video {
                     self.keyframe = true;
                 }
             } else if carried {
@@ -165,6 +172,28 @@ impl<B: Backend, K: Clock> Engine<B, K> {
             .iter()
             .flatten()
             .any(|slot| !slot.paused && slot.cursor_shapes);
+        self.stills.subscribed = self.slots.iter().flatten().any(|s| s.shared.stills);
+        if !self.stills.subscribed {
+            self.stills.cancel();
+        }
+        let room = crate::shared::room_info(
+            self.slots.iter().flatten().map(|slot| slot.shared.as_ref()),
+            self.codec,
+            Default::default(),
+            false,
+        );
+        for slot in self
+            .slots
+            .iter_mut()
+            .flatten()
+            .filter(|slot| slot.shared.room_info)
+        {
+            slot.state.record.room = Some(crate::protocol::RoomInfo {
+                offered: slot.shared.offered,
+                stills: slot.shared.stills,
+                ..room
+            });
+        }
         if added_peer_reader {
             let snapshot = self.peer_cursors_local;
             self.room.peer_cursors.send_if_modified(|published| {
@@ -229,14 +258,19 @@ impl<B: Backend, K: Clock> Engine<B, K> {
         };
         slot.state.record.state = if slot.paused {
             SessionState::Paused
-        } else if self.unavailable.is_some() {
+        } else if self.unavailable.is_some() || slot.still_error.is_some() {
             SessionState::CaptureUnavailable
         } else if slot.streaming {
             SessionState::Streaming
         } else {
             SessionState::Connecting
         };
-        let (reason, message) = match self.unavailable.as_ref().or(slot.control_note.as_ref()) {
+        let (reason, message) = match self
+            .unavailable
+            .as_ref()
+            .or(slot.still_error.as_ref())
+            .or(slot.control_note.as_ref())
+        {
             Some((reason, message)) => (Some(*reason), message.as_str()),
             None => (None, ""),
         };

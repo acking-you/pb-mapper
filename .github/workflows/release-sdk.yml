@@ -207,6 +207,7 @@ jobs:
             crates/pb-mapper-desktop-proto \
             crates/pb-mapper-desktop-sps \
             crates/pb-mapper-desktop-codec \
+            crates/pb-mapper-desktop-still \
             crates/pb-mapper-desktop-qos \
             crates/pb-mapper-desktop-transport \
             crates/pb-mapper-android-bridge \

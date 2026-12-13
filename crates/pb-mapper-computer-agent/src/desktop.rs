@@ -11,7 +11,7 @@ use pb_mapper_desktop_proto::{
     Button, DesktopKind, Display, HostOs, Input, Invitation, Key, KeyframeReason, VideoCodec,
 };
 use pb_mapper_desktop_viewer::{
-    ConnectError, DesktopView, InputError, Pull, Viewer, ViewerConfig, ViewerState, ViewerStatus,
+    ConnectError, DesktopView, InputError, Pull, Viewer, ViewerState, ViewerStatus,
 };
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -28,6 +28,7 @@ pub(crate) struct Frame {
     pub width: u32,
     pub height: u32,
     pub at: Instant,
+    pub frame_id: u64,
     /// The session generation the picture belongs to.
     pub generation: u64,
 }
@@ -65,6 +66,12 @@ fn connect_failure(error: ConnectError) -> Failure {
     let kind = match error {
         ConnectError::IdentityChanged | ConnectError::Denied => FailureKind::PermissionDenied,
         ConnectError::Busy => FailureKind::Busy,
+        ConnectError::Room(failure) => match failure.reason {
+            pb_mapper_desktop_proto::AdmissionReason::RoomFull => FailureKind::RoomFull,
+            pb_mapper_desktop_proto::AdmissionReason::NoCommonCodec => FailureKind::NoCommonCodec,
+            pb_mapper_desktop_proto::AdmissionReason::RoomRestarting => FailureKind::RoomRestarting,
+            pb_mapper_desktop_proto::AdmissionReason::ControlDenied => FailureKind::ControlDenied,
+        },
         ConnectError::VersionMismatch => FailureKind::Unsupported,
         ConnectError::Transport(_) | ConnectError::Cancelled => FailureKind::Unreachable,
         ConnectError::InvalidRequest | ConnectError::Protocol(_) => FailureKind::Failed,
@@ -92,14 +99,32 @@ impl DesktopLink {
         invitation: &Invitation,
         options: ConnectOptions,
     ) -> Result<Self, Failure> {
+        let viewer = Viewer::connect_stills(client, invitation, options)
+            .await
+            .map_err(|error| if matches!(error, ConnectError::InvalidRequest) {
+                Failure::new(FailureKind::LegacyVideo,
+                    "this host declined on-demand stills. Upgrade it or open a single legacy video session from the app after checking for other viewers")
+            } else { connect_failure(error) })?;
+        Self::watch(viewer).await
+    }
+
+    pub(crate) async fn legacy(
+        client: &Client,
+        invitation: &Invitation,
+        options: ConnectOptions,
+    ) -> Result<Self, Failure> {
         let viewer = Viewer::connect(
             client,
             invitation,
             options,
-            ViewerConfig::new(vec![VideoCodec::Jpeg]),
+            pb_mapper_desktop_viewer::ViewerConfig::new(vec![VideoCodec::Jpeg]),
         )
         .await
         .map_err(connect_failure)?;
+        Self::watch(viewer).await
+    }
+
+    async fn watch(viewer: Viewer) -> Result<Self, Failure> {
         let consumer = viewer
             .video_sink()
             .attach()
@@ -117,16 +142,20 @@ impl DesktopLink {
                             // is fitted smaller, and its own header says how.
                             if unit.codec == VideoCodec::Jpeg
                                 && let Some((width, height)) = jpeg_size(&unit.bytes)
+                                && (1..=8192).contains(&width)
+                                && (1..=8192).contains(&height)
+                                && u64::from(width) * u64::from(height) <= 16_777_216
                             {
                                 *lock(&shared) = Some(Frame {
                                     bytes: unit.bytes.clone(),
                                     width,
                                     height,
                                     at: Instant::now(),
+                                    frame_id: unit.frame_id,
                                     generation: unit.generation,
                                 });
+                                consumer.presented(unit.generation, unit.frame_id);
                             }
-                            consumer.presented(unit.generation, unit.frame_id);
                         }
                         Pull::NeedCapacity(needed) => capacity = needed,
                         Pull::Timeout | Pull::Paused => {}
@@ -139,7 +168,16 @@ impl DesktopLink {
             viewer: Arc::new(viewer),
             latest,
         };
-        // Ready once the first picture is in, or the session says why not.
+        if link
+            .viewer
+            .status()
+            .capabilities
+            .iter()
+            .any(|c| c == pb_mapper_desktop_proto::protocol::CAPABILITY_STILLS)
+        {
+            return Ok(link);
+        }
+        // Legacy JPEG video starts without a request.
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(5)
             && lock(&link.latest).is_none()
@@ -164,6 +202,7 @@ impl DesktopLink {
             "state": format!("{:?}", status.state).to_lowercase(),
             "message": status.message,
             "control_allowed": status.control_allowed,
+            "room": status.room,
             "controlling": status.controlling,
             "display": status.display.map(|d| format!("{} {}x{}", d.name, d.width, d.height)),
             "host_os": status.host_os.map(|os| format!("{os:?}").to_lowercase()),
@@ -171,12 +210,14 @@ impl DesktopLink {
     }
 
     /// A picture taken after this call began, or the newest one when the
-    /// A picture taken after this call began, or the newest one when the
     /// screen sent nothing new within a moment, of the current generation
     /// either way; and what it shows.
     pub(crate) async fn picture(&self) -> Result<(Frame, Shown), Failure> {
         let asked = Instant::now();
-        self.viewer.request_keyframe(KeyframeReason::User);
+        let request = self.viewer.request_still();
+        if request.is_none() {
+            self.viewer.request_keyframe(KeyframeReason::User);
+        }
         let shown = |frame: Frame, status: &ViewerStatus| {
             let shown = Shown {
                 width: frame.width,
@@ -196,6 +237,7 @@ impl DesktopLink {
                 .filter(|frame| frame.generation == status.generation);
             if let Some(frame) = &current
                 && frame.at >= asked
+                && request.is_none_or(|id| frame.frame_id >= id)
             {
                 return Ok(shown(frame.clone(), &status));
             }
@@ -204,7 +246,8 @@ impl DesktopLink {
                 // session streams and it is recent: a capture that stopped
                 // (a lock screen, the secure desktop) must not be hidden
                 // behind the last picture before it.
-                if let Some(frame) = current
+                if request.is_none()
+                    && let Some(frame) = current
                     && status.state == ViewerState::Streaming
                     && frame.at.elapsed() < RECENT
                 {
@@ -214,7 +257,13 @@ impl DesktopLink {
                     || status.state == ViewerState::CaptureUnavailable
                 {
                     return Err(Failure::new(
-                        if status.state == ViewerState::CaptureUnavailable {
+                        if status.reason
+                            == Some(pb_mapper_desktop_viewer::ViewerReason::StillUnsupported)
+                        {
+                            FailureKind::Unsupported
+                        } else if status.reason
+                            == Some(pb_mapper_desktop_viewer::ViewerReason::SecureDesktop)
+                        {
                             FailureKind::SecureDesktop
                         } else {
                             FailureKind::Timeout
@@ -251,13 +300,24 @@ impl DesktopLink {
                 "the remote desktop is shared view-only: share it with control allowed",
             ));
         }
+        let generation = status.generation;
         self.viewer
             .request_control(true)
             .map_err(|e| Failure::failed(format!("cannot ask for control: {e}")))?;
         let asked = Instant::now();
         while asked.elapsed() < Duration::from_secs(5) {
-            if self.viewer.status().controlling {
+            let status = self.viewer.status();
+            if status.controlling {
                 return Ok(());
+            }
+            if (status.generation != generation
+                && status.reason == Some(pb_mapper_desktop_viewer::ViewerReason::ControlDenied))
+                || !status.control_allowed
+            {
+                return Err(Failure::new(
+                    FailureKind::ControlDenied,
+                    "the host refused desktop control",
+                ));
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -273,10 +333,12 @@ impl DesktopLink {
         &self,
         make: impl Fn(&DesktopView) -> Result<Vec<Input>, Failure>,
     ) -> Result<(), Failure> {
+        if !self.viewer.status().fresh {
+            self.picture().await?;
+        }
         self.control().await?;
         let deadline = Instant::now() + Duration::from_secs(6);
         let mut sent = 0;
-        let mut regained = false;
         loop {
             let view = self.viewer.view();
             let inputs = make(&view)?;
@@ -288,12 +350,8 @@ impl DesktopLink {
             }
             match self.viewer.input(view.generation, batch) {
                 Ok(()) => sent += batch.len(),
-                Err(InputError::NotFresh) if Instant::now() < deadline => {
-                    tokio::time::sleep(Duration::from_millis(30)).await;
-                }
-                Err(InputError::NotControlling | InputError::Congestion) if !regained => {
-                    regained = true;
-                    self.control().await?;
+                Err(InputError::NotFresh) if sent == 0 && Instant::now() < deadline => {
+                    self.picture().await?;
                 }
                 Err(error) => return Err(input_failure(error)),
             }

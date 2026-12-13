@@ -450,7 +450,19 @@ pub fn no_modes() -> std::io::Error {
     BackendError::new(FailureKind::Unsupported, "display modes").into()
 }
 
-pub trait StillCapture: Sized {
+pub trait StillCapture: Sized + 'static {
+    /// Construct an independent ordinary-desktop source on its own
+    /// thread. Default to unavailable if it would block or reconfigure
+    /// the video encoder. Never pass an input or display-mode grant.
+    fn independent(&self) -> impl FnOnce() -> Option<Self> + Send + 'static {
+        || None
+    }
+    /// A screen observation on the independent source. The host checks
+    /// display generation and desktop on both sides of this call.
+    fn observe(&mut self, display: &Display) -> Result<Vec<u8>> {
+        self.jpeg(display)
+    }
+
     fn jpeg(&mut self, display: &Display) -> Result<Vec<u8>>;
 }
 

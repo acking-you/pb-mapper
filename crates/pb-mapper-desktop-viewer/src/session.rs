@@ -77,13 +77,24 @@ pub(super) async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
     token: String,
     config: &ViewerConfig,
     standby_for: Option<String>,
+    stills: bool,
 ) -> std::result::Result<Accepted, ConnectError> {
+    let mut capabilities = config.capabilities();
+    if stills {
+        capabilities.push(crate::protocol::CAPABILITY_STILLS.to_owned());
+    }
     let authenticate = ViewerMessage::Authenticate {
         token,
-        codecs: config.wire_codecs(),
+        // A legacy host must reject the request before selecting a video
+        // codec. Otherwise its JPEG downgrade could evict a live viewer.
+        codecs: if stills {
+            Vec::new()
+        } else {
+            config.wire_codecs()
+        },
         limits: config.limits,
         quality: config.quality,
-        capabilities: config.capabilities(),
+        capabilities,
         standby_for,
     };
     wire::write_message(stream, &authenticate, None)
@@ -99,7 +110,14 @@ pub(super) async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
             ..
         })) => {
             // H.265 too: only a viewer that offered it may receive it.
-            if !config.codecs.contains(&codec) || !valid_capabilities(&capabilities) {
+            if !config.codecs.contains(&codec)
+                || !valid_capabilities(&capabilities)
+                || capabilities
+                    .iter()
+                    .any(|c| c == crate::protocol::CAPABILITY_STILLS)
+                    != stills
+                || (stills && codec != VideoCodec::Jpeg)
+            {
                 return Err(ConnectError::Protocol(
                     "the host accepted with a codec or capabilities this viewer did not offer"
                         .into(),
@@ -115,6 +133,7 @@ pub(super) async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
         Ok(Some(HostMessage::Rejected { reason })) => Err(match reason {
             RejectReason::Denied => ConnectError::Denied,
             RejectReason::Busy => ConnectError::Busy,
+            RejectReason::Room(failure) => ConnectError::Room(failure),
             RejectReason::InvalidRequest => ConnectError::InvalidRequest,
         }),
         Ok(Some(
@@ -848,7 +867,7 @@ impl Writer<'_> {
             let state = self.shared.state.lock();
             (
                 state.route == Some(Route::Direct),
-                state.streaming(),
+                state.streaming() && !state.listed(crate::protocol::CAPABILITY_STILLS),
                 state.quality,
             )
         };

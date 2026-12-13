@@ -293,6 +293,15 @@ class ComputerUseStore extends ChangeNotifier {
     return _write('computers', key, () => api.computerUseRename(id, name));
   }
 
+  Future<void> legacyVideo(String id) async {
+    await _write('computers', (
+      'check',
+      id,
+    ), () => api.computerUseLegacyVideo(id));
+    _checks.remove(id);
+    if (!_disposed) notifyListeners();
+  }
+
   /// Tries each way agents have to the computer [id], and keeps what it
   /// found for its row.
   Future<ComputerUseCheck> check(String id) =>

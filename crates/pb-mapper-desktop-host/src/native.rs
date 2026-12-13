@@ -39,6 +39,7 @@ pub(crate) struct PlatformBackend<P: Platform> {
     /// When the picture the last capture submitted was presented, if it
     /// was a new one its source dated.
     submitted_picture: Option<Presented>,
+    stills: pb_mapper_desktop_still::Worker,
     parts: Parts<P>,
     grant: Arc<P::Grant>,
     held: Held,
@@ -83,6 +84,7 @@ impl<P: Platform> PlatformBackend<P> {
             video: None,
             submitted_video: true,
             submitted_picture: None,
+            stills: Default::default(),
             parts,
             grant,
             held: Held::default(),
@@ -226,6 +228,39 @@ impl<P: Platform> Backend for PlatformBackend<P> {
     fn capture_consistent(&mut self, expected: &DesktopContext) -> Result<Vec<u8>> {
         capture_checked(self, expected, |this| this.still(&expected.display))
     }
+    fn poll_still(&mut self, id: u64, expected: &DesktopContext) -> Result<Option<Vec<u8>>> {
+        let _scope = self.parts.desktop.scope();
+        if expected.desktop != DesktopKind::Ordinary {
+            return Err(
+                BackendError::new(FailureKind::SecureDesktop, "ordinary desktop required").into(),
+            );
+        }
+        if !self.verify(expected, false)? {
+            return Err(error("desktop changed before taking a still"));
+        }
+        let source = &self.parts.still;
+        let result = self
+            .stills
+            .poll(
+                id,
+                expected,
+                || source.independent(),
+                |still, display| still.observe(display),
+            )
+            .map_err(|failure| {
+                if failure.kind() == std::io::ErrorKind::Unsupported {
+                    BackendError::new(FailureKind::Unsupported, "independent stills unavailable")
+                        .into()
+                } else {
+                    failure
+                }
+            })?;
+        if result.is_some() && !self.verify(expected, false)? {
+            return Err(error("desktop changed while taking a still"));
+        }
+        Ok(result)
+    }
+
     fn capture_video(
         &mut self,
         expected: &DesktopContext,
@@ -645,6 +680,9 @@ impl Backend for NativeBackend {
     }
     fn capture_consistent(&mut self, expected: &DesktopContext) -> Result<Vec<u8>> {
         self.0.capture_consistent(expected)
+    }
+    fn poll_still(&mut self, id: u64, expected: &DesktopContext) -> Result<Option<Vec<u8>>> {
+        self.0.poll_still(id, expected)
     }
     fn capture_video(
         &mut self,

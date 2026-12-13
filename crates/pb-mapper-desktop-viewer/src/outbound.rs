@@ -139,6 +139,7 @@ struct Slots {
     /// The newest request, and the seq it follows while predicted frames
     /// are thrown away.
     keyframe: Option<(KeyframeReason, Option<u64>)>,
+    still: Option<u64>,
     fps_cap: Option<u32>,
     quality: Option<QualityPreset>,
     route: Option<Route>,
@@ -184,6 +185,7 @@ pub(crate) struct Outbound {
     /// that takes another's place goes on from where it stood: the host
     /// counts nothing below it.
     sequence: AtomicU64,
+    still_id: AtomicU64,
     /// A standby's `Resume`, which promotes it: written before anything else.
     promote: AtomicBool,
 }
@@ -201,6 +203,7 @@ impl Outbound {
             notify: tokio::sync::Notify::new(),
             inputs: parking_lot::Mutex::default(),
             sequence: AtomicU64::new(1),
+            still_id: AtomicU64::new(1),
             promote: AtomicBool::new(false),
         }
     }
@@ -302,6 +305,14 @@ impl Outbound {
     /// last seq read, for a host that reads it. A request that replaces one
     /// not yet written keeps its seq when it names none: the frames are still
     /// of no use.
+    pub fn still(&self) -> u64 {
+        let mut slots = self.slots.lock();
+        let id = self.still_id.fetch_add(1, Ordering::Relaxed);
+        slots.still = Some(id);
+        drop(slots);
+        self.wake();
+        id
+    }
     pub fn keyframe(&self, reason: KeyframeReason, discarding: bool) {
         self.update(|slots| {
             let after = (slots.keyframe_seq && discarding).then_some(slots.read_seq);
@@ -511,6 +522,9 @@ impl Outbound {
                     return Next::Send(presented_message(presented));
                 }
             }
+        }
+        if let Some(request) = slots.still.take() {
+            return Next::Send(ViewerMessage::Still { request });
         }
         if let Some((reason, after_seq)) = slots.keyframe.take() {
             return Next::Send(ViewerMessage::Keyframe { reason, after_seq });

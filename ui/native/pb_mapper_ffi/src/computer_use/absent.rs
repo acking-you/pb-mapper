@@ -26,6 +26,7 @@ pub(super) async fn call(_: &PbMapperHandle, request: Request) -> Result<Value, 
         | Request::AddSession { .. }
         | Request::Remove { .. }
         | Request::Rename { .. }
+        | Request::LegacyVideo { .. }
         | Request::Check { .. }
         | Request::Preview { .. } => Err(CtlError::unsupported(
             "computer use runs in the desktop app on macOS, Windows and Linux",

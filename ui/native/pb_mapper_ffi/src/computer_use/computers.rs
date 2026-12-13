@@ -114,6 +114,11 @@ fn code_for(kind: FailureKind) -> ErrorCode {
         FailureKind::InvalidRequest | FailureKind::Stale => ErrorCode::InvalidArgument,
         FailureKind::NotFound => ErrorCode::NotFound,
         FailureKind::Unsupported => ErrorCode::Unsupported,
+        FailureKind::RoomFull => ErrorCode::RoomFull,
+        FailureKind::NoCommonCodec => ErrorCode::NoCommonCodec,
+        FailureKind::RoomRestarting => ErrorCode::RoomRestarting,
+        FailureKind::ControlDenied => ErrorCode::ControlDenied,
+        FailureKind::LegacyVideo => ErrorCode::LegacyVideo,
         FailureKind::PermissionDenied | FailureKind::Disabled | FailureKind::SecureDesktop => {
             ErrorCode::AccessDenied
         }
@@ -155,6 +160,19 @@ pub(super) async fn check(handle: &PbMapperHandle, id: &str) -> Result<Value, Ct
         .await
         .map_err(failure_error)?;
     Ok(check_json(&check))
+}
+
+/// A local operator opted into a single legacy stream. Checks, previews
+/// and the agent gateway must never opt into a disruptive renegotiation.
+pub(super) async fn legacy_video(handle: &PbMapperHandle, id: &str) -> Result<(), CtlError> {
+    sync_relay(handle).await;
+    refresh(handle).await;
+    let driver = handle
+        .computer_use
+        .fleet
+        .driver(id)
+        .map_err(failure_error)?;
+    driver.open_legacy_video().await.map_err(failure_error)
 }
 
 /// `computer_use_preview`: a small picture of computer `id`'s screen.

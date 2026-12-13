@@ -130,6 +130,12 @@ pub enum FailureKind {
     /// The computer did not answer: the agent's own verdict, never sent by a
     /// host.
     Unreachable,
+    /// Local desktop admission results, never required on the computer wire.
+    RoomFull,
+    NoCommonCodec,
+    RoomRestarting,
+    ControlDenied,
+    LegacyVideo,
     #[serde(other)]
     Unknown,
 }
@@ -148,6 +154,11 @@ impl FailureKind {
             Self::Busy => "busy",
             Self::Failed => "failed",
             Self::Unreachable => "unreachable",
+            Self::RoomFull => "room_full",
+            Self::NoCommonCodec => "no_common_codec",
+            Self::RoomRestarting => "room_restarting",
+            Self::ControlDenied => "control_denied",
+            Self::LegacyVideo => "legacy_video",
             Self::Unknown => "unknown",
         }
     }
