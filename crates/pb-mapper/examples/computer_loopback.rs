@@ -23,6 +23,12 @@ use tokio::time::timeout;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
+    let gateway_requested = std::env::args().any(|arg| arg == "--gateway");
+    if gateway_requested && !cfg!(feature = "computer-gateway") {
+        return Err(
+            "--gateway requires building computer_loopback with --features computer-gateway".into(),
+        );
+    }
     let relay = LocalRelay::start("computer-loopback").await?;
     let client = relay.client()?;
     let via_relay = || ConnectOptions {
@@ -57,7 +63,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     })?;
     let (number, agent) = host.issue_numbered(Role::Agent)?;
     #[cfg(feature = "computer-gateway")]
-    if std::env::args().any(|arg| arg == "--gateway") {
+    if gateway_requested {
         use pb_mapper::computer::{
             Fleet, Reach,
             fleet::Source,

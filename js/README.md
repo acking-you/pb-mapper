@@ -339,8 +339,20 @@ legitimate quiet periods, or use application heartbeats.
 
 ## Building from source
 
+Run these commands from the repository root for the native tunnel tests
+and the synthetic two-agent gateway test.
+
 ```bash
-bun install
-bun run build:release   # LTO + strip
-bun test                # e2e (needs `cargo build --bin pb-mapper`)
+cargo build --locked --bin pb-mapper
+cargo build --locked -p pb-mapper --features computer-gateway --example computer_loopback
+export PB_MAPPER_BIN="$PWD/target/debug/pb-mapper"
+export PB_MAPPER_COMPUTER_EXAMPLE="$PWD/target/debug/examples/computer_loopback"
+cd js
+bun install --frozen-lockfile
+bun run build:release
+bun test
 ```
+
+On Windows, include `.exe` in both binary paths. Rebuild the gateway
+example if the same target directory was last used to run the example
+with only `computer-use`. Cargo writes both builds to the same path.
