@@ -32,3 +32,26 @@ now tracks the first picture of each uninterrupted foreground interval.
 The counts measure scheduling with synthetic frames. They do not measure
 GPU readback, hardware encoding, a physical Windows desktop or a wide
 area network. The allocation totals include both viewers and the relay.
+
+## Independent operator cursors
+
+The same release command and synthetic setup measured the roster change
+[before](operators-before.txt) and [after](operators-after.txt). Both
+controllers in the two-viewer run send moves every 4 ms. A new viewer
+also receives a coalesced roster, including the latest position for
+each controller, up to once every 33 ms.
+
+| Case | Before, units/s | After, units/s | Before, inputs/s | After, inputs/s |
+| --- | ---: | ---: | ---: | ---: |
+| Video | 60.0 | 60.0 | 0.0 | 0.0 |
+| Video and pointer | 60.0 | 60.0 | 249.2 | 249.9 |
+| Idle observer | 60.0 | 60.0 | 249.9 | 249.9 |
+| Requested stills | 60.0 | 60.0 | 247.1 | 250.1 |
+| Two controllers | 60.0 | 60.0 | 499.0 | 499.5 |
+| Shared input | 59.8 | 60.0 | 248.6 | 249.7 |
+
+Each run delivered ten of ten requested stills, made none for an idle
+observer and paused the agent on owner input. The additional roster
+costs processing. Across the entire two-controller harness, allocations
+rose from 166.73 to 194.65 per video unit. These are single runs on
+one machine. Small differences in throughput are within run-to-run noise.

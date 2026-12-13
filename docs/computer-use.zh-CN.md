@@ -155,7 +155,7 @@ SDK 使用 `HostIdentity::generate_paired()`、`Host::issue_invitation` 和
 - `operator_cursors` 经双方协商后发送最新快照。每个编号有独立的位置和动作。
   动作在 2.4 秒后消失，位置保留到断开、撤销、清空或切换画面。仅展示当前显示器的
   有效位置。旧端仍按协商结果使用 `agent_activity` 或普通参与者指针。
-- `Viewer::operators()` 和 `Viewer::watch` 在本地读取；`Driver::operators().await`、
+- `Viewer::operators()` 和 `Viewer::watch` 在本地读取。`Driver::operators().await`、
   Node `client.operators(id)` 和 REST/MCP 工具 `computer_operators` 可主动连接。
   `me` 是自己的操控编号，`roster.operators` 包含所有操作者。被动快照
   `session_state.operators` 带采样时间和来源，原生快照仅在主动查询时更新。
