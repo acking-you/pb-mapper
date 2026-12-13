@@ -29,7 +29,9 @@ impl Backend for Screen {
 }
 
 async fn share(client: &Client, id: &str) -> (Computer, Host) {
-    let host = Host::builder(HostOptions::new(format!("desktop:{id}")))
+    let mut options = HostOptions::new(format!("desktop:{id}"));
+    options.allow_control = true;
+    let host = Host::builder(options)
         .backend(|| Ok(Screen))
         .start(client)
         .await
@@ -86,6 +88,13 @@ async fn saved_policy_restricts_only_its_own_agent_and_probes() {
         .await
         .unwrap();
     assert_eq!(first.status().viewer.unwrap().path, HostPath::Relay);
+    let active = fleet.session_state("first").unwrap();
+    assert_eq!(
+        active.participants[0].path.unwrap().direct.skipped,
+        Some("policy")
+    );
+    let direct = fleet.session_state("second").unwrap();
+    assert_eq!(direct.participants[0].path.unwrap().path, Some("direct"));
     assert!(fleet.check("first").await.unwrap().desktop.is_ok());
     assert_eq!(
         fleet.preview("first", 640).await.unwrap().tier,
@@ -114,4 +123,108 @@ async fn saved_policy_restricts_only_its_own_agent_and_probes() {
     fleet.close().await;
     first.stop().await.unwrap();
     second.stop().await.unwrap();
+}
+
+/// Each participant owns its decision, even when the next one shares a
+/// cooldown. Reading these decisions must never join or renew a session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn passive_observations_keep_the_human_and_agent_separate() {
+    use pb_mapper_client::sdk::FallbackReason;
+    use pb_mapper_desktop_viewer::{
+        VideoCodec, ViewerConfig,
+        test_support::{present, status_until},
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let relay = TestRelay::start("fleet-watch").await;
+    let client = Client::from_credential(relay.addr().to_string(), admin_credential(), true, None);
+    let fleet = Fleet::new();
+    let (computer, host) = share(&client, "watch").await;
+    fleet.replace(vec![computer]).await;
+    assert_eq!(fleet.session_state("watch").unwrap().state, "idle");
+    fleet
+        .set_relay(client.clone(), ConnectOptions::default())
+        .await;
+    let viewer = Arc::new(
+        Viewer::connect(
+            &client,
+            host.invitation(),
+            ConnectOptions::default(),
+            ViewerConfig::new(vec![VideoCodec::Jpeg]),
+        )
+        .await
+        .unwrap(),
+    );
+    let stop = Arc::new(AtomicBool::new(false));
+    let renderer = present(&viewer, stop.clone());
+    status_until(&viewer, |s| s.fresh && s.stats.network.active.is_some()).await;
+    viewer.request_control(true).unwrap();
+    status_until(&viewer, |s| s.controlling).await;
+    fleet.observe_viewer(client.credential_namespace(), host.invitation(), &viewer);
+    for _ in 0..100 {
+        let state = fleet.session_state("watch").unwrap();
+        assert_eq!(state.participants.len(), 1);
+        assert_eq!(state.state, "idle");
+    }
+    assert!(fleet.state().slots[0].driver.is_none());
+    let driver = fleet.driver("watch").unwrap();
+    driver
+        .screenshot(Default::default(), Via::Desktop)
+        .await
+        .unwrap();
+    let before = host.metrics().sessions;
+    let state = fleet.session_state("watch").unwrap();
+    assert_eq!(state.participants.len(), 2);
+    let human = state.participants[0].path.unwrap();
+    let agent = state.participants[1].path.unwrap();
+    assert_eq!(human.path, Some("relay"));
+    assert_eq!(human.direct.reason, Some(FallbackReason::NotOffered));
+    assert_eq!(agent.path, Some("relay"));
+    assert_ne!(human.attempt, agent.attempt);
+    assert_eq!(agent.direct.skipped, Some("cooldown"));
+    assert_eq!(agent.direct.origin, Some(human.attempt));
+    assert!(agent.direct.reason.is_none());
+    assert!(
+        agent
+            .direct
+            .retry_in_ms
+            .is_some_and(|ms| ms > 0 && ms <= 10_000)
+    );
+    let text = serde_json::to_string(&state).unwrap();
+    for private in [
+        "desktop:watch",
+        "127.0.0.1",
+        "synthetic",
+        &host.invitation().token_text(),
+    ] {
+        assert!(!text.contains(private));
+    }
+    for _ in 0..100 {
+        let state = fleet.session_state("watch").unwrap();
+        assert_eq!(state.participants.len(), 2);
+        assert_eq!(state.participants[0].path.unwrap().attempt, human.attempt);
+        assert_eq!(state.participants[1].path.unwrap().attempt, agent.attempt);
+    }
+    assert_eq!(host.metrics().sessions, before);
+    assert_eq!(host.status().viewers.len(), 2);
+    assert!(viewer.status().controlling);
+    fleet.release_idle(Duration::ZERO).await;
+    assert_eq!(fleet.session_state("watch").unwrap().participants.len(), 1);
+    viewer.stop().await.unwrap();
+    stop.store(true, Ordering::Release);
+    renderer.join().unwrap();
+    driver
+        .screenshot(Default::default(), Via::Desktop)
+        .await
+        .unwrap();
+    let again = fleet.session_state("watch").unwrap();
+    assert_eq!(again.participants.len(), 1);
+    assert_ne!(again.participants[0].path.unwrap().attempt, agent.attempt);
+    assert!(again.history.iter().any(|c| {
+        c.closed
+            && c.participant
+                .path
+                .is_some_and(|p| p.attempt == human.attempt)
+    }));
+    fleet.close().await;
+    host.stop().await.unwrap();
 }

@@ -55,6 +55,7 @@ impl OpenSession {
 }
 
 pub(super) struct State {
+    pub(super) owned: Option<Box<super::PathSnapshot>>,
     pub(super) lifecycle: Lifecycle,
     pub(super) started: Instant,
     /// Cleanups that hold the stream open past a stop.
@@ -117,6 +118,7 @@ impl State {
     /// A tunnel starting now, with nothing recorded yet.
     pub(super) fn new() -> Self {
         Self {
+            owned: None,
             lifecycle: Lifecycle::Running,
             started: Instant::now(),
             cleanups: 0,
@@ -159,6 +161,16 @@ impl State {
         }
         if let Some(revision) = &self.revision {
             revision.send_modify(|revision| *revision = revision.wrapping_add(1));
+        }
+        if let Some(path) = &mut self.owned {
+            match &kind {
+                TunnelEventKind::DirectStageChanged { stage } => path.direct.stage = Some(*stage),
+                TunnelEventKind::DirectFallback { stage, reason } => {
+                    path.direct.stage = Some(*stage);
+                    path.direct.reason = Some(*reason);
+                }
+                _ => {}
+            }
         }
         let live_only = kind.is_live_only();
         if live_only && self.stream.is_none() {

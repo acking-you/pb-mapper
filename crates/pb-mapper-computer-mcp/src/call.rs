@@ -217,10 +217,33 @@ fn shot_json(shot: &Shot) -> Value {
     })
 }
 
+fn state_reply(state: &impl Serialize) -> Reply {
+    Reply::new(
+        json_of(state),
+        serde_json::to_string_pretty(state).unwrap_or_default(),
+    )
+}
+
+/// Resolve the computer at the time of use. A passive query must also
+/// work before a relay is set and before the first driver exists.
+pub async fn call_on(
+    fleet: &pb_mapper_computer_fleet::Fleet,
+    computer: &str,
+    name: &str,
+    arguments: Value,
+) -> Result<Reply, Failure> {
+    if name == "computer_session_state" {
+        return Ok(state_reply(&fleet.session_state(computer)?));
+    }
+    let driver = fleet.driver(computer)?;
+    call(&driver, name, arguments).await
+}
+
 /// The answer of tool `name` on `driver`, with `arguments` as its input
 /// schema has them.
 pub async fn call(driver: &Driver, name: &str, arguments: Value) -> Result<Reply, Failure> {
     match name {
+        "computer_session_state" => Ok(state_reply(&driver.session_state())),
         "computer_status" => {
             let status = driver.status().await;
             let text = serde_json::to_string_pretty(&status).unwrap_or_default();

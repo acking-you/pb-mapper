@@ -173,6 +173,7 @@ impl Client {
         let worker = TunnelWorker::prepare(&self.inner.endpoint, &dialer.key, "127.0.0.1:0")
             .await
             .map_err(|source| DirectOnlyError::Tunnel { source })?;
+        worker.track_path(super::PathPolicy::Auto);
         // Noted in its diagnostics as any direct-first tunnel's are.
         let _ = worker.direct_policy(
             true,

@@ -14,6 +14,7 @@ publish = false
 pb-mapper-client = { workspace = true, features = ["p2p"] }
 pb-mapper-computer-ocr.workspace = true
 pb-mapper-computer-proto.workspace = true
+pb-mapper-computer-sessions.workspace = true
 pb-mapper-desktop-proto.workspace = true
 pb-mapper-desktop-transport.workspace = true
 pb-mapper-desktop-viewer.workspace = true

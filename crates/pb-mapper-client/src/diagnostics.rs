@@ -48,8 +48,8 @@ pub use link::{
 use metrics::Bucket;
 pub(crate) use metrics::sample_period;
 pub use metrics::{
-    ByteCount, LanCounts, LinkSample, PathTraffic, RelayHealth, SessionCounts, TunnelMetrics,
-    TunnelMetricsStream,
+    AttemptId, ByteCount, DirectDecision, LanCounts, LinkSample, PathSnapshot, PathTraffic,
+    RelayHealth, SessionCounts, TunnelMetrics, TunnelMetricsStream,
 };
 pub use port_mapping::{
     PortMappingDiagnostics, PortMappingProtocol, PortMappingStage, PortMappingStatus,
@@ -115,6 +115,25 @@ impl Diagnostics {
     /// The figures that keep changing, sampled now.
     pub(crate) fn metrics(&self, transport: RelayTransport) -> TunnelMetrics {
         self.state().metrics(transport, Instant::now())
+    }
+    /// Only an owned stream has a single decision and a single carrier.
+    pub(crate) fn track_path(&self, policy: crate::sdk::PathPolicy) {
+        self.state().owned = Some(Box::new(PathSnapshot::new(policy)));
+    }
+    pub(crate) fn sample(
+        &self,
+        transport: RelayTransport,
+    ) -> (TunnelMetrics, Option<PathSnapshot>) {
+        let state = self.state();
+        let metrics = state.metrics(transport, Instant::now());
+        (
+            metrics,
+            state.owned.as_deref().map(|path| path.sample(&metrics)),
+        )
+    }
+    #[cfg(feature = "p2p")]
+    pub(crate) fn attempt_id(&self) -> Option<AttemptId> {
+        self.state().owned.as_ref().map(|path| path.attempt)
     }
     /// Sample [`Self::metrics`] every `every`, and as the tunnel changes.
     pub(crate) fn subscribe_metrics(
@@ -311,8 +330,17 @@ impl Diagnostics {
     }
     /// A session went straight to the relay because direct is paused.
     #[cfg(feature = "p2p")]
-    pub(crate) fn cooldown_skip(&self) {
-        self.state().cooldown_skips += 1;
+    pub(crate) fn cooldown_skip(&self, until: Instant, origin: Option<AttemptId>) {
+        let mut state = self.state();
+        state.cooldown = Some(until);
+        state.cooldown_skips += 1;
+        if let Some(path) = &mut state.owned {
+            path.direct = DirectDecision {
+                skipped: Some("cooldown"),
+                origin,
+                ..Default::default()
+            };
+        }
     }
     /// A control exchange with `endpoint` took `rtt`, there and back: this
     /// tunnel's figure, and the endpoint's, which its other tunnels share.

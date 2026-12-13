@@ -95,6 +95,7 @@ pb-mapper/
 │   ├── pb-mapper-computer-host/     # The served machine: service, GUI thread
 │   ├── pb-mapper-computer-ocr/      # Text recognition (Vision on macOS)
 │   ├── pb-mapper-computer-agent/    # The controller: the fallback chain
+│   ├── pb-mapper-computer-sessions/ # Local path observations shared by the viewer and agents
 │   ├── pb-mapper-computer-fleet/    # The computers agents may use, each
 │   │                                # with its driver
 │   ├── pb-mapper-computer-mcp/      # The agent's MCP tools, any transport
@@ -214,6 +215,7 @@ pb-mapper-computer-android ─▶ pb-mapper-android-bridge
 pb-mapper-computer-shell ─▶ pb-mapper-computer-proto
 pb-mapper-computer-mcp ─▶ pb-mapper-computer-fleet ─▶ pb-mapper-computer-agent,
                            pb-mapper-desktop-proto, pb-mapper-client
+pb-mapper-computer-{fleet,agent} ─▶ pb-mapper-computer-sessions ─▶ pb-mapper-desktop-viewer, pb-mapper-client
 pb-mapper-computer-agent ─▶ pb-mapper-computer-{ocr,proto},
                             pb-mapper-desktop-{transport,viewer}, pb-mapper-client
 ```
@@ -918,6 +920,10 @@ Nothing in the SDK crates knows it exists.
   - `tests/computer.rs`: a scripted computer and a synthetic desktop over a
     real relay — the native path, the secure-desktop fallback, a forged
     token, the MCP loop
+- **`pb-mapper-computer-sessions/`** keeps weak references to the app's
+  viewer and agent connections for one invitation. It samples only the
+  active path, names a standby separately and keeps the last 64 observed
+  changes. The allowlist excludes addresses and service names.
 - **`pb-mapper-computer-fleet/`**: `Fleet`, the computers agents may use
   (this one, remembered, added), each with a `Driver` made when first
   worked and kept while it is reached the same way, and let go of when its

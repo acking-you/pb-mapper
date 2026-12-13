@@ -20,7 +20,10 @@ use pb_mapper_computer_proto::{
     ComputerInvitation, Failure, FailureKind, HostInfo, ImageFormat, ScreenshotRequest,
     service_beside,
 };
+pub use pb_mapper_computer_sessions::SessionState;
+use pb_mapper_computer_sessions::Sessions;
 use pb_mapper_desktop_proto::Invitation;
+use pb_mapper_desktop_viewer::Viewer;
 use serde::Serialize;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -107,7 +110,12 @@ impl Computer {
     /// A driver that tries its computer service, the one its desktop
     /// implies when only that is known, then its remote desktop. An implied
     /// service that refuses is not this desktop's, and the desktop serves.
-    fn driver(&self, relay: &Relay, policy: PathPolicy) -> Result<Driver, Failure> {
+    fn driver(
+        &self,
+        relay: &Relay,
+        policy: PathPolicy,
+        sessions: Sessions,
+    ) -> Result<Driver, Failure> {
         let mut connect = relay.connect;
         if policy == PathPolicy::RelayOnly {
             connect.path = policy;
@@ -116,11 +124,12 @@ impl Computer {
             (None, Some(desktop)) => computer_from_desktop(desktop).ok(),
             _ => None,
         };
-        let driver = Driver::new(
+        let driver = Driver::with_sessions(
             relay.client.clone(),
             connect,
             self.computer.clone().or_else(|| implied.clone()),
             self.desktop.clone(),
+            sessions,
         )?;
         Ok(if implied.is_some() {
             driver.implied()
@@ -270,6 +279,7 @@ struct Relay {
 }
 
 struct Slot {
+    sessions: Sessions,
     computer: Computer,
     policy: PathPolicy,
     driver: Option<Arc<Driver>>,
@@ -363,6 +373,9 @@ impl Fleet {
         let dropped = {
             let mut state = self.state();
             state.relay = Some(Relay { client, connect });
+            for slot in &mut state.slots {
+                slot.sessions = Sessions::default();
+            }
             take_drivers(&mut state.slots)
         };
         close(dropped).await;
@@ -373,6 +386,9 @@ impl Fleet {
         let dropped = {
             let mut state = self.state();
             state.relay = None;
+            for slot in &mut state.slots {
+                slot.sessions = Sessions::default();
+            }
             take_drivers(&mut state.slots)
         };
         close(dropped).await;
@@ -408,15 +424,18 @@ impl Fleet {
                     continue;
                 }
                 let reach = computer.reach();
-                let driver = old
+                let previous = old
                     .iter_mut()
-                    .find(|slot| {
-                        slot.computer.id == computer.id
-                            && slot.policy == policy
-                            && slot.computer.reach() == reach
-                    })
+                    .find(|slot| slot.computer.id == computer.id && slot.computer.reach() == reach);
+                let sessions = previous
+                    .as_ref()
+                    .map(|slot| slot.sessions.clone())
+                    .unwrap_or_default();
+                let driver = previous
+                    .filter(|slot| slot.policy == policy)
                     .and_then(|slot| slot.driver.take());
                 state.slots.push(Slot {
+                    sessions,
                     computer,
                     policy,
                     driver,
@@ -440,6 +459,41 @@ impl Fleet {
         };
         close(removed.driver.take().into_iter().collect()).await;
         true
+    }
+
+    /// Register an existing human viewer only for the exact same invitation
+    /// on this relay. Repeated refreshes do not register it twice.
+    pub fn observe_viewer(&self, namespace: u64, invitation: &Invitation, viewer: &Arc<Viewer>) {
+        let target = invitation.encode();
+        let state = self.state();
+        if !state
+            .relay
+            .as_ref()
+            .is_some_and(|r| r.client.credential_namespace() == namespace)
+        {
+            return;
+        }
+        for slot in &state.slots {
+            let desktop = slot.computer.desktop.as_ref().map(Invitation::encode);
+            let embedded = slot
+                .computer
+                .computer
+                .as_ref()
+                .and_then(|c| c.desktop.as_deref());
+            if desktop.as_deref().or(embedded) == Some(&target) {
+                slot.sessions.desktop(viewer, false);
+            }
+        }
+    }
+
+    /// No dial, probe, driver creation, control request or lease renewal.
+    pub fn session_state(&self, computer: &str) -> Result<SessionState, Failure> {
+        let sessions = {
+            let state = self.state();
+            let at = position(&state.slots, computer)?;
+            state.slots[at].sessions.clone()
+        };
+        Ok(sessions.snapshot())
     }
 
     pub fn list(&self) -> Vec<Summary> {
@@ -473,10 +527,11 @@ impl Fleet {
         if let Some(driver) = &slot.driver {
             return Ok(Arc::clone(driver));
         }
-        let driver = Arc::new(
-            slot.computer
-                .driver(&relay.ok_or_else(no_relay)?, slot.policy)?,
-        );
+        let driver = Arc::new(slot.computer.driver(
+            &relay.ok_or_else(no_relay)?,
+            slot.policy,
+            slot.sessions.clone(),
+        )?);
         slot.driver = Some(Arc::clone(&driver));
         Ok(driver)
     }
@@ -491,7 +546,8 @@ impl Fleet {
             .slots
             .get(at)
             .ok_or_else(|| Failure::not_found("the computer left the fleet"))?;
-        slot.computer.driver(relay, slot.policy)
+        slot.computer
+            .driver(relay, slot.policy, Sessions::default())
     }
 
     /// Connect to `computer` both ways and say which path works: the

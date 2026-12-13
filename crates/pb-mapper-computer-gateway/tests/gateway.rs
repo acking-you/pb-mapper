@@ -359,6 +359,9 @@ async fn agents_holding_the_token_work_computers_over_rest_and_mcp() {
         listed["computers"],
         json!([{"id": "box", "name": "Build box", "source": "added", "native": true, "desktop": true, "connected": false}])
     );
+    let passive = "/v1/computers/box/session-state";
+    assert_eq!(forged.get(passive).await.status, 401);
+    assert_eq!(agent.get(passive).await.json()["state"], "idle");
     let tools = agent.get("/v1/tools").await.json();
     let screenshot = tools["tools"]
         .as_array()
@@ -392,6 +395,11 @@ async fn agents_holding_the_token_work_computers_over_rest_and_mcp() {
     let shot = shot.json();
     assert_eq!(shot["ok"], true);
     assert_eq!(shot["result"]["tier"], "native");
+    let active = agent.get(passive).await.json();
+    let native = &active["participants"][0];
+    assert_eq!(native["tier"], "native");
+    assert_eq!(native["path"], "relay");
+    assert!(native["attempt"].is_string());
     // Ids are the process's, not this computer's: read, never assumed.
     let capture = shot["result"]["capture"].as_u64().unwrap();
     assert_eq!(shot["images"][0]["mime"], "image/png");
@@ -501,6 +509,10 @@ async fn agents_holding_the_token_work_computers_over_rest_and_mcp() {
         .await
         .json();
     assert_eq!(computers["result"]["isError"], false);
+    let state = agent.mcp(session, json!({"jsonrpc": "2.0", "id": 30, "method": "tools/call", "params": {"name": "computer_session_state", "arguments": {"computer": "box"}}})).await.json();
+    let observed: Value =
+        serde_json::from_str(state["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(observed["participants"][0]["attempt"], native["attempt"]);
     let shot = agent
         .mcp(
             session,

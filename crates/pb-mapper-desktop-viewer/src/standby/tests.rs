@@ -172,6 +172,10 @@ async fn a_failed_session_gives_way_at_once() {
     viewer.request_control(true).unwrap();
     status_until(&viewer, |status| status.controlling && status.fresh).await;
     until_within(Duration::from_secs(10), || pair.relayed() == 2).await;
+    let ready = status_until(&viewer, |status| status.stats.network.standby.is_some()).await;
+    let original = ready.stats.network.active.unwrap();
+    let spare = ready.stats.network.standby.unwrap();
+    assert_ne!(original.attempt, spare.attempt);
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     let cut = Instant::now();
@@ -190,6 +194,11 @@ async fn a_failed_session_gives_way_at_once() {
     );
     let status = status_until(&viewer, |status| status.controlling && status.fresh).await;
     assert_ne!(status.state, crate::ViewerState::Stopped);
+    let network = status.stats.network;
+    assert_eq!(network.previous.unwrap().attempt, original.attempt);
+    assert_eq!(network.active.unwrap().attempt, spare.attempt);
+    assert_eq!(network.active.unwrap().direct.skipped, Some("failover"));
+    assert_eq!(network.generation, 1);
     assert_eq!(pair.host.status().viewers.len(), 1);
     viewer.stop().await.unwrap();
     stop.store(true, Ordering::Release);

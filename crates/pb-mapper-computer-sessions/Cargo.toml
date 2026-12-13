@@ -1,0 +1,20 @@
+[package]
+name = "pb-mapper-computer-sessions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Passive, bounded observations of computer-use and desktop sessions"
+publish = false
+
+[dependencies]
+pb-mapper-client = { workspace = true, features = ["p2p"] }
+pb-mapper-desktop-viewer.workspace = true
+parking_lot.workspace = true
+rand.workspace = true
+serde = { workspace = true, features = ["rc"] }
+
+[lints]
+workspace = true

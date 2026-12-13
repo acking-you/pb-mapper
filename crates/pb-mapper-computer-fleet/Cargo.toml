@@ -13,12 +13,15 @@ publish = false
 pb-mapper-client = { workspace = true, features = ["p2p"] }
 pb-mapper-computer-agent.workspace = true
 pb-mapper-computer-proto.workspace = true
+pb-mapper-computer-sessions.workspace = true
 pb-mapper-desktop-proto.workspace = true
+pb-mapper-desktop-viewer.workspace = true
 bytes.workspace = true
 serde.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+serde_json.workspace = true
 pb-mapper-desktop-host.workspace = true
 pb-mapper-server = { workspace = true, features = ["p2p"] }
 pb-mapper-testkit.workspace = true

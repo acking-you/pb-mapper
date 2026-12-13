@@ -45,6 +45,8 @@ mod added;
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 mod computers;
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+pub(crate) use computers::observe_viewer;
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 mod gateway;
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 mod host;

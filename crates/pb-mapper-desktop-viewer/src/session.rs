@@ -289,10 +289,6 @@ impl Leg {
         self.role.store(Role::Retired as u8, Ordering::Release);
         self.outbound.wake();
     }
-    /// The path this leg reported last, if any.
-    pub(super) fn route(&self) -> Option<Route> {
-        *self.route.lock()
-    }
     fn stamp(&self, at: &AtomicU64) {
         let elapsed = pb_mapper_core::time::saturating_micros(self.epoch.elapsed());
         at.store(elapsed, Ordering::Release);
@@ -834,12 +830,13 @@ impl Writer<'_> {
             .connection
             .as_deref()
             .filter(|_| second)
-            .map(Connection::metrics);
-        if let Some(metrics) = &tunnel {
+            .map(Connection::path_sample);
+        if let Some((metrics, sample)) = &tunnel {
             let (route, link) = route(metrics);
             *self.leg.route.lock() = Some(route);
             let changed = {
                 let mut state = self.shared.state.lock();
+                state.network.sample(*sample, now);
                 state.link = link;
                 state.route.replace(route) != Some(route)
             };
@@ -865,7 +862,7 @@ impl Writer<'_> {
                 streaming,
                 sink.presented_fps,
                 sink.viewer_ms,
-                tunnel.as_ref().map(traffic),
+                tunnel.as_ref().map(|(metrics, _)| traffic(metrics)),
             );
         }
         self.sink.decoder_failure()

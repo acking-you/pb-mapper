@@ -13,7 +13,7 @@ mod reply;
 mod rpc;
 mod tools;
 
-pub use call::call;
+pub use call::{call, call_on};
 pub use reply::{Image, Part, Reply, mcp_result};
 pub use rpc::{INVALID_REQUEST, PARSE_ERROR, Scope, handle, rpc_error, version_supported};
 pub use tools::{Catalogue, LIST_COMPUTERS, catalogue, is_tool, shared_capture};

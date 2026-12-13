@@ -93,6 +93,14 @@ impl DesktopState {
             .map(|live| live.connected.clone())
     }
 
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+    pub(crate) fn observed_viewer(&self) -> Option<(Connected, Arc<Viewer>)> {
+        self.viewer
+            .read()
+            .as_ref()
+            .map(|live| (live.connected.clone(), live.viewer.clone()))
+    }
+
     fn viewer(&self) -> Option<Arc<Viewer>> {
         self.viewer.read().as_ref().map(|live| live.viewer.clone())
     }
@@ -554,6 +562,8 @@ pub(super) async fn connect_request(
         )
     })
     .await?;
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+    crate::computer_use::observe_viewer(handle).await;
     Ok(json!({"video_source": source, "codec": viewer.status().stats.codec}))
 }
 

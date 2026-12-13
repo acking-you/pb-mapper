@@ -131,7 +131,15 @@ claude mcp add win-dev \
   -- pb-mapper-computer mcp
 ```
 
-MCP 工具：`computer_status`、`screenshot`、`click`（像素 / 元素 / 文字）、`move_pointer`、`drag`、
+查询已知状态用 `computer_session_state`，它仅读取本机记录，不建连、不占席、不申请控制，也不延长空闲时间。
+`state=idle` 表示 Agent 没有活动连接。真人查看器可单独出现在 `participants`。
+每项的 `source` 区分真人、Agent 桌面和原生连接，`path` 和 `transport` 分别为实际网络路径和传输协议。
+`direct.reason` 记录失败，`direct.skipped` 区分策略、冷却和主备切换，`origin` 指向引发冷却的尝试。
+热备单列在 `standby`。只保存最近 64 次观察到的变化，`gap` 表示历史不完整。
+`observed_at` 是 Unix 毫秒时间，`age_ms` 是采样后经过的毫秒数。详情页最多每秒刷新一次。
+`computer_status` 仍会主动访问原生服务，有桌面邀请时还会入房。
+
+MCP 工具：`computer_session_state`、`computer_status`、`screenshot`、`click`（像素 / 元素 / 文字）、`move_pointer`、`drag`、
 `scroll`、`type_text`、`press_keys`（`"primary+s"` 在 macOS 为 Cmd、Windows 为 Ctrl）、`ui_tree`、
 `ui_action`、`find_text`、`list_windows`、`focus_window`、`launch`、`run_command`、`start_job`、
 `job`、`read_file`、`write_file`、`list_dir`、`wait`。动作可带 `screenshot: true`，同一次调用里拿到
@@ -159,7 +167,8 @@ ssh -o ProxyCommand='pb-mapper-computer proxy --port 22' user@win-dev
 | `POST /mcp` | MCP Streamable HTTP：每个 POST 一条 JSON-RPC 消息，JSON 应答（通知回 202）；`initialize` 发 `Mcp-Session-Id`，`DELETE /mcp` 结束会话；没有事件流，`GET /mcp` 回 405。每个工具多一个必填的 `computer`（id 或名字），另有 `list_computers`；按像素的点击、移动、拖拽、滚动必须带 `capture` |
 | `GET /v1/computers`、`GET /v1/tools` | 电脑列表；工具的 schema（不含 `computer`，按像素操作的工具要求 `capture`） |
 | `POST /v1/computers/{id}/tools/{tool}` | 请求体就是该 MCP 工具的参数；成功 `{"ok":true,"result","text","images":[{"mime","data"}]}`，失败 `{"ok":false,"error":{"kind","message"}}`，HTTP 状态随 kind（`invalid_request` 400、`not_found` 404、`stale` 409、`unreachable` 502……） |
-| `POST /v1/computers/{id}/check` | 两条路径各自是否可用 |
+| `GET /v1/computers/{id}/session-state` | 只读会话快照，和 MCP 的 `computer_session_state` 相同 |
+| `POST /v1/computers/{id}/check` | 主动测试原生服务和桌面，可能临时占用查看席位 |
 | `GET /health` | 不需要令牌 |
 
 安全：只监听本机回环地址（127.0.0.1 与 ::1 的同一端口，两者都占住，别的进程无法在 ::1 上冒充它截走

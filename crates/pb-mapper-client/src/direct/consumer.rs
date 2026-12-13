@@ -194,7 +194,11 @@ impl Consumer {
     /// Pause direct after a fallback, and say until when.
     fn back_off(&self) {
         let mut cooldown = self.cooldown();
-        cooldown.back_off(Instant::now());
+        let now = Instant::now();
+        if !cooldown.active(now) {
+            cooldown.origin = self.diagnostics.attempt_id();
+        }
+        cooldown.back_off(now);
         self.diagnostics.direct_cooldown(cooldown.until());
     }
     /// A setup fell back, saying `says` of the path. A listener's own
@@ -294,9 +298,8 @@ impl Consumer {
             // ordinary relay path without spending the connection's setup
             // budget on it. The fallback may have been another connection's,
             // so say until when.
-            Err(Missed::Paused(until)) => {
-                self.diagnostics.direct_cooldown(Some(until));
-                self.diagnostics.cooldown_skip();
+            Err(Missed::Paused(until, origin)) => {
+                self.diagnostics.cooldown_skip(until, origin);
                 Ok(None)
             }
             Err(Missed::Negotiation {
@@ -339,7 +342,7 @@ impl Consumer {
             Err(error) => return Err(DirectOnly::Io(error)),
         };
         let (reason, says) = match missed {
-            Missed::Paused(until) => return Err(DirectOnly::Paused(until)),
+            Missed::Paused(until, _) => return Err(DirectOnly::Paused(until)),
             Missed::Negotiation {
                 reason: FallbackReason::NotOffered,
                 ..
@@ -365,12 +368,11 @@ impl Consumer {
         key: &str,
         deadline: Instant,
     ) -> io::Result<Result<Prepared, Missed>> {
-        if let Some(until) = self
-            .cooldown()
-            .until()
-            .filter(|until| Instant::now() < *until)
         {
-            return Ok(Err(Missed::Paused(until)));
+            let cooldown = self.cooldown();
+            if let Some(until) = cooldown.until().filter(|until| Instant::now() < *until) {
+                return Ok(Err(Missed::Paused(until, cooldown.origin)));
+            }
         }
         // Before a grant arrives no endpoint can have committed, so a failed
         // capability/control/discovery attempt can use the ordinary relay path.
@@ -605,7 +607,7 @@ type Negotiated = (Arc<Control>, Arc<Network>, Discovered, SessionGrant);
 /// what the relay needs to take over.
 enum Missed {
     /// Direct is paused until then, after a recent fallback.
-    Paused(Instant),
+    Paused(Instant, Option<crate::diagnostics::AttemptId>),
     /// No grant: direct was not offered, or negotiating failed or ran past
     /// its budget.
     Negotiation {

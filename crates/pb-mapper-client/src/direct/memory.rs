@@ -34,6 +34,7 @@ pub(super) const MAX_SERVICES: usize = 64;
 /// clears it.
 #[derive(Debug)]
 pub(super) struct Cooldown {
+    pub(super) origin: Option<crate::diagnostics::AttemptId>,
     until: Option<Instant>,
     /// The pauses, from [`COOLDOWN_INITIAL`] doubling to [`COOLDOWN_MAX`].
     pauses: RetryBackoff,
@@ -42,6 +43,7 @@ pub(super) struct Cooldown {
 impl Default for Cooldown {
     fn default() -> Self {
         Self {
+            origin: None,
             until: None,
             pauses: RetryBackoff::new(COOLDOWN_INITIAL, COOLDOWN_MAX),
         }

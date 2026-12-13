@@ -305,3 +305,80 @@ impl TunnelMetricsStream {
         metrics
     }
 }
+
+/// A local, short-lived label. Never a wire session id or a grant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AttemptId(u128);
+
+impl AttemptId {
+    pub(crate) fn random() -> Self {
+        Self(u128::from_ne_bytes(
+            pb_mapper_protocol::direct::random_session_id(),
+        ))
+    }
+}
+
+impl Serialize for AttemptId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&format_args!("{:032x}", self.0))
+    }
+}
+
+/// The direct decision that led to this stream. A skipped attempt never
+/// inherits a different stream's failure.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct DirectDecision {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stage: Option<super::DirectStage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<super::FallbackReason>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<AttemptId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_in_ms: Option<u64>,
+}
+
+/// The carrier of one owned stream. Explicitly excludes service names,
+/// addresses, credentials and the relay's session identifiers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct PathSnapshot {
+    pub attempt: AttemptId,
+    pub policy: &'static str,
+    pub path: Option<&'static str>,
+    pub transport: Option<&'static str>,
+    pub family: Option<AddressFamily>,
+    pub direct: DirectDecision,
+}
+
+impl PathSnapshot {
+    pub(super) fn new(policy: crate::sdk::PathPolicy) -> Self {
+        Self {
+            attempt: AttemptId::random(),
+            policy: policy.as_str(),
+            path: None,
+            transport: None,
+            family: None,
+            direct: DirectDecision {
+                skipped: (policy == crate::sdk::PathPolicy::RelayOnly).then_some("policy"),
+                ..Default::default()
+            },
+        }
+    }
+
+    pub(super) fn sample(mut self, metrics: &TunnelMetrics) -> Self {
+        if metrics.sessions.active_direct > 0 {
+            self.path = Some("direct");
+            self.family = metrics.link.map(|link| link.family);
+            self.transport = metrics.link.map(|link| link.transport.as_str());
+        } else if metrics.sessions.active_relay > 0 {
+            self.path = Some("relay");
+            self.transport = Some(metrics.relay.transport.as_str());
+        }
+        self.direct.retry_in_ms = metrics.direct_cooldown_ms;
+        self
+    }
+}

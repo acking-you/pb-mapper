@@ -1211,6 +1211,23 @@ class DesktopLink {
   );
 }
 
+/// Only the path labels needed in the quality panel cross into its model.
+typedef DesktopPathDetails = ({String? reason, int? retryMs, String? standby});
+
+DesktopPathDetails? _pathDetails(Object? network) {
+  if (network is! Map) return null;
+  final active = network['active'];
+  final standby = network['standby'];
+  final direct = active is Map ? active['direct'] : null;
+  return (
+    reason: direct is Map
+        ? (direct['skipped'] ?? direct['reason']) as String?
+        : null,
+    retryMs: direct is Map ? direct['retry_in_ms'] as int? : null,
+    standby: standby is Map ? standby['path'] as String? : null,
+  );
+}
+
 /// The session's metrics, from `ViewerStatus.stats` and its decoder; the
 /// store publishes them at most once a second and only while listened to.
 /// What an older host or a relayed path does not report is null.
@@ -1219,6 +1236,7 @@ class DesktopStats {
   const DesktopStats({
     this.path = '',
     this.relayTransport,
+    this.pathDetails,
     this.rttMs,
     this.baseRttMs,
     this.queueDelayMs,
@@ -1272,6 +1290,7 @@ class DesktopStats {
   }) => DesktopStats(
     path: stats['path'] as String? ?? '',
     relayTransport: stats['relay_transport'] as String?,
+    pathDetails: _pathDetails(stats['network']),
     rttMs: stats['rtt_ms'] as int?,
     baseRttMs: stats['base_rtt_ms'] as int?,
     queueDelayMs: stats['queue_delay_ms'] as int?,
@@ -1326,6 +1345,7 @@ class DesktopStats {
 
   final String path;
   final String? relayTransport;
+  final DesktopPathDetails? pathDetails;
 
   /// The in-band probe's round trip, through the picture's own stream.
   final int? rttMs, baseRttMs, queueDelayMs, pictureLatencyMs;
@@ -1406,6 +1426,7 @@ class DesktopStats {
       other is DesktopStats &&
       other.path == path &&
       other.relayTransport == relayTransport &&
+      other.pathDetails == pathDetails &&
       other.rttMs == rttMs &&
       other.baseRttMs == baseRttMs &&
       other.queueDelayMs == queueDelayMs &&
@@ -1450,6 +1471,7 @@ class DesktopStats {
   int get hashCode => Object.hashAll([
     path,
     relayTransport,
+    pathDetails,
     rttMs,
     baseRttMs,
     queueDelayMs,

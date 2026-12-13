@@ -1,0 +1,264 @@
+//! Local history for a single computer on a single relay. A reader holds
+//! neither a driver nor a connection open and cannot start or refresh one.
+use parking_lot::Mutex;
+use pb_mapper_client::sdk::{Connection, PathSnapshot, TunnelStatus};
+use pb_mapper_desktop_viewer::Viewer;
+use serde::Serialize;
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Weak},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+const LIMIT: usize = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    Viewer,
+    AgentDesktop,
+    AgentNative,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SessionState {
+    /// The agent can be idle while a human is watching.
+    pub state: &'static str,
+    pub participants: Vec<Participant>,
+    pub history: Vec<Change>,
+    pub gap: bool,
+    pub sample_age_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Participant {
+    pub id: Arc<str>,
+    pub tier: &'static str,
+    pub source: Source,
+    pub generation: u64,
+    /// Unix milliseconds, for display. Age uses monotonic time.
+    pub observed_at: u64,
+    pub age_ms: u64,
+    #[serde(flatten)]
+    pub path: Option<PathSnapshot>,
+    pub standby: Option<PathSnapshot>,
+    pub previous: Option<PathSnapshot>,
+    pub switch_reason: Option<&'static str>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Change {
+    pub seq: u64,
+    pub closed: bool,
+    pub at: u64,
+    #[serde(flatten)]
+    pub participant: Participant,
+}
+
+enum Watch {
+    Native(Weak<Connection>),
+    Desktop(Weak<Viewer>),
+}
+
+struct Entry {
+    watch: Watch,
+    last: Participant,
+    sampled: Option<Instant>,
+}
+
+fn ms(elapsed: Duration) -> u64 {
+    u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+}
+fn unix_ms() -> u64 {
+    ms(SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default())
+}
+
+impl Entry {
+    /// The viewer already samples once per second and immediately on
+    /// promotion. Take the native sample on demand at most once a second.
+    fn sample(&mut self, now: Instant) -> bool {
+        let sampled = match &self.watch {
+            Watch::Native(weak) => {
+                let Some(conn) = weak.upgrade() else {
+                    return false;
+                };
+                if matches!(
+                    conn.status(),
+                    TunnelStatus::Stopped | TunnelStatus::Failed(_)
+                ) {
+                    return false;
+                }
+                if self.sampled.is_some_and(|then| {
+                    now.saturating_duration_since(then) < Duration::from_secs(1)
+                }) {
+                    self.last.age_ms = self
+                        .sampled
+                        .map_or(0, |at| ms(now.saturating_duration_since(at)));
+                    return true;
+                }
+                self.last.path = conn.path_sample().1;
+                Some(now)
+            }
+            Watch::Desktop(weak) => {
+                let Some(view) = weak.upgrade().and_then(|viewer| viewer.path_state()) else {
+                    return false;
+                };
+                self.last.path = view.active;
+                self.last.previous = view.previous;
+                self.last.switch_reason = view.switch_reason;
+                self.last.generation = view.generation;
+                self.last.standby = view.standby;
+                view.sampled_at()
+            }
+        };
+        self.last.age_ms = sampled.map_or(0, |at| ms(now.saturating_duration_since(at)));
+        if self.sampled != sampled {
+            self.last.observed_at = unix_ms().saturating_sub(self.last.age_ms);
+            self.sampled = sampled;
+        }
+        true
+    }
+}
+
+#[derive(Default)]
+struct Book {
+    entries: Vec<Entry>,
+    history: VecDeque<Change>,
+    seq: u64,
+    gap: bool,
+}
+
+impl Book {
+    fn record(&mut self, participant: Participant, closed: bool) {
+        if self.history.len() == LIMIT {
+            self.history.pop_front();
+            self.gap = true;
+        }
+        self.seq = self.seq.wrapping_add(1);
+        self.history.push_back(Change {
+            seq: self.seq,
+            closed,
+            at: unix_ms(),
+            participant,
+        });
+    }
+
+    fn refresh(&mut self) {
+        let now = Instant::now();
+        let mut i = 0;
+        while i < self.entries.len() {
+            let entry = &mut self.entries[i];
+            let was = (
+                entry.last.path.map(|p| p.attempt),
+                entry.last.standby.map(|p| p.attempt),
+                entry.last.generation,
+            );
+            if !entry.sample(now) {
+                let gone = self.entries.remove(i);
+                self.record(gone.last, true);
+                continue;
+            }
+            let last = &entry.last;
+            let current = (
+                last.path.map(|p| p.attempt),
+                last.standby.map(|p| p.attempt),
+                last.generation,
+            );
+            if was != current {
+                if last.generation > was.2.saturating_add(1) {
+                    self.gap = true;
+                }
+                let change = last.clone();
+                self.record(change, false);
+            }
+            i += 1;
+        }
+    }
+
+    fn add(&mut self, watch: Watch, source: Source) {
+        self.refresh();
+        if let Watch::Desktop(view) = &watch
+            && self.entries.iter().any(
+                |entry| matches!(&entry.watch, Watch::Desktop(existing) if existing.ptr_eq(view)),
+            )
+        {
+            return;
+        }
+        if self.entries.len() >= LIMIT {
+            self.gap = true;
+            return;
+        }
+        let mut entry = Entry {
+            watch,
+            sampled: None,
+            last: Participant {
+                id: Arc::from(format!("{:032x}", rand::random::<u128>())),
+                source,
+                tier: if source == Source::AgentNative {
+                    "native"
+                } else {
+                    "desktop"
+                },
+                generation: 0,
+                observed_at: unix_ms(),
+                age_ms: 0,
+                path: None,
+                standby: None,
+                previous: None,
+                switch_reason: None,
+            },
+        };
+        if entry.sample(Instant::now()) {
+            self.record(entry.last.clone(), false);
+            self.entries.push(entry);
+        }
+    }
+}
+
+/// Scoped to one saved invitation. Never shared with a probe or preview.
+#[derive(Default, Clone)]
+pub struct Sessions(Arc<Mutex<Book>>);
+
+impl Sessions {
+    pub fn native(&self, connection: &Arc<Connection>) {
+        self.0.lock().add(
+            Watch::Native(Arc::downgrade(connection)),
+            Source::AgentNative,
+        );
+    }
+
+    pub fn desktop(&self, viewer: &Arc<Viewer>, agent: bool) {
+        self.0.lock().add(
+            Watch::Desktop(Arc::downgrade(viewer)),
+            if agent {
+                Source::AgentDesktop
+            } else {
+                Source::Viewer
+            },
+        );
+    }
+
+    pub fn snapshot(&self) -> SessionState {
+        let mut book = self.0.lock();
+        book.refresh();
+        let participants: Vec<_> = book
+            .entries
+            .iter()
+            .map(|entry| entry.last.clone())
+            .collect();
+        let connected = participants.iter().any(|p| p.source != Source::Viewer);
+        SessionState {
+            state: if connected { "connected" } else { "idle" },
+            sample_age_ms: participants
+                .iter()
+                .filter(|p| p.path.is_some())
+                .map(|p| p.age_ms)
+                .max(),
+            participants,
+            history: book.history.iter().cloned().collect(),
+            gap: book.gap,
+        }
+    }
+}

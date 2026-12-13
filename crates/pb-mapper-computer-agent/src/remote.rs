@@ -139,7 +139,7 @@ impl Drop for Open {
 
 struct Conn {
     stream: Stream,
-    _tunnel: Connection,
+    tunnel: Arc<Connection>,
     _open: Open,
     next: u64,
     used: Instant,
@@ -149,10 +149,11 @@ struct Conn {
 /// the bytes flow.
 pub struct Forwarded {
     pub stream: Stream,
-    pub tunnel: Connection,
+    pub tunnel: Arc<Connection>,
 }
 
 pub struct Remote {
+    sessions: pb_mapper_computer_sessions::Sessions,
     client: Client,
     invitation: ComputerInvitation,
     options: ConnectOptions,
@@ -189,7 +190,17 @@ fn broken(sent: bool) -> impl Fn(wire::WireError) -> Broken {
 
 impl Remote {
     pub fn new(client: Client, invitation: ComputerInvitation, options: ConnectOptions) -> Self {
+        Self::with_sessions(client, invitation, options, Default::default())
+    }
+
+    pub(crate) fn with_sessions(
+        client: Client,
+        invitation: ComputerInvitation,
+        options: ConnectOptions,
+        sessions: pb_mapper_computer_sessions::Sessions,
+    ) -> Self {
         Self {
+            sessions,
             client,
             invitation,
             options,
@@ -272,7 +283,11 @@ impl Remote {
         {
             Some(Header::Welcome { .. }) => Ok(Conn {
                 stream,
-                _tunnel: tunnel,
+                tunnel: {
+                    let live = Arc::new(tunnel);
+                    self.sessions.native(&live);
+                    live
+                },
                 _open: Open::new(&self.open),
                 next: 0,
                 used: Instant::now(),
@@ -404,7 +419,7 @@ impl Remote {
         match serde_json::from_slice::<Outcome<serde_json::Value>>(&json) {
             Ok(Outcome::Ok(_)) => Ok(Forwarded {
                 stream: conn.stream,
-                tunnel: conn._tunnel,
+                tunnel: conn.tunnel,
             }),
             Ok(Outcome::Error(failure)) => Err(CallError::Remote(failure)),
             Err(_) => Err(CallError::Unreadable),

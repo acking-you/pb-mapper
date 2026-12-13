@@ -205,6 +205,14 @@ tunnel_handle!(
 );
 
 impl Connection {
+    /// Sample both under the same lock. Only an owned TCP stream has
+    /// one path. A listening tunnel can have many at once.
+    pub fn path_sample(&self) -> (TunnelMetrics, Option<super::PathSnapshot>) {
+        self.inner
+            .diagnostics
+            .sample(self.inner.endpoint.transport())
+    }
+
     /// Where its local listener is bound, once it is: the port the system
     /// chose when the request asked for port 0, which the listener keeps if
     /// it is ever bound again. `None` before that, and for

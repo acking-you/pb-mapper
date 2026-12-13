@@ -201,6 +201,7 @@ struct State {
 }
 
 pub struct Driver {
+    sessions: pb_mapper_computer_sessions::Sessions,
     client: Client,
     connect: ConnectOptions,
     remote: Option<Remote>,
@@ -235,6 +236,17 @@ impl Driver {
         computer: Option<ComputerInvitation>,
         desktop: Option<Invitation>,
     ) -> Result<Self, Failure> {
+        Self::with_sessions(client, connect, computer, desktop, Default::default())
+    }
+
+    /// Attach to the observational history of this fleet slot.
+    pub fn with_sessions(
+        client: Client,
+        connect: ConnectOptions,
+        computer: Option<ComputerInvitation>,
+        desktop: Option<Invitation>,
+        sessions: pb_mapper_computer_sessions::Sessions,
+    ) -> Result<Self, Failure> {
         let desktop = match desktop {
             Some(desktop) => Some(desktop),
             None => computer
@@ -253,7 +265,10 @@ impl Driver {
             ));
         }
         Ok(Self {
-            remote: computer.map(|invitation| Remote::new(client.clone(), invitation, connect)),
+            remote: computer.map(|invitation| {
+                Remote::with_sessions(client.clone(), invitation, connect, sessions.clone())
+            }),
+            sessions,
             client,
             connect,
             desktop_invitation: desktop,
