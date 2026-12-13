@@ -80,18 +80,24 @@ fn read() -> io::Result<Best> {
     let mut best = Best::default();
     for row in rows {
         let prefix = row.DestinationPrefix.PrefixLength;
-        if prefix != 0 || row.Loopback || row.ValidLifetime == 0 {
+        if prefix > 1 || row.Loopback || row.ValidLifetime == 0 {
             continue;
         }
-        // SAFETY: si_family is the common discriminant. Read only the
-        // matching member and the network-order bytes of its address.
-        let (family, next_hop) = unsafe {
-            match row.NextHop.si_family {
-                AF_INET => (
+        let target = &row.DestinationPrefix.Prefix;
+        // SAFETY: both discriminants are the common si_family field.
+        // Access the matching member of each union in network byte order.
+        let (family, destination, next_hop) = unsafe {
+            match (target.si_family, row.NextHop.si_family) {
+                (AF_INET, AF_INET) => (
                     AF_INET,
+                    IpAddr::from(target.Ipv4.sin_addr.S_un.S_addr.to_ne_bytes()),
                     IpAddr::from(row.NextHop.Ipv4.sin_addr.S_un.S_addr.to_ne_bytes()),
                 ),
-                AF_INET6 => (AF_INET6, IpAddr::from(row.NextHop.Ipv6.sin6_addr.u.Byte)),
+                (AF_INET6, AF_INET6) if prefix == 0 => (
+                    AF_INET6,
+                    IpAddr::from(target.Ipv6.sin6_addr.u.Byte),
+                    IpAddr::from(row.NextHop.Ipv6.sin6_addr.u.Byte),
+                ),
                 _ => continue,
             }
         };
@@ -105,8 +111,9 @@ fn read() -> io::Result<Best> {
         unsafe { GetIpInterfaceEntry(&mut interface) }
             .ok()
             .map_err(io::Error::other)?;
-        if interface.Connected {
-            best.consider(
+        if interface.Connected && (prefix != 0 || !interface.DisableDefaultRoutes) {
+            best.consider_route(
+                destination,
                 prefix,
                 u64::from(row.Metric) + u64::from(interface.Metric),
                 Exit {

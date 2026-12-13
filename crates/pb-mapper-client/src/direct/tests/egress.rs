@@ -22,30 +22,54 @@ fn route(network: &Network, interface: u32, host_route: bool) {
     network.exits.update(routes);
 }
 
+fn split_tunnel(network: &Network, gateway: u8, halves: &[u8], cost: u64) -> u64 {
+    let mut routes = Best::default();
+    let physical = Exit {
+        interface: 7,
+        next_hop: [192, 0, 2, gateway].into(),
+    };
+    let tunnel = Exit {
+        interface: 9,
+        next_hop: [198, 51, 100, 1].into(),
+    };
+    routes.consider(0, 10, physical);
+    routes.consider_route([203, 0, 113, 1].into(), 32, 1, physical);
+    if !halves.is_empty() {
+        routes.consider(0, cost, tunnel);
+    }
+    for &half in halves {
+        routes.consider_route([half, 0, 0, 0].into(), 1, cost, tunnel);
+    }
+    network.exits.update(routes);
+    network.exits.generation()
+}
+
 #[tokio::test]
 async fn route_only_change_invalidates_discovery_once() {
     let share = Share::start("refresh", false).await;
     let network = lan_network();
     let consumer = share.consumer(network.clone(), Diagnostics::default(), LanTransport::Quic);
-    route(&network, 1, false);
+    route(&network, 7, false);
+    let baseline = network.exits.generation();
     let first = prepare(&consumer, "refresh").await;
     let actual = first.grant.consumer.candidates[0];
     let _first = share.forward(first).await;
     let stun = network.cached_stun().await;
+    let host_route = split_tunnel(&network, 1, &[], 60);
     let cached = network.discover(stun, async { panic!("cache miss") }).await;
     assert_eq!(cached.stun, StunOutcome::Cached);
 
     // A second lookup is in flight when the exit changes again. Give it
     // a different endpoint. It must never enter the next session's grant.
+    let connected = split_tunnel(&network, 1, &[0, 128], 60);
     for _ in 0..3 {
-        route(&network, 2, false);
+        assert_eq!(split_tunnel(&network, 1, &[128, 0], 65), connected);
     }
-    assert_eq!(network.exits.generation(), 1);
     let mut stale = actual;
     stale.set_port(if actual.port() == 3000 { 3001 } else { 3000 });
     let pending = network
         .discover(stun, async {
-            route(&network, 1, false);
+            split_tunnel(&network, 1, &[], 60);
             Some(Ok(stale))
         })
         .await;
@@ -59,6 +83,19 @@ async fn route_only_change_invalidates_discovery_once() {
         .await;
     assert_eq!(cached.stun, StunOutcome::Cached);
     assert_eq!(cached.peer.candidates[0], actual);
+    let disconnected = network.exits.generation();
+    let moved = split_tunnel(&network, 2, &[], 60);
+    assert_eq!(
+        [baseline, host_route, connected, disconnected, moved],
+        [0, 0, 1, 2, 3]
+    );
+    // Only the low half is captured. Changing the physical default
+    // still invalidates a grant through the uncovered high half.
+    assert_eq!(split_tunnel(&network, 2, &[0], 60), 4);
+    assert_eq!(split_tunnel(&network, 1, &[0], 60), 5);
+    let last = prepare(&consumer, "refresh").await;
+    assert!(matches!(last.path, DataPath::Direct { .. }));
+    let _last = share.forward(last).await;
     share.stop().await;
 }
 
@@ -169,7 +206,7 @@ async fn mapped_endpoint_changes_recover_without_replay() {
 async fn unrelated_host_routes_keep_the_active_relay() {
     let share = Share::start("routes", false).await;
     let network = lan_network();
-    route(&network, 1, false);
+    route(&network, 7, false);
     network.block_quic();
     let diagnostics = Diagnostics::default();
     let consumer = share.consumer(network.clone(), diagnostics.clone(), LanTransport::Quic);
@@ -187,7 +224,7 @@ async fn unrelated_host_routes_keep_the_active_relay() {
         ));
         let (mut viewer, _) = listener.accept().await.unwrap();
         for (frame, extra) in [(1, false), (2, true), (3, false)] {
-            route(&network, 1, extra);
+            route(&network, 7, extra);
             service.write_u8(frame).await.unwrap();
             assert_eq!(viewer.read_u8().await.unwrap(), frame);
         }
@@ -199,6 +236,13 @@ async fn unrelated_host_routes_keep_the_active_relay() {
         let metrics = diagnostics.metrics(RelayTransport::Tcp);
         assert_eq!((metrics.sessions.relay, metrics.cooldown_skips), (1, 1));
         assert!(metrics.direct_cooldown_ms.is_some());
+        split_tunnel(&network, 1, &[0, 128], 60);
+        service.write_u8(4).await.unwrap();
+        assert_eq!(viewer.read_u8().await.unwrap(), 4);
+        route(&network, 7, false);
+        service.write_u8(5).await.unwrap();
+        assert_eq!(viewer.read_u8().await.unwrap(), 5);
+        assert_eq!(diagnostics.metrics(RelayTransport::Tcp).sessions.relay, 1);
     })
     .await
     .unwrap();

@@ -425,10 +425,12 @@ Nothing in the SDK crates knows it exists.
   Linux and Windows hear of changes through `if-watch`; on macOS and iOS
   `routes.rs` reads the kernel's routing socket to learn when to read the
   addresses; elsewhere, or without that socket, they are read every 2 s.
-  Windows also coalesces IP Helper route notifications. Only a change to
-  the winning IPv4 or IPv6 default interface or gateway invalidates direct
-  discovery and pauses. This leaves live relay sessions and address-change
-  subscriptions alone. A hint never declares a tunnel healthy
+  Windows also coalesces IP Helper route notifications. Each half of IPv4
+  uses its /1 route if present, otherwise the IPv4 default. IPv6 uses its
+  default. A change of winning interface or gateway wakes waiting direct
+  setups and invalidates discovery and cooldowns. Reordering rows, changes
+  in cost with the same winner and host routes leave them alone. A route
+  hint preserves the active relay and never declares a tunnel healthy.
 
 - **The remote desktop** (`pb-mapper-desktop*/`): Endpoint-owned, reached as
   `pb_mapper::desktop`; how it works is in `docs/remote-desktop.md`. Eleven

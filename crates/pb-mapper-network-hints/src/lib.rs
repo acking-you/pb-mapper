@@ -129,19 +129,13 @@ impl NetworkHints {
     /// direct attempt. Subscribe first so a change as the attempt finished
     /// cannot leave the standby sleeping on the old network's cooldown.
     pub async fn direct_changed(&self, since: u64) {
-        let mut changes = self.subscribe();
         #[cfg(windows)]
-        let exit = self.egress.generation();
-        if self.direct_generation() != since {
-            return;
-        }
-        #[cfg(windows)]
-        tokio::select! {
-            _ = changes.changed() => {}
-            () = self.egress.changed(exit) => {}
-        }
+        self.egress.wait_for_direct(self.subscribe(), since).await;
         #[cfg(not(windows))]
-        let _ = changes.changed().await;
+        {
+            let mut changes = self.subscribe();
+            let _ = changes.wait_for(|value| *value != since).await;
+        }
     }
 
     /// Raise a hint as an address change would, at most once every 250 ms.
