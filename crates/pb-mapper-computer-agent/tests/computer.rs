@@ -165,6 +165,14 @@ impl Backend for Desktop {
         jpeg.extend_from_slice(&[0xff, 0xd9]);
         Ok(jpeg)
     }
+    fn focus_marker(
+        &mut self,
+        _: &pb_mapper_desktop_host::DesktopContext,
+    ) -> pb_mapper_desktop_host::Result<Option<u64>> {
+        Ok(Some(u64::from(
+            self.1.focus_changed.load(Ordering::Acquire),
+        )))
+    }
     fn input(&mut self, input: &Input) -> pb_mapper_desktop_host::Result<()> {
         let (mask, down) = match input {
             Input::Button { down, .. } => (1, *down),
@@ -498,11 +506,14 @@ async fn the_native_path_serves_gui_shell_files_and_forwarding() {
             ],
         },
     };
-    assert!(
+    assert_eq!(
         remote
             .call::<InputReply>(&batch, &[], Duration::from_secs(5))
             .await
-            .is_err()
+            .unwrap_err()
+            .into_failure()
+            .kind,
+        FailureKind::Partial
     );
     assert_eq!(
         *machine.seen.actions.lock().unwrap(),
@@ -532,6 +543,13 @@ async fn a_secure_desktop_falls_back_to_the_remote_desktop() {
         (shot.format, shot.width, shot.height),
         (ImageFormat::Jpeg, 1600, 900)
     );
+    // A second caller can look without invalidating the first caller's
+    // coordinates. Both can still use their own capture after control starts.
+    let peer = driver.for_caller(pb_mapper_computer_agent::Caller::new());
+    let other = peer
+        .screenshot(Default::default(), Via::Desktop)
+        .await
+        .unwrap();
     // The middle of the picture is the middle of the shared display.
     let (x, y) = (f64::from(shot.width) / 2.0, f64::from(shot.height) / 2.0);
     let report = driver
@@ -539,6 +557,14 @@ async fn a_secure_desktop_falls_back_to_the_remote_desktop() {
         .await
         .unwrap();
     assert_eq!(report.tier, Tier::Desktop);
+    peer.click(
+        Target::Pixel { x, y },
+        MouseButton::Left,
+        1,
+        Some(other.capture),
+    )
+    .await
+    .unwrap();
     // Keys without coordinates fall back at once, with the reason.
     let typed = driver.keys("ctrl+a".into()).await.unwrap();
     assert_eq!(typed.tier, Tier::Desktop);
@@ -566,6 +592,26 @@ async fn a_secure_desktop_falls_back_to_the_remote_desktop() {
     }
     // Nothing reached the computer service while it was behind UAC.
     assert!(machine.seen.actions.lock().unwrap().is_empty());
+
+    // A different foreground, even at the same geometry, must still
+    // invalidate the peer's coordinates before submitting input.
+    machine.seen.focus_changed.store(true, Ordering::Release);
+    driver
+        .screenshot(Default::default(), Via::Desktop)
+        .await
+        .unwrap();
+    assert_eq!(
+        peer.click(
+            Target::Pixel { x, y },
+            MouseButton::Left,
+            1,
+            Some(other.capture)
+        )
+        .await
+        .unwrap_err()
+        .kind,
+        FailureKind::Stale
+    );
 
     // Out of UAC, the computer service serves again.
     machine.seen.secure.store(false, Ordering::Release);

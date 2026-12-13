@@ -5,15 +5,18 @@
 //! ```text
 //! GET  /health                                  no token needed
 //! POST /mcp, DELETE /mcp                        MCP Streamable HTTP (mcp_http.rs)
+//! POST /v1/sessions                             open a private REST session
+//! DELETE /v1/sessions                           end the named REST session
 //! GET  /v1/computers                            the fleet
 //! GET  /v1/tools                                every tool's schema, no computer argument;
 //!                                               pixels require their capture
 //! POST /v1/computers/{id or name}/tools/{tool}  the tool's arguments as a JSON object
+//! GET /v1/computers/{id or name}/actions/{action_id}   local receipt
 //! GET /v1/computers/{id or name}/session-state  local observations only
 //! POST /v1/computers/{id or name}/check         which path works
 //! ```
 
-use crate::server::Shared;
+use crate::server::{Api, Shared};
 use crate::{guard, mcp_http};
 use base64::Engine;
 use bytes::Bytes;
@@ -74,7 +77,10 @@ fn status_of(kind: FailureKind) -> StatusCode {
         FailureKind::Timeout => StatusCode::GATEWAY_TIMEOUT,
         FailureKind::Unreachable => StatusCode::BAD_GATEWAY,
         FailureKind::Unsupported => StatusCode::NOT_IMPLEMENTED,
-        FailureKind::Failed | FailureKind::Unknown => StatusCode::INTERNAL_SERVER_ERROR,
+        FailureKind::OutcomeUnknown
+        | FailureKind::Partial
+        | FailureKind::Failed
+        | FailureKind::Unknown => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
 
@@ -201,13 +207,44 @@ pub(crate) async fn answer(shared: &Shared, request: Request<Incoming>) -> Respo
     if !guard::authorized(&token, request.headers()) {
         return unauthorized();
     }
+    let session = || request.headers().get(SESSION).and_then(|s| s.to_str().ok());
     match (segments.as_slice(), method) {
+        (["v1", "sessions"], Method::POST) => match shared.open_session(Api::Rest) {
+            Ok(id) => session_response(&id, json(StatusCode::OK, &json!({"ok":true}))),
+            Err(_) => refusal(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "busy",
+                "could not open a session",
+            ),
+        },
+        (["v1", "sessions"], Method::DELETE) => {
+            if session().is_some_and(|id| shared.close_session(Api::Rest, id)) {
+                empty(StatusCode::NO_CONTENT)
+            } else {
+                no_session()
+            }
+        }
+        (["v1", "sessions"], _) => not_allowed("POST, DELETE"),
+        (["v1", "computers", computer, "actions", action_id], Method::GET) => {
+            let Some(caller) = session().and_then(|id| shared.caller(Api::Rest, id)) else {
+                return no_session();
+            };
+            respond(
+                shared,
+                computer,
+                caller,
+                "action_result",
+                json!({"action_id":action_id}),
+            )
+            .await
+        }
+        (["v1", "computers", _, "actions", _], _) => not_allowed("GET"),
         (["mcp"], Method::POST) => mcp_http::post(shared, &token, request).await,
         (["mcp"], Method::DELETE) => mcp_http::delete(shared, &request),
         (["mcp"], _) => not_allowed("POST, DELETE"),
         (["v1", "computers"], Method::GET) => json(
             StatusCode::OK,
-            &json!({ "ok": true, "computers": shared.fleet.list() }),
+            &json!({ "ok": true, "computers": shared.fleet.inventory() }),
         ),
         (["v1", "tools"], Method::GET) => json(
             StatusCode::OK,
@@ -251,6 +288,23 @@ pub(crate) async fn turn<'a>(
     shared.holds(token).then_some(turn)
 }
 
+const SESSION: &str = "pb-mapper-session-id";
+
+fn no_session() -> Response<Body> {
+    refusal(
+        StatusCode::NOT_FOUND,
+        "no_session",
+        "open a session with POST /v1/sessions and return Pb-Mapper-Session-Id",
+    )
+}
+
+fn session_response(id: &str, mut response: Response<Body>) -> Response<Body> {
+    if let Ok(header) = HeaderValue::from_str(id) {
+        response.headers_mut().insert(SESSION, header);
+    }
+    response
+}
+
 /// `tool` on `computer`, its arguments the body's JSON object.
 async fn call(
     shared: &Shared,
@@ -266,6 +320,13 @@ async fn call(
             &format!("no tool {tool:?}: GET /v1/tools lists them"),
         );
     }
+    let session = match request.headers().get(SESSION) {
+        Some(value) => match value.to_str() {
+            Ok(id) => Some(id.to_owned()),
+            Err(_) => return no_session(),
+        },
+        None => None,
+    };
     let body = match read_body(request, shared.max_body).await {
         Ok(body) => body,
         Err(refused) => return *refused,
@@ -284,15 +345,54 @@ async fn call(
             }
         }
     };
-    if let Err(failure) = pb_mapper_computer_mcp::shared_capture(tool, &arguments) {
-        return failed(&failure);
-    }
-    let Some(_turn) = turn(shared, token).await else {
-        return unauthorized();
+    let passive = matches!(tool, "computer_session_state" | "action_result");
+    let _turn = if passive {
+        None
+    } else {
+        let Some(turn) = turn(shared, token).await else {
+            return unauthorized();
+        };
+        Some(turn)
     };
-    // Named once its turn has come: the computer as the fleet has it now,
-    // not one removed, or reached another way, while the call waited.
-    match pb_mapper_computer_mcp::call_on(&shared.fleet, computer, tool, arguments).await {
+    if !shared.holds(token) {
+        return unauthorized();
+    }
+    let id = match session {
+        Some(id) => id,
+        None if tool == "computer_session_state" => {
+            return respond(shared, computer, Default::default(), tool, arguments).await;
+        }
+        None if tool == "action_result" => return no_session(),
+        None => match shared.open_session(Api::Rest) {
+            Ok(id) => id,
+            Err(_) => {
+                return refusal(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "busy",
+                    "could not open a session",
+                );
+            }
+        },
+    };
+    let Some(caller) = shared.caller(Api::Rest, &id) else {
+        return no_session();
+    };
+    session_response(
+        &id,
+        respond(shared, computer, caller, tool, arguments).await,
+    )
+}
+
+async fn respond(
+    shared: &Shared,
+    computer: &str,
+    caller: pb_mapper_computer_mcp::Caller,
+    tool: &str,
+    arguments: Value,
+) -> Response<Body> {
+    match pb_mapper_computer_mcp::call_from(&shared.fleet, computer, Some(caller), tool, arguments)
+        .await
+    {
         Ok(reply) => {
             let text = reply.text();
             let images: Vec<Value> = reply
@@ -309,7 +409,12 @@ async fn call(
                 &json!({ "ok": true, "result": reply.for_programs(), "text": text, "images": images }),
             )
         }
-        Err(failure) => failed(&failure),
+        Err(error) => json(
+            status_of(error.failure.kind),
+            &json!({
+                "ok": false, "error": error_json(&error.failure), "receipt": error.receipt,
+            }),
+        ),
     }
 }
 
@@ -325,7 +430,7 @@ fn check_json(check: &Check) -> Value {
         Err(failure) => json!({ "ok": false, "error": error_json(failure) }),
     };
     let path = check.path().map_or("none", Tier::as_str);
-    json!({ "ok": true, "path": path, "native": native, "desktop": desktop })
+    json!({ "ok": true, "source":"active_check", "age_ms":0, "observed_at":check.observed_at, "path": path, "native": native, "desktop": desktop })
 }
 
 async fn check(shared: &Shared, token: &Arc<str>, computer: &str) -> Response<Body> {

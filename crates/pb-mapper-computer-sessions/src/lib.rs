@@ -36,8 +36,64 @@ pub struct AgentControl {
     pub access: Access,
 }
 
+/// The controller distinguishes missing pictures from a known protected desktop.
+#[derive(Clone, Copy, Debug, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum PictureState {
+    Never,
+    Waiting,
+    Recent,
+    LastPicture,
+    Unavailable,
+    SecureDesktop,
+    Revoked,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum ApplicationState {
+    Available,
+    Timeout,
+    Unreachable,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Application {
+    pub state: ApplicationState,
+    pub source: &'static str,
+    pub observed_at: u64,
+    pub age_ms: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct LastPicture {
+    pub source: Source,
+    pub observed_at: u64,
+    pub age_ms: u64,
+}
+
+/// Local estimates at observation. Idle countdowns are only present
+/// while a scheduler is running and the corresponding lane is idle.
+#[derive(Clone, Debug, Serialize)]
+pub struct Recovery {
+    pub source: &'static str,
+    pub observed_at: u64,
+    pub age_ms: u64,
+    pub picture: PictureState,
+    pub last_picture: Option<LastPicture>,
+    pub application: Option<Application>,
+    pub native_retry_in_ms: Option<u64>,
+    pub native_idle_in_ms: Option<u64>,
+    pub desktop_idle_in_ms: Option<u64>,
+    pub idle_sweep_ms: Option<u64>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct SessionState {
+    pub observed_at: u64,
+    pub age_ms: u64,
+    pub source: &'static str,
+    pub recovery: Option<Recovery>,
     pub agent_control: Option<AgentControl>,
     /// Current GUI input only. Never included in the path history.
     pub agent_activity: Option<Activity>,
@@ -97,10 +153,10 @@ struct Entry {
     sampled: Option<Instant>,
 }
 
-fn ms(elapsed: Duration) -> u64 {
+pub fn ms(elapsed: Duration) -> u64 {
     u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
 }
-fn unix_ms() -> u64 {
+pub fn unix_ms() -> u64 {
     ms(SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default())
@@ -344,6 +400,10 @@ impl Sessions {
             })
             .min_by_key(|a| a.age_ms);
         SessionState {
+            source: "controller",
+            observed_at: unix_ms(),
+            age_ms: 0,
+            recovery: None,
             agent_control,
             agent_activity,
             state: if connected { "connected" } else { "idle" },

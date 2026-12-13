@@ -27,11 +27,28 @@ test.skipIf(!example)(
       expect((await sdk.sessionState(id)).state).toBe("idle");
       const shot = await sdk.call(id, "screenshot", { via: "desktop" });
       expect(shot.images[0].mime).toBe("image/jpeg");
-      const clicked = await sdk.call(id, "click", {
-        x: 40, y: 50, capture: shot.result.capture,
+      const other = new ComputerClient({ token, port: Number(port) });
+      const args = { x: 40, y: 50, capture: shot.result.capture, action_id: "pointer", screenshot: true };
+      await expect(other.call(id, "click", args)).rejects.toMatchObject({
+        receipt: { status: "stale_capture" },
       });
+      const clicked = await sdk.call(id, "click", args);
+      expect(clicked.result.receipt.status).toBe("accepted");
+      expect(clicked.result.screenshot.fresh).toBe(true);
+      await expect(sdk.call(id, "click", args)).rejects.toMatchObject({
+        status: 409, receipt: { status: "accepted" },
+      });
+      expect((await sdk.actionResult(id, "pointer")).status).toBe("accepted");
+      expect((await other.actionResult(id, "pointer")).status).toBe("stale_capture");
+      await other.close();
       expect(clicked.result.tier).toBe("desktop");
-      expect((await sdk.sessionState(id)).participants[0].source).toBe("agent_desktop");
+      await sdk.reportApplication(id, "timeout");
+      const session = await sdk.sessionState(id);
+      expect(session.participants[0].source).toBe("agent_desktop");
+      expect(session.state).toBe("connected");
+      expect(session.recovery.application.state).toBe("timeout");
+      expect(session.recovery.desktop_idle_in_ms).toBeGreaterThan(0);
+      await sdk.close();
     } finally {
       output.close();
       gateway.stdin.end();

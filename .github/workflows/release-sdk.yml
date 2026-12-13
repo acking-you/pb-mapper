@@ -231,6 +231,7 @@ jobs:
             crates/pb-mapper-computer-host \
             crates/pb-mapper-computer-ocr \
             crates/pb-mapper-computer-sessions \
+            crates/pb-mapper-computer-actions \
             crates/pb-mapper-computer-agent \
             crates/pb-mapper-computer-fleet \
             crates/pb-mapper-computer-mcp \

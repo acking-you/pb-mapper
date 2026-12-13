@@ -85,6 +85,30 @@ class AgentComputersCard extends StatelessWidget {
                 _SessionOffer(target: offer, store: store),
                 const SizedBox(height: 10),
               ],
+              if (computers.isNotEmpty) ...[
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 10,
+                  children: [
+                    TextButton.icon(
+                      onPressed: () => unawaited(store.refresh()),
+                      icon: const Icon(
+                        AppIcons.refresh,
+                        size: AppIconSize.inline,
+                      ),
+                      label: Text(l10n.agentsPassiveRefresh),
+                    ),
+                    Text(
+                      l10n.agentsActiveHint,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: quietText(scheme),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+              ],
               if (computers.isEmpty)
                 EmptyNote(
                   icon: AppIcons.agent,
@@ -424,6 +448,7 @@ class _ComputerRow extends StatelessWidget {
                 padding: const EdgeInsetsDirectional.only(start: 54, top: 10),
                 child: actions,
               ),
+            if (c.recovery case final recovery?) _RecoveryNote(recovery),
             if (check?.desktop.code == 'LEGACY_VIDEO')
               Align(
                 alignment: AlignmentDirectional.centerStart,
@@ -442,6 +467,58 @@ class _ComputerRow extends StatelessWidget {
           ],
         );
       },
+    );
+  }
+}
+
+class _RecoveryNote extends StatelessWidget {
+  const _RecoveryNote(this.recovery);
+
+  final AgentRecovery recovery;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final now = DateTime.now();
+    final application = switch (recovery.application) {
+      'timeout' => l10n.agentsAppTimeout,
+      'unreachable' => l10n.agentsAppUnreachable,
+      'available' => l10n.agentsAppAvailable,
+      _ => null,
+    };
+    final picture = switch (recovery.picture) {
+      'waiting' => l10n.agentsWaitingPicture,
+      'secure_desktop' => l10n.agentsSecurePicture,
+      'unavailable' => l10n.agentsNoPicture,
+      'revoked' => l10n.agentsAccessRevoked,
+      _ => null,
+    };
+    final lines = [
+      ?picture,
+      if (recovery.lastPicture case final observed?)
+        l10n.agentsLastPicture(formatLastSeen(context, observed, now)),
+      if (recovery.retry case final seconds?) l10n.agentsRetryNative(seconds),
+      if (recovery.desktopIdle case final seconds?)
+        l10n.agentsDesktopIdle(seconds),
+      if (recovery.nativeIdle case final seconds?)
+        l10n.agentsNativeIdle(seconds),
+      if (application != null) ...[
+        application,
+        if (recovery.reportedAt case final observed?)
+          formatLastSeen(context, observed, now),
+      ],
+    ];
+    if (lines.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsetsDirectional.only(start: 54, top: 6),
+      child: Text(
+        lines.join(' · '),
+        style: TextStyle(
+          fontSize: 12.5,
+          height: 1.5,
+          color: quietText(Theme.of(context).colorScheme),
+        ),
+      ),
     );
   }
 }
@@ -507,6 +584,13 @@ class _CheckResult extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (check.observedAt case final observed?)
+            Text(
+              l10n.agentsLastCheck(
+                formatLastSeen(context, observed, DateTime.now()),
+              ),
+              style: TextStyle(fontSize: 12, color: quietText(scheme)),
+            ),
           Text(
             _checkTitle(l10n, computer, check),
             style: TextStyle(
@@ -655,6 +739,13 @@ class _PreviewPanel extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 8),
+          if (picture.observedAt case final observed?)
+            Text(
+              l10n.agentsLastPicture(
+                formatLastSeen(context, observed, DateTime.now()),
+              ),
+              style: TextStyle(fontSize: 12, color: quietText(scheme)),
+            ),
           Text(
             l10n.agentsPreviewMeta(
               w,

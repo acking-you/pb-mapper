@@ -95,6 +95,7 @@ pb-mapper/
 │   ├── pb-mapper-computer-shell/    # Commands, jobs, files, process trees
 │   ├── pb-mapper-computer-host/     # The served machine: service, GUI thread
 │   ├── pb-mapper-computer-ocr/      # Text recognition (Vision on macOS)
+│   ├── pb-mapper-computer-actions/  # Caller-scoped action receipts
 │   ├── pb-mapper-computer-agent/    # The controller: the fallback chain
 │   ├── pb-mapper-computer-sessions/ # Local path observations shared by the viewer and agents
 │   ├── pb-mapper-computer-fleet/    # The computers agents may use, each
@@ -218,7 +219,7 @@ pb-mapper-computer-shell ─▶ pb-mapper-computer-proto
 pb-mapper-computer-mcp ─▶ pb-mapper-computer-fleet ─▶ pb-mapper-computer-agent,
                            pb-mapper-desktop-proto, pb-mapper-client
 pb-mapper-computer-{fleet,agent} ─▶ pb-mapper-computer-sessions ─▶ pb-mapper-desktop-viewer, pb-mapper-client
-pb-mapper-computer-agent ─▶ pb-mapper-computer-{ocr,proto},
+pb-mapper-computer-agent ─▶ pb-mapper-computer-{actions,ocr,proto,sessions},
                             pb-mapper-desktop-{transport,viewer}, pb-mapper-client
 ```
 
@@ -911,13 +912,17 @@ Nothing in the SDK crates knows it exists.
 - **`pb-mapper-computer-ocr/`**: `Match`, `TextBox`, `pick` (a click
   takes only one best exact or whole-word match); `vision.rs`: Vision on a
   macOS controller
+- **`pb-mapper-computer-actions/`** owns a bounded in-memory receipt ledger
+  per driver. A caller and opaque action ID reserve a single submission.
+  The record survives a cancelled wait and contains no input or image data.
 - **`pb-mapper-computer-agent/`**: The controller
   - `remote.rs`: `Remote`, the pinned connections (one for the GUI, up to
     four for work), resend only what changes nothing; `desktop.rs`:
     `DesktopLink`, a JPEG viewer that presents every picture and sends the
     desktop's input
-  - `driver.rs`: `Driver`, the fallback chain and the captures whose pixels
-    the agent points into; a computer service only a desktop invitation
+  - `driver.rs` holds the fallback chain and caller handles.
+    `driver/screen.rs` binds captures to the caller, connection and frame.
+    In the fallback chain a computer service only a desktop invitation
     implies (`implied`) falls back when it refuses. `driver/service.rs`:
     what only the computer service answers (windows, commands, jobs,
     files). `driver/session.rs`: its connections over time, the remote
@@ -930,12 +935,16 @@ Nothing in the SDK crates knows it exists.
 - **`pb-mapper-computer-sessions/`** keeps weak references to the app's
   viewer and agent connections for one invitation. It samples only the
   active path, names a standby separately and keeps the last 64 observed
-  changes. The allowlist excludes addresses and service names.
+  changes. The allowlist excludes addresses and service names. A driver
+  also exposes the last picture's age, idle and native retry estimates,
+  and an optional caller report about application availability. None of
+  these observations renews an idle connection.
 - **`pb-mapper-computer-fleet/`**: `Fleet`, the computers agents may use
   (this one, remembered, added), each with a `Driver` made when first
   worked and kept while it is reached the same way, and let go of when its
-  computer leaves, the relay changes, or no call used it for a while
-  (`release_idle`); `check` and `preview` on a driver of their own, a
+  computer leaves or the relay changes. The idle sweep drops connections
+  and invalidates their input context while retaining action receipts.
+  The fleet runs `check` and `preview` on a driver of their own, a
   preview bounded by what its bytes decode to; `Reach`, an invitation of
   either kind as a computer; `computer_from_desktop`, the computer service
   a `pbd1.` implies

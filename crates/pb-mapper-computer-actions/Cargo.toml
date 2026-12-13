@@ -1,0 +1,19 @@
+[package]
+name = "pb-mapper-computer-actions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Caller-scoped action receipts for the pb-mapper computer-use SDK"
+publish = ["crates-io"]
+
+[dependencies]
+pb-mapper-computer-proto.workspace = true
+parking_lot.workspace = true
+rand.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

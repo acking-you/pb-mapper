@@ -3,7 +3,7 @@
 use crate::reply::{Image, Part, Reply};
 use pb_mapper_computer_agent::{ActionReport, Shot, Tier};
 use pb_mapper_computer_agent::{Match, TextBox};
-use pb_mapper_computer_fleet::Summary;
+use pb_mapper_computer_fleet::Inventory;
 use pb_mapper_computer_proto::{
     EntryKind, ExecReply, JobInfo, JobOutputReply, ListDirReply, UiTree, WindowInfo,
 };
@@ -36,9 +36,10 @@ pub(super) fn utf8_window(bytes: &[u8], cut_front: bool) -> Option<(usize, &str)
 
 /// What `list_computers` answers: a line a computer, and where to add one
 /// when there is none.
-pub(super) fn computers(computers: &[Summary]) -> Reply {
+pub(super) fn computers(computers: &[Inventory]) -> Reply {
     let mut text = String::new();
-    for computer in computers {
+    for observation in computers {
+        let computer = &observation.summary;
         let paths = match (computer.native, computer.desktop) {
             (true, true) => "computer service, remote desktop as its fallback",
             (true, false) => "computer service",
@@ -83,6 +84,12 @@ pub(super) fn shot(shot: &Shot) -> Vec<Part> {
     if let Some(reason) = &shot.fallback {
         let _ = write!(caption, " (fell back: {reason})");
     }
+    let _ = write!(
+        caption,
+        " · {} · {} ms old",
+        if shot.fresh { "fresh" } else { "last picture" },
+        shot.frame_age_ms
+    );
     caption.push_str(" · x/y in other tools are pixels of this picture");
     vec![
         Part::Image(Image {
@@ -94,7 +101,7 @@ pub(super) fn shot(shot: &Shot) -> Vec<Part> {
 }
 
 pub(super) fn report(report: &ActionReport) -> String {
-    let mut line = format!("done · via {} · {}", tier(report.tier), report.route);
+    let mut line = format!("submitted · via {} · {}", tier(report.tier), report.route);
     if let Some(detail) = &report.detail {
         let _ = write!(line, " · {detail}");
     }

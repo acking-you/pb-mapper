@@ -314,35 +314,49 @@ impl AndroidComputer {
         // Plan every action before performing any: one the phone cannot do
         // changes nothing.
         let planned = input::plan(&request.actions, self.pointer, &geometry)?;
-        let mut performed = 0;
-        for action in planned {
-            check(self)?;
-            for (index, step) in action.steps.iter().enumerate() {
-                if index != 0 {
-                    check(self)?;
-                }
-                match step {
-                    Step::Call(call) => {
-                        let extra = Duration::from_millis(step.duration_ms());
-                        self.ask::<Done>(call, extra)?;
+        let mut applied = false;
+        let run = || -> Result<u32, Failure> {
+            let mut performed = 0;
+            for action in planned {
+                check(self)?;
+                for (index, step) in action.steps.iter().enumerate() {
+                    if index != 0 {
+                        check(self)?;
                     }
-                    Step::Wait(ms) => {
-                        let mut left = *ms;
-                        while left > 0 {
-                            while_waiting()?;
-                            let slice = left.min(25);
-                            std::thread::sleep(Duration::from_millis(u64::from(slice)));
-                            left -= slice;
+                    match step {
+                        Step::Call(call) => {
+                            let extra = Duration::from_millis(step.duration_ms());
+                            self.ask::<Done>(call, extra)?;
+                            applied = true;
+                        }
+                        Step::Wait(ms) => {
+                            let mut left = *ms;
+                            while left > 0 {
+                                while_waiting()?;
+                                let slice = left.min(25);
+                                std::thread::sleep(Duration::from_millis(u64::from(slice)));
+                                left -= slice;
+                            }
                         }
                     }
                 }
+                // Only now: an action that failed left the finger where the one
+                // before it did.
+                self.pointer = action.pointer;
+                performed += 1;
             }
-            // Only now: an action that failed left the finger where the one
-            // before it did.
-            self.pointer = action.pointer;
-            performed += 1;
-        }
-        Ok(performed)
+            Ok(performed)
+        };
+        run().map_err(|error| {
+            if applied {
+                Failure::new(
+                    FailureKind::Partial,
+                    "part of the gesture was sent; inspect the phone",
+                )
+            } else {
+                error
+            }
+        })
     }
 }
 

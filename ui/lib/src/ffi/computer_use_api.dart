@@ -215,6 +215,50 @@ enum AgentComputerSource {
   };
 }
 
+DateTime? _observedAt(Object? value) {
+  final ms = _int(value);
+  if (ms == null || ms <= 0 || ms > 8640000000000000) return null;
+  return DateTime.fromMillisecondsSinceEpoch(ms);
+}
+
+/// Refreshing this record never opens or keeps a remote connection.
+@immutable
+class AgentRecovery {
+  const AgentRecovery._(
+    this.picture,
+    this.lastPicture,
+    this.retry,
+    this.nativeIdle,
+    this.desktopIdle,
+    this.application,
+    this.reportedAt,
+  );
+
+  static AgentRecovery? fromJson(Object? json) {
+    final data = _map(json);
+    if (data.isEmpty) return null;
+    final application = _map(data['application']);
+    int? seconds(String key) {
+      final ms = _int(data[key]);
+      return ms == null || ms < 0 ? null : (ms + 999) ~/ 1000;
+    }
+
+    return AgentRecovery._(
+      _text(data['picture']),
+      _observedAt(_map(data['last_picture'])['observed_at']),
+      seconds('native_retry_in_ms'),
+      seconds('native_idle_in_ms'),
+      seconds('desktop_idle_in_ms'),
+      _text(application['state']),
+      _observedAt(application['observed_at']),
+    );
+  }
+
+  final String? picture, application;
+  final int? retry, nativeIdle, desktopIdle;
+  final DateTime? lastPicture, reportedAt;
+}
+
 /// One computer agents can use.
 @immutable
 class AgentComputer {
@@ -225,7 +269,10 @@ class AgentComputer {
     this.native = false,
     this.desktop = false,
     this.connected = false,
+    this.recovery,
   });
+
+  final AgentRecovery? recovery;
 
   /// Null without an id, which nothing could address.
   static AgentComputer? fromJson(Object? json) {
@@ -239,6 +286,7 @@ class AgentComputer {
       native: data['native'] == true,
       desktop: data['desktop'] == true,
       connected: data['connected'] == true,
+      recovery: AgentRecovery.fromJson(data['recovery']),
     );
   }
 
@@ -356,7 +404,10 @@ class ComputerUseProbe {
 /// `computer_use_check`: the way agents would take, and each way's answer.
 @immutable
 class ComputerUseCheck {
+  final DateTime? observedAt;
+
   const ComputerUseCheck({
+    this.observedAt,
     this.path = ComputerUsePath.none,
     this.native = const ComputerUseProbe(),
     this.desktop = const ComputerUseProbe(),
@@ -364,6 +415,7 @@ class ComputerUseCheck {
 
   factory ComputerUseCheck.fromJson(Map<String, dynamic> json) =>
       ComputerUseCheck(
+        observedAt: _observedAt(json['observed_at']),
         path: ComputerUsePath.parse(json['path']),
         native: ComputerUseProbe.fromJson(json['native']),
         desktop: ComputerUseProbe.fromJson(json['desktop']),
@@ -376,7 +428,10 @@ class ComputerUseCheck {
 /// `computer_use_preview`: a small screenshot, as an agent would see it.
 @immutable
 class ComputerUsePreview {
+  final DateTime? observedAt;
+
   const ComputerUsePreview({
+    this.observedAt,
     required this.bytes,
     this.width = 0,
     this.height = 0,
@@ -386,6 +441,7 @@ class ComputerUsePreview {
   /// Throws a [FormatException] when the picture is not base64.
   factory ComputerUsePreview.fromJson(Map<String, dynamic> json) =>
       ComputerUsePreview(
+        observedAt: _observedAt(json['observed_at']),
         bytes: base64Decode(_text(json['data']) ?? ''),
         width: _int(json['width']) ?? 0,
         height: _int(json['height']) ?? 0,

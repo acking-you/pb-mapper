@@ -493,7 +493,10 @@ async fn shared_input_requires_a_new_turn_and_a_new_picture() {
             .access
             .unwrap()
             .revision;
-        assert!(typing.await.unwrap().is_err());
+        assert_eq!(
+            typing.await.unwrap().unwrap_err().into_failure().kind,
+            FailureKind::Partial
+        );
         assert_eq!(
             *machine.seen.actions.lock().unwrap(),
             [press(true), press(false)]
@@ -571,6 +574,12 @@ async fn shared_input_requires_a_new_turn_and_a_new_picture() {
             .unwrap()
             .revision;
         manage(Manage::Share { seconds: 120 }, expired).await;
+        // Even with a fresh observation, the owner's departure below
+        // must stop writes on both services.
+        driver
+            .screenshot(Default::default(), Via::Native)
+            .await
+            .unwrap();
         // The other input lane is in a modified drag when the owner
         // leaves. Both the key and the button must be released.
         let stills = Viewer::connect_stills(&client, &agent, relay_only())

@@ -125,7 +125,10 @@ fn code_for(kind: FailureKind) -> ErrorCode {
         FailureKind::Timeout => ErrorCode::Timeout,
         FailureKind::Unreachable => ErrorCode::ServerUnreachable,
         FailureKind::Busy => ErrorCode::HostBusy,
-        FailureKind::Failed | FailureKind::Unknown => ErrorCode::Internal,
+        FailureKind::OutcomeUnknown
+        | FailureKind::Partial
+        | FailureKind::Failed
+        | FailureKind::Unknown => ErrorCode::Internal,
     }
 }
 
@@ -146,7 +149,7 @@ fn check_json(check: &Check) -> Value {
             "message": failure.message}),
     };
     let path = check.path().map_or("none", Tier::as_str);
-    json!({"path": path, "native": native, "desktop": desktop})
+    json!({"source": "active_check", "age_ms":0, "observed_at":check.observed_at, "path": path, "native": native, "desktop": desktop})
 }
 
 /// `computer_use_check`: which path to computer `id` works.
@@ -193,6 +196,9 @@ pub(super) async fn preview(
         .await
         .map_err(failure_error)?;
     Ok(json!({
+        "source": "active_preview",
+        "observed_at": preview.observed_at,
+        "age_ms": preview.age_ms,
         "format": match preview.format {
             ImageFormat::Png => "png",
             ImageFormat::Jpeg => "jpeg",

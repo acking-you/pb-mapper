@@ -16,8 +16,8 @@ use pb_mapper_desktop_transport::{security, wire};
 use quinn::rustls::pki_types::ServerName;
 use serde::de::DeserializeOwned;
 use std::io;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 use tokio::sync::{Mutex, Semaphore};
@@ -35,8 +35,8 @@ pub type Stream = TlsStream<TcpStream>;
 
 #[derive(Debug)]
 pub enum CallError {
-    /// The host is not reachable, or the connection broke. `sent`: after the
-    /// request was written, so the host may have carried it out.
+    /// A transport failure. Once a write starts, the host may have
+    /// received the entire request even if the flush fails (`sent`).
     Transport { error: io::Error, sent: bool },
     /// The host's certificate is not the invitation's.
     IdentityChanged,
@@ -64,7 +64,7 @@ impl CallError {
                 format!("the computer service does not answer: {error}"),
             ),
             Self::Transport { error, sent: true } => Failure::new(
-                FailureKind::Unreachable,
+                FailureKind::OutcomeUnknown,
                 format!(
                     "the connection broke after the request was sent, so whether it was carried out is unknown: look before repeating it ({error})"
                 ),
@@ -95,7 +95,8 @@ impl CallError {
             Self::Protocol(what) => {
                 Failure::failed(format!("the computer broke the protocol: {what}"))
             }
-            Self::Unreadable => Failure::failed(
+            Self::Unreadable => Failure::new(
+                FailureKind::OutcomeUnknown,
                 "the computer's answer cannot be read, so whether the request was carried out is unknown: look before repeating it",
             ),
         }
@@ -179,19 +180,6 @@ pub(crate) fn let_go() -> Failure {
     )
 }
 
-struct Broken {
-    /// The call may have reached the host.
-    sent: bool,
-    error: io::Error,
-}
-
-fn broken(sent: bool) -> impl Fn(wire::WireError) -> Broken {
-    move |error| Broken {
-        sent,
-        error: error.into(),
-    }
-}
-
 impl Remote {
     pub fn new(client: Client, invitation: ComputerInvitation, options: ConnectOptions) -> Self {
         Self::with_sessions(client, invitation, options, Default::default())
@@ -232,15 +220,23 @@ impl Remote {
         self.open.load(Ordering::Relaxed) > 0
     }
 
+    /// A pending GUI call cannot be reclaimed. Never queue behind it.
+    pub(crate) fn gui_idle(&self) -> Option<Duration> {
+        Some(self.gui.try_lock().ok()?.as_ref()?.used.elapsed())
+    }
+
     /// Closes the connections no call used for `idle`; one in a call
     /// stays. The next call opens another.
-    pub(crate) fn release_idle(&self, idle: Duration) {
+    pub(crate) fn release_idle(&self, idle: Duration) -> bool {
+        let mut released = false;
         if let Ok(mut gui) = self.gui.try_lock()
             && gui.as_ref().is_some_and(|conn| conn.used.elapsed() >= idle)
         {
             *gui = None;
+            released = true;
         }
         self.idle().retain(|conn| conn.used.elapsed() < idle);
+        released
     }
 
     fn idle(&self) -> std::sync::MutexGuard<'_, Vec<Conn>> {
@@ -309,6 +305,20 @@ impl Remote {
         data: &[u8],
         wait: Duration,
     ) -> Result<(T, Bytes), CallError> {
+        self.call_bound(request, data, wait, None)
+            .await
+            .map(|(reply, bytes, _)| (reply, bytes))
+    }
+
+    /// Validate a capture or element against the exact GUI connection
+    /// under the same lock that takes it for the write.
+    pub(crate) async fn call_bound<T: DeserializeOwned>(
+        &self,
+        request: &Request,
+        data: &[u8],
+        wait: Duration,
+        expected: Option<&Weak<Connection>>,
+    ) -> Result<(T, Bytes, Weak<Connection>), CallError> {
         let work = matches!(
             request,
             Request::Exec(_)
@@ -340,13 +350,15 @@ impl Remote {
         }
         if !work {
             let mut slot = self.gui.lock().await;
-            return self.on(&mut slot, &json, data, wait, read_only).await;
+            return self
+                .on(&mut slot, &json, data, wait, read_only, expected)
+                .await;
         }
         // An idle work connection, else another while fewer than
         // `WORK_CONNECTIONS` are open.
         let _permit = self.working.acquire().await.ok();
         let mut slot = self.idle().pop();
-        let result = self.on(&mut slot, &json, data, wait, read_only).await;
+        let result = self.on(&mut slot, &json, data, wait, read_only, None).await;
         if let Some(conn) = slot {
             self.idle().push(conn);
         }
@@ -363,33 +375,50 @@ impl Remote {
         data: &[u8],
         wait: Duration,
         read_only: bool,
-    ) -> Result<(T, Bytes), CallError> {
+        expected: Option<&Weak<Connection>>,
+    ) -> Result<(T, Bytes, Weak<Connection>), CallError> {
         for attempt in 1..=2 {
             // Asked here, its turn come: a call may have waited behind
             // others while the computer was let go of.
             if self.closed.load(Ordering::Relaxed) {
                 return Err(CallError::Remote(let_go()));
             }
+            // Choose or reject the connection once. A caller-bound
+            // request never redials, even on the idle cutoff boundary.
+            if let Some(expected) = expected
+                && slot.as_ref().is_none_or(|conn| {
+                    conn.used.elapsed() > STALE
+                        || !Weak::ptr_eq(expected, &Arc::downgrade(&conn.tunnel))
+                })
+            {
+                return Err(CallError::Remote(Failure::new(
+                    FailureKind::Stale,
+                    "the GUI session changed; take another screenshot or UI tree",
+                )));
+            }
             let mut conn = match slot.take() {
-                Some(conn) if read_only || conn.used.elapsed() <= STALE => conn,
+                Some(conn) if expected.is_some() || read_only || conn.used.elapsed() <= STALE => {
+                    conn
+                }
                 _ => self.opened().await?,
             };
             match exchange(&mut conn, json, data, wait).await {
                 Ok((json, binary)) => {
                     conn.used = Instant::now();
+                    let session = Arc::downgrade(&conn.tunnel);
                     *slot = Some(conn);
                     return match serde_json::from_slice::<Outcome<T>>(&json) {
-                        Ok(Outcome::Ok(value)) => Ok((value, binary)),
+                        Ok(Outcome::Ok(value)) => Ok((value, binary, session)),
                         Ok(Outcome::Error(failure)) => Err(CallError::Remote(failure)),
                         Err(_) => Err(CallError::Unreadable),
                     };
                 }
-                Err(Broken { sent, error }) => {
-                    if attempt == 1 && (!sent || read_only) {
+                Err(error) => {
+                    if attempt == 1 && read_only && expected.is_none() {
                         tracing::debug!(%error, "the computer connection broke; reconnecting");
                         continue;
                     }
-                    return Err(CallError::Transport { error, sent });
+                    return Err(CallError::Transport { error, sent: true });
                 }
             }
         }
@@ -416,10 +445,7 @@ impl Remote {
             .map_err(|_| CallError::Protocol("the request does not encode"))?;
         let (json, _) = exchange(&mut conn, &json, &[], HANDSHAKE)
             .await
-            .map_err(|broken| CallError::Transport {
-                error: broken.error,
-                sent: broken.sent,
-            })?;
+            .map_err(|error| CallError::Transport { error, sent: true })?;
         match serde_json::from_slice::<Outcome<serde_json::Value>>(&json) {
             Ok(Outcome::Ok(_)) => Ok(Forwarded {
                 stream: conn.stream,
@@ -436,7 +462,7 @@ async fn exchange(
     json: &[u8],
     data: &[u8],
     wait: Duration,
-) -> Result<(Bytes, Bytes), Broken> {
+) -> io::Result<(Bytes, Bytes)> {
     conn.next += 1;
     let id = conn.next;
     let header = Header::Call {
@@ -447,37 +473,30 @@ async fn exchange(
     let mut payload = Vec::with_capacity(json.len() + data.len());
     payload.extend_from_slice(json);
     payload.extend_from_slice(data);
-    // A write that failed or timed out left bytes of the record on this
-    // side: `write_message` ends only once its flush handed every TLS byte
-    // to the socket. So the host never had the record whole, and never ran
-    // it; only an error after this point leaves the outcome unknown.
-    wire::write_message(&mut conn.stream, &header, Some(&payload))
-        .await
-        .map_err(broken(false))?;
-    let reply = wire::read_header::<_, Header>(&mut conn.stream, wait)
-        .await
-        .map_err(broken(true))?;
+    // A failed flush can follow a complete record on the wire. Once
+    // writing has begun, only repeat a read. Connect and handshake
+    // failures remain definitely unsent.
+    wire::write_message(&mut conn.stream, &header, Some(&payload)).await?;
+    let reply = wire::read_header::<_, Header>(&mut conn.stream, wait).await?;
     let Some(Header::Reply {
         id: answered,
         json,
         binary,
     }) = reply
     else {
-        return Err(Broken {
-            sent: true,
-            error: io::Error::new(io::ErrorKind::InvalidData, "the computer sent no reply"),
-        });
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the computer sent no reply",
+        ));
     };
     let total = json as usize + binary as usize;
     if answered != id || json == 0 || total > wire::MAX_PAYLOAD {
-        return Err(Broken {
-            sent: true,
-            error: io::Error::new(io::ErrorKind::InvalidData, "the reply breaks the framing"),
-        });
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the reply breaks the framing",
+        ));
     }
-    let payload = wire::read_payload_of(&mut conn.stream, total)
-        .await
-        .map_err(broken(true))?;
+    let payload = wire::read_payload_of(&mut conn.stream, total).await?;
     Ok((
         payload.slice(..json as usize),
         payload.slice(json as usize..),

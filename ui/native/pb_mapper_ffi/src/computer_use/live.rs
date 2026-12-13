@@ -328,7 +328,7 @@ pub(super) async fn status(handle: &PbMapperHandle) -> Value {
             "error": gateway_error,
             "error_code": gateway_error_code,
         },
-        "computers": cu.fleet.list(),
+        "computers": cu.fleet.inventory(),
         "added": added,
     })
 }

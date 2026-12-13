@@ -21,9 +21,12 @@ mod desktop;
 mod driver;
 mod remote;
 
+pub use actions::{ActionReceipt, ActionStatus, Caller};
+pub use pb_mapper_computer_actions as actions;
 pub use pb_mapper_computer_ocr as ocr;
+pub use pb_mapper_computer_sessions::{ApplicationState, PictureState, Recovery};
 
 pub use desktop::{DesktopLink, jpeg_size};
-pub use driver::{ActionReport, Driver, Gesture, Shot, Target, Tier, Via};
+pub use driver::{ActionReport, Driver, Gesture, Shot, Submitted, Target, Tier, Via};
 pub use ocr::{Match, TextBox};
 pub use remote::{CallError, Remote};

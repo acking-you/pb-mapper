@@ -98,10 +98,39 @@ fn text_content(text: &str) -> Value {
 /// The MCP `tools/call` result of `outcome`.
 pub fn mcp_result(outcome: &Result<Reply, Failure>) -> Value {
     match outcome {
-        Ok(reply) => json!({ "content": reply.content(), "isError": false }),
+        Ok(reply) => success(reply),
         Err(failure) => json!({
             "content": [text_content(&format!("error ({}): {}", failure.kind.as_str(), failure.message))],
             "isError": true,
         }),
+    }
+}
+
+fn success(reply: &Reply) -> Value {
+    let mut result = json!({ "content": reply.content(), "isError": false });
+    if reply.result.is_object() {
+        result["structuredContent"] = reply.result.clone();
+    }
+    result
+}
+
+pub(crate) fn tool_result(outcome: &Result<Reply, crate::ToolFailure>) -> Value {
+    match outcome {
+        Ok(reply) => success(reply),
+        Err(error) => {
+            let failure = &error.failure;
+            let mut message = format!("error ({}): {}", failure.kind.as_str(), failure.message);
+            if let Some(receipt) = &error.receipt {
+                message.push_str(&format!(
+                    " · action {} · {}",
+                    receipt.action_id,
+                    receipt.status.as_str()
+                ));
+            }
+            json!({
+                "content":[text_content(&message)],"isError":true,
+                "structuredContent":{"error":failure,"receipt":error.receipt}
+            })
+        }
     }
 }

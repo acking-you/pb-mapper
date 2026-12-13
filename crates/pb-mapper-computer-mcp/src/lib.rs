@@ -13,9 +13,12 @@ mod reply;
 mod rpc;
 mod tools;
 
-pub use call::{call, call_on};
+pub use call::{ToolFailure, call, call_from, call_on};
+pub use pb_mapper_computer_agent::Caller;
 pub use reply::{Image, Part, Reply, mcp_result};
-pub use rpc::{INVALID_REQUEST, PARSE_ERROR, Scope, handle, rpc_error, version_supported};
+pub use rpc::{
+    INVALID_REQUEST, PARSE_ERROR, Scope, handle, handle_for, rpc_error, version_supported,
+};
 pub use tools::{Catalogue, LIST_COMPUTERS, catalogue, is_tool, shared_capture};
 
 use pb_mapper_computer_agent::Driver;

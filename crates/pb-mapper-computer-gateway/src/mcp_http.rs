@@ -6,12 +6,12 @@
 //! handshake, a ping or a list is answered however busy the computers are.
 
 use crate::routes::{Body, empty, json, read_body, refusal, turn, unauthorized};
-use crate::server::Shared;
+use crate::server::{Api, Shared};
 use hyper::body::Incoming;
 use hyper::header::HeaderValue;
 use hyper::{Request, Response, StatusCode};
 use pb_mapper_computer_mcp::{
-    INVALID_REQUEST, PARSE_ERROR, Scope, handle, is_tool, rpc_error, version_supported,
+    INVALID_REQUEST, PARSE_ERROR, Scope, handle_for, is_tool, rpc_error, version_supported,
 };
 use serde_json::Value;
 use std::sync::Arc;
@@ -26,7 +26,9 @@ fn works_a_computer(message: &Value) -> bool {
         && message
             .pointer("/params/name")
             .and_then(Value::as_str)
-            .is_some_and(is_tool)
+            .is_some_and(|name| {
+                is_tool(name) && !matches!(name, "computer_session_state" | "action_result")
+            })
 }
 
 fn header<'a, B>(request: &'a Request<B>, name: &str) -> Option<&'a str> {
@@ -73,16 +75,6 @@ pub(crate) async fn post(
         );
     }
     let initialize = message.get("method").and_then(Value::as_str) == Some("initialize");
-    if !initialize
-        && let Some(session) = &session
-        && !shared.has_session(session)
-    {
-        let id = message.get("id").cloned().unwrap_or(Value::Null);
-        return json(
-            StatusCode::NOT_FOUND,
-            &rpc_error(id, INVALID_REQUEST, "no such session: initialize again"),
-        );
-    }
     let _turn = if works_a_computer(&message) {
         let Some(turn) = turn(shared, token).await else {
             return unauthorized();
@@ -91,13 +83,30 @@ pub(crate) async fn post(
     } else {
         None
     };
-    let Some(reply) = handle(Scope::Fleet(shared.fleet.as_ref()), message).await else {
+    if !shared.holds(token) {
+        return unauthorized();
+    }
+    let caller = if !initialize && let Some(session) = &session {
+        let Some(caller) = shared.caller(Api::Mcp, session) else {
+            let id = message.get("id").cloned().unwrap_or(Value::Null);
+            return json(
+                StatusCode::NOT_FOUND,
+                &rpc_error(id, INVALID_REQUEST, "no such session: initialize again"),
+            );
+        };
+        caller
+    } else {
+        // Stateless calls never share a capture or action namespace.
+        pb_mapper_computer_mcp::Caller::new()
+    };
+    let Some(reply) = handle_for(Scope::Fleet(shared.fleet.as_ref()), Some(caller), message).await
+    else {
         return empty(StatusCode::ACCEPTED);
     };
     let mut response = json(StatusCode::OK, &reply);
     if initialize
         && reply.get("result").is_some()
-        && let Ok(id) = shared.open_session()
+        && let Ok(id) = shared.open_session(Api::Mcp)
         && let Ok(id) = HeaderValue::from_str(&id)
     {
         response.headers_mut().insert(SESSION, id);
@@ -113,7 +122,7 @@ pub(crate) fn delete<B>(shared: &Shared, request: &Request<B>) -> Response<Body>
             "bad_request",
             "name the session to end in Mcp-Session-Id",
         ),
-        Some(session) if shared.close_session(session) => empty(StatusCode::NO_CONTENT),
+        Some(session) if shared.close_session(Api::Mcp, session) => empty(StatusCode::NO_CONTENT),
         Some(_) => refusal(StatusCode::NOT_FOUND, "not_found", "no such session"),
     }
 }
