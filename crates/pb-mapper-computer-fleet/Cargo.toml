@@ -18,5 +18,10 @@ bytes.workspace = true
 serde.workspace = true
 tokio.workspace = true
 
+[dev-dependencies]
+pb-mapper-desktop-host.workspace = true
+pb-mapper-server = { workspace = true, features = ["p2p"] }
+pb-mapper-testkit.workspace = true
+
 [lints]
 workspace = true

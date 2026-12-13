@@ -13,7 +13,7 @@
 //! fleet directly, to test a computer or preview it.
 
 use bytes::Bytes;
-use pb_mapper_client::sdk::{Client, ConnectOptions};
+use pb_mapper_client::sdk::{Client, ConnectOptions, PathPolicy};
 pub use pb_mapper_computer_agent::Tier;
 use pb_mapper_computer_agent::{Driver, Via};
 use pb_mapper_computer_proto::{
@@ -107,14 +107,18 @@ impl Computer {
     /// A driver that tries its computer service, the one its desktop
     /// implies when only that is known, then its remote desktop. An implied
     /// service that refuses is not this desktop's, and the desktop serves.
-    fn driver(&self, relay: &Relay) -> Result<Driver, Failure> {
+    fn driver(&self, relay: &Relay, policy: PathPolicy) -> Result<Driver, Failure> {
+        let mut connect = relay.connect;
+        if policy == PathPolicy::RelayOnly {
+            connect.path = policy;
+        }
         let implied = match (&self.computer, &self.desktop) {
             (None, Some(desktop)) => computer_from_desktop(desktop).ok(),
             _ => None,
         };
         let driver = Driver::new(
             relay.client.clone(),
-            relay.connect,
+            connect,
             self.computer.clone().or_else(|| implied.clone()),
             self.desktop.clone(),
         )?;
@@ -267,6 +271,7 @@ struct Relay {
 
 struct Slot {
     computer: Computer,
+    policy: PathPolicy,
     driver: Option<Arc<Driver>>,
 }
 
@@ -377,10 +382,24 @@ impl Fleet {
     /// before keeps its driver, with its connections and the captures an
     /// agent points into; any other driver is closed.
     pub async fn replace(&self, computers: Vec<Computer>) {
+        self.replace_with_policies(
+            computers
+                .into_iter()
+                .map(|computer| (computer, PathPolicy::Auto)),
+        )
+        .await;
+    }
+
+    /// As [`Self::replace`], with each computer's own path restriction.
+    /// Either the fleet or the computer can require relay-only service.
+    pub async fn replace_with_policies(
+        &self,
+        computers: impl IntoIterator<Item = (Computer, PathPolicy)>,
+    ) {
         let dropped = {
             let mut state = self.state();
             let mut old = std::mem::take(&mut state.slots);
-            for computer in computers {
+            for (computer, policy) in computers {
                 if state
                     .slots
                     .iter()
@@ -391,9 +410,17 @@ impl Fleet {
                 let reach = computer.reach();
                 let driver = old
                     .iter_mut()
-                    .find(|slot| slot.computer.id == computer.id && slot.computer.reach() == reach)
+                    .find(|slot| {
+                        slot.computer.id == computer.id
+                            && slot.policy == policy
+                            && slot.computer.reach() == reach
+                    })
                     .and_then(|slot| slot.driver.take());
-                state.slots.push(Slot { computer, driver });
+                state.slots.push(Slot {
+                    computer,
+                    policy,
+                    driver,
+                });
             }
             take_drivers(&mut old)
         };
@@ -446,7 +473,10 @@ impl Fleet {
         if let Some(driver) = &slot.driver {
             return Ok(Arc::clone(driver));
         }
-        let driver = Arc::new(slot.computer.driver(&relay.ok_or_else(no_relay)?)?);
+        let driver = Arc::new(
+            slot.computer
+                .driver(&relay.ok_or_else(no_relay)?, slot.policy)?,
+        );
         slot.driver = Some(Arc::clone(&driver));
         Ok(driver)
     }
@@ -457,12 +487,11 @@ impl Fleet {
         let state = self.state();
         let at = position(&state.slots, computer)?;
         let relay = state.relay.as_ref().ok_or_else(no_relay)?;
-        state
+        let slot = state
             .slots
             .get(at)
-            .ok_or_else(|| Failure::not_found("the computer left the fleet"))?
-            .computer
-            .driver(relay)
+            .ok_or_else(|| Failure::not_found("the computer left the fleet"))?;
+        slot.computer.driver(relay, slot.policy)
     }
 
     /// Connect to `computer` both ways and say which path works: the
@@ -569,3 +598,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod sessions;

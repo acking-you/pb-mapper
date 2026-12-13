@@ -5,6 +5,10 @@
 `pb-mapper-computer` 把这些统一成一个 pb-mapper 服务：沿用 pb-mapper 的 LAN → 直连打洞 → relay
 路径，以及远程桌面已有的证书钉扎与令牌；原生能力失败时自动回退到远程桌面会话。
 
+在应用中，已保存电脑的「仅中继」也适用于 Agent、主动检查和预览，包括原生服务与桌面回退。
+更改选路会关闭这台电脑原有的 Agent 连接并作废旧截图。仅更名不影响连接。
+仅为 Agent 添加的电脑继续沿用全局设置，已有邀请与 `Fleet::replace` 调用仍可使用。
+
 ## 借鉴 cua 的什么
 
 [trycua/cua](https://github.com/trycua/cua) 的 Cua Driver 与 cua-spacesd 是这一设计的参照，

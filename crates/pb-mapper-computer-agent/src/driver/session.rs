@@ -116,7 +116,12 @@ impl Driver {
         if let Some(remote) = &self.remote {
             remote.close();
         }
-        let link = self.state().link.take();
+        let link = {
+            let mut state = self.state();
+            state.captures.clear();
+            state.elements.clear();
+            state.link.take()
+        };
         if let Some(link) = link {
             link.close().await;
         }

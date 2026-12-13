@@ -3254,7 +3254,10 @@ dependencies = [
  "pb-mapper-client",
  "pb-mapper-computer-agent",
  "pb-mapper-computer-proto",
+ "pb-mapper-desktop-host",
  "pb-mapper-desktop-proto",
+ "pb-mapper-server",
+ "pb-mapper-testkit",
  "serde",
  "tokio",
 ]
