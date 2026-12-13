@@ -181,6 +181,13 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                         self.last_pointer_owner = Some((mover, cx, cy));
                         if let Some(slot) = &mut self.slots[mover.index()] {
                             slot.pointer = Some((cx, cy));
+                            if slot.shared.stills {
+                                slot.activity_seq = self.room.policy.activity.correct_position(
+                                    slot.activity_seq,
+                                    cx,
+                                    cy,
+                                );
+                            }
                         }
                     }
                     self.publish_peer_cursor(mover.index(), pos.x, pos.y);
@@ -245,12 +252,15 @@ impl<B: Backend, K: Clock> Engine<B, K> {
             return;
         };
         let color = slot.color;
+        let agent = slot.shared.stills;
         let prev = self.peer_cursors_local.entries[idx];
-        if prev.visible && prev.color == color && prev.x == x && prev.y == y {
+        if prev.visible && prev.color == color && prev.agent == agent && prev.x == x && prev.y == y
+        {
             return;
         }
         self.peer_cursor_seq += 1;
         self.peer_cursors_local.entries[idx] = crate::shared::PeerCursorEntry {
+            agent,
             seq: self.peer_cursor_seq,
             color,
             x,

@@ -227,6 +227,13 @@ control and verifies that the agent can no longer obtain pictures.
    submitting `TakeOver` with a unique request number. If the response
    is lost, query again and verify the participant and phase before typing.
 
+For live feedback read `Viewer::view().agent_activity` or subscribe via
+`Viewer::watch`. An optional `position` identifies a physical pixel on one
+display. Use its width and height to map the point onto the picture.
+Discard the marker as soon as the sample disappears. `Driver::session_state`
+also exposes the latest activity without opening a connection. A marker
+records applied input, without any typed contents.
+
 To embed the local REST and MCP servers, enable `computer-gateway`. It
 includes `computer-use`, `computer::gateway` and `computer::mcp`.
 The [Node client](https://github.com/acking-you/pb-mapper/blob/master/js/README.md#computer-use)

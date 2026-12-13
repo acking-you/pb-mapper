@@ -11,6 +11,7 @@ description = "The transport of pb-mapper's remote desktop: framed records over 
 publish = ["crates-io"]
 
 [dependencies]
+pb-mapper-desktop-activity = { workspace = true, features = ["publisher"] }
 pb-mapper-desktop-access.workspace = true
 pb-mapper-desktop-proto.workspace = true
 base64.workspace = true

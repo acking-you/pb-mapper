@@ -67,6 +67,13 @@ available argument schemas. Each `call(id, tool, args)` returns a structured
 pixel coordinates. A transport failure or timeout after a write can
 leave its outcome unknown. The client never replays a request.
 
+For a viewer overlay, use `(await agent.sessionState(id)).agent_activity`.
+A sample includes the source, action kind, age in milliseconds and optionally
+a position in physical display pixels. Scale `x` and `y` by the display
+`width` and `height` when mapping to a picture. Remove the overlay on a
+missing sample and after 2400 ms minus the reported age. No keys, typed
+text or window names are present.
+
 The default port is 47391. Set `port` for a different local gateway and
 `timeoutMs` for commands that need more than the default 90 seconds.
 

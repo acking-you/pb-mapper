@@ -10,6 +10,7 @@ import '../../../common/l10n_extension.dart';
 import '../../../ffi/desktop_video.dart' show VideoPlacement;
 import '../../../state/desktop_store.dart';
 import '../../../state/viewer_prefs.dart';
+import 'agent_activity_layer.dart';
 import 'jpeg_picture.dart';
 import 'native_video_hole.dart';
 import 'remote_cursor_layer.dart';
@@ -50,6 +51,7 @@ class ViewerStage extends StatefulWidget {
     this.touchIndicator = true,
     this.cursor,
     this.peerCursors,
+    this.agentActivity,
     this.localPointer = false,
     this.greyPicture,
     this.placePicture,
@@ -88,6 +90,7 @@ class ViewerStage extends StatefulWidget {
     touchIndicator: touchIndicator,
     cursor: desktop.cursor,
     peerCursors: desktop.peerCursors,
+    agentActivity: desktop.agentActivity,
     localPointer: localPointer,
     greyPicture: desktop.greyPicture,
     placePicture: desktop.placePicture,
@@ -123,6 +126,7 @@ class ViewerStage extends StatefulWidget {
 
   /// Other controlling viewers' pointers on this display.
   final ValueListenable<List<PeerCursorPoint>>? peerCursors;
+  final ValueListenable<DesktopAgentActivity?>? agentActivity;
 
   /// A desktop viewer: the local pointer hovers the picture, and takes the
   /// host's shape there while it controls (see [RemotePointerLook]).
@@ -206,6 +210,7 @@ class _ViewerStageState extends State<ViewerStage> {
       :compact,
       :touchIndicator,
       :peerCursors,
+      :agentActivity,
     ) = widget;
     final pointer = _pointer;
     final scene = ValueListenableBuilder(
@@ -292,6 +297,8 @@ class _ViewerStageState extends State<ViewerStage> {
         if (peerCursors != null)
           RemotePeerCursorLayer(viewport: viewport, peerCursors: peerCursors),
         RemoteCursorLayer(viewport: viewport, input: input, pointer: pointer),
+        if (agentActivity != null)
+          AgentActivityLayer(viewport: viewport, activity: agentActivity),
         if (touchIndicator) TouchIndicator(machine: machine),
         if (compact)
           _PictureFrame(viewport: viewport, child: _overlays)

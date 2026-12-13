@@ -156,7 +156,8 @@ impl ComputerHost {
         }
         let acceptor = identity.acceptor_for(ALPN).map_err(StartError::Identity)?;
         let (fingerprint, token) = identity.grant().map_err(StartError::Identity)?;
-        let gui = GuiLane::start(factory).map_err(StartError::Backend)?;
+        let gui =
+            GuiLane::start(factory, identity.activity().clone()).map_err(StartError::Backend)?;
         let gui_stopped = gui.stopper();
         let listener = TcpListener::bind("127.0.0.1:0")
             .await

@@ -74,6 +74,10 @@ impl ComputerBackend for MacComputer {
         self.snapshots.clear();
     }
 
+    fn input_displays(&mut self) -> Vec<pb_mapper_computer_proto::DisplayInfo> {
+        display::displays()
+    }
+
     fn info(&mut self) -> BackendInfo {
         BackendInfo {
             os_version: display::os_version(),

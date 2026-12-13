@@ -125,6 +125,25 @@ and diagonal resize pointers) as the host's bitmap made this computer's
 cursor, which moves with the mouse and changes without waiting for a Flutter
 frame. A phone paints the shape at the picture's scale. A host without shapes
 (0.11.0) shows the generic arrow, as before.
+Both ends must list `agent_activity` for transient input feedback. The host
+publishes only after the OS backend accepts an action. The purple pointer is
+a viewer overlay, with an action label, physical display coordinates and
+a short click ring. The viewer mirrors the arrow at the edge and maps its
+tip through the same zoom and pan as the picture. With reduced motion it
+omits the expanding ring. A keyboard or accessibility action with no
+known position shows just a label. The marker carries no key, text, target
+name or screen contents. The sender coalesces to the latest sample at
+intervals of at least 33 ms. Its age includes time waiting at the sender.
+A marker expires after 2.4 seconds or when the display, access or session
+changes. It never grants input or asserts what the application did.
+
+Use `Viewer::view().agent_activity` or `ViewerStatus::agent_activity` from
+Rust and `sessionState(id).agent_activity` from the Node gateway client.
+Older viewers keep the ordinary peer cursor. The Flutter view uses the
+previously reserved word of the V2 leaf to resolve the current sequence
+through `agent_activity` only when the marker changes. V1 and V2 keep their
+sizes and offsets.
+
 When more than one viewer controls at once and both ends list `peer_cursors`,
 each viewer also sees the others' active pointers in distinct session colours.
 

@@ -10,6 +10,8 @@
 //! the host answers a [`Header::Reply`] laid out the same way, whose JSON is
 //! an [`Outcome`].
 
+pub use pb_mapper_desktop_activity as activity;
+
 pub mod geometry;
 pub mod invite;
 pub mod keys;

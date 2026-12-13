@@ -88,6 +88,20 @@ agent 各用一份身份，见 [Android：无障碍服务](#android无障碍服�
 
 新端协商 `room_info` 和 `jpeg_stills`。认证后区分 `room_full`、`no_common_codec`、`room_restarting` 与 `control_denied`，未协商的旧查看器收到原有的 `busy`。旧版主机会在协商视频之前拒绝静帧请求。优先升级主机。如果只能使用旧版，先在 Agent 电脑列表主动测试，确认无人观看后点“仅本次开启旧版视频”。这会建立一条可能影响其他观看者的 JPEG 视频连接，断开后不会自动重复切换。该确认只在本地应用提供，REST 和 MCP 均不能代为确认。
 
+## 看见 Agent 操作
+
+主机实际执行输入后，查看器显示紫色 Agent 箭头、动作和显示器像素坐标。
+鼠标点击有短暂光圈，开启「减少动态效果」后省略光圈。
+键盘和无障碍动作只传类别，不传输入内容或控件名称。无法定位时只显示状态。
+指针和画面一起缩放、平移，切换屏幕、撤销授权或暂停时清除，
+最迟 2.4 秒淡出。它只画在查看器里，不会移动系统鼠标。
+
+双方协商 `agent_activity` 后才发送桌面标记。旧查看器继续接收普通参与者指针。
+原生 GUI 回复里的可选字段在旧主机上为空。Rust 可从
+`Viewer::view().agent_activity`、`ViewerStatus::agent_activity` 和
+`Driver::session_state().agent_activity` 读取。Node、REST 和 MCP 的会话快照
+也提供 `agent_activity`。历史路径记录不保存输入位置。
+
 ## 分角色邀请与接管
 
 在正在共享的电脑上选择「分别邀请旁观者、所有者和 Agent」。

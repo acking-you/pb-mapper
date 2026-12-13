@@ -11,6 +11,7 @@ description = "What pb-mapper's computer-use host and agent say to each other: r
 publish = ["crates-io"]
 
 [dependencies]
+pb-mapper-desktop-activity.workspace = true
 base64.workspace = true
 serde.workspace = true
 serde_json.workspace = true

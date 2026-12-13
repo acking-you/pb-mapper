@@ -53,7 +53,19 @@ export type Participant = (PathSnapshot | { path: null }) & {
   switch_reason: string | null;
 };
 
+/** A transient report of host input. Position is relative to its display. */
+export interface AgentActivity {
+  seq: number;
+  source: "native" | "desktop";
+  kind: "move" | "click" | "drag" | "scroll" | "typing" | "keys" | "accessibility" | "focus";
+  position: { display: number; x: number; y: number; width: number; height: number } | null;
+  participant: number | null;
+  access_revision: number | null;
+  age_ms: number;
+}
+
 export interface SessionState {
+  agent_activity?: AgentActivity | null;
   state: "connected" | "idle";
   participants: Participant[];
   history: (Participant & { seq: number; closed: boolean; at: number })[];

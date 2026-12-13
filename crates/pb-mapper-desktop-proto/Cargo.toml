@@ -11,6 +11,7 @@ description = "Desktop protocol v2 vocabulary for pb-mapper's remote desktop: me
 publish = ["crates-io"]
 
 [dependencies]
+pb-mapper-desktop-activity.workspace = true
 base64.workspace = true
 ring.workspace = true
 serde.workspace = true

@@ -83,12 +83,16 @@ pub(super) struct Sender<'a, W> {
     engine: EngineState,
     cursor: watch::Receiver<Option<CursorReport>>,
     peer_cursors: watch::Receiver<PeerCursorSnapshot>,
+    activity: watch::Receiver<(u64, Option<pb_mapper_desktop_proto::activity::Sample>)>,
+    last_activity: Option<u64>,
+    next_activity: Instant,
     /// The engine state last written as `State`.
     written: Option<StateRecord>,
     notice_serial: u64,
     /// The last cursor report written, or dropped as stale.
     cursor_serial: u64,
     peer_cursor_seq: [u64; MAX_VIEWERS],
+    peer_visible: [bool; MAX_VIEWERS],
     peer_cursor_generation: u64,
     /// The shapes the viewer's slots hold.
     shapes: ShapeSlots,
@@ -111,10 +115,14 @@ impl<'a, W: AsyncWrite + Unpin> Sender<'a, W> {
             engine,
             cursor: session.shared.cursor.subscribe(),
             peer_cursors: session.shared.peer_cursors.subscribe(),
+            activity: session.shared.policy.activity.subscribe(),
+            last_activity: None,
+            next_activity: now,
             written: None,
             notice_serial: 0,
             cursor_serial: 0,
             peer_cursor_seq: [0; MAX_VIEWERS],
+            peer_visible: [false; MAX_VIEWERS],
             peer_cursor_generation: 0,
             shapes: ShapeSlots::default(),
             next_tick: now + QOS_TICK,
@@ -195,6 +203,12 @@ impl<'a, W: AsyncWrite + Unpin> Sender<'a, W> {
         }
         // Paused: no cursor and no video, while probes, state and stats go on.
         if !self.session.shared.targets.paused.load(Ordering::Acquire) {
+            if self.session.shared.activity {
+                self.write_activity(now).await?;
+                if self.next_activity > now {
+                    wake_at = wake_at.min(self.next_activity);
+                }
+            }
             self.cursor().await?;
             if self.session.peer_cursors {
                 self.write_peer_cursors().await?;
@@ -219,6 +233,8 @@ impl<'a, W: AsyncWrite + Unpin> Sender<'a, W> {
             () = session.credit_changed.notified() => {}
             _ = self.state.changed() => {}
             _ = self.cursor.changed(), if !paused => {}
+            _ = self.activity.changed(), if !paused && session.shared.activity
+                && Instant::now() >= self.next_activity => {}
             _ = self.peer_cursors.wait_for(|snapshot| {
                 snapshot
                     .entries
@@ -298,6 +314,35 @@ impl<'a, W: AsyncWrite + Unpin> Sender<'a, W> {
         self.send(&HostMessage::State(sent), None).await
     }
 
+    // One coalesced marker per 33 ms during activity, with no periodic
+    // wake for an idle desktop. A slow connection sees the latest value.
+    async fn write_activity(&mut self, now: Instant) -> Result<(), Abandoned> {
+        if now < self.next_activity {
+            return Ok(());
+        }
+        let sample = self.activity.borrow_and_update().1;
+        let Some(record) = &self.written else {
+            return Ok(());
+        };
+        let activity = sample
+            .and_then(|s| s.current(now))
+            .filter(|a| self.session.shared.policy.allowed() && record.accepts_activity(*a));
+        let seq = activity.map(|a| a.seq);
+        if self.last_activity == seq {
+            return Ok(());
+        }
+        self.last_activity = seq;
+        self.next_activity = now + Duration::from_millis(33);
+        self.send(
+            &HostMessage::AgentActivity {
+                generation: record.generation,
+                activity,
+            },
+            None,
+        )
+        .await
+    }
+
     async fn probe(&mut self, now: Instant) -> Result<(), Abandoned> {
         let Some(nonce) = self.session.qos.lock().probe_due(now) else {
             return Ok(());
@@ -375,6 +420,7 @@ impl<'a, W: AsyncWrite + Unpin> Sender<'a, W> {
         if generation_changed {
             self.peer_cursor_generation = stated;
             self.peer_cursor_seq = [0; MAX_VIEWERS];
+            self.peer_visible = [false; MAX_VIEWERS];
         }
         let snapshot = *self.peer_cursors.borrow_and_update();
         let own = self.session.shared.slot.index();
@@ -383,9 +429,13 @@ impl<'a, W: AsyncWrite + Unpin> Sender<'a, W> {
                 continue;
             }
             self.peer_cursor_seq[index] = entry.seq;
-            if generation_changed && !entry.visible {
+            // Slot reuse can coalesce an ordinary peer's hide with
+            // a new agent move. Withdraw the cursor we actually sent.
+            let visible = entry.visible && !(entry.agent && self.session.shared.activity);
+            if !visible && !self.peer_visible[index] {
                 continue;
             }
+            self.peer_visible[index] = visible;
             let Some(peer) = PeerSlot::new(index) else {
                 continue;
             };
@@ -395,7 +445,7 @@ impl<'a, W: AsyncWrite + Unpin> Sender<'a, W> {
                 color: entry.color,
                 x: entry.x,
                 y: entry.y,
-                visible: entry.visible,
+                visible,
             };
             self.send(&message, None).await?;
         }

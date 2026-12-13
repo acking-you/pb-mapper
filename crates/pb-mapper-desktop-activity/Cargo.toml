@@ -1,0 +1,21 @@
+[package]
+name = "pb-mapper-desktop-activity"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Short-lived, content-free agent activity for shared pb-mapper desktops"
+publish = ["crates-io"]
+
+[features]
+publisher = ["dep:tokio"]
+
+[dependencies]
+serde.workspace = true
+tokio = { workspace = true, optional = true }
+
+[lints]
+workspace = true

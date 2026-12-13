@@ -23,7 +23,6 @@ pub use pb_mapper_desktop_host::{
     displays, failure_kind, host_support, missing_permission, native_backend, privileged,
     recover_display_modes, request_permission, trust,
 };
-pub use pb_mapper_desktop_proto::access;
 pub use pb_mapper_desktop_proto::{
     Adaptation, AdmissionReason, Button, Codecs, CursorKind, CursorPosition, CursorShape,
     DesktopContext, DesktopKind, Display, DisplayModeError, DoubleClickGuard, EncodedFrame, HostOs,
@@ -32,6 +31,7 @@ pub use pb_mapper_desktop_proto::{
     RoomRejection, Route, SessionState, StateReason, StopReason, VideoCodec, VideoFormat,
     VideoLimits, VideoRate, VideoSize, valid_service,
 };
+pub use pb_mapper_desktop_proto::{access, activity};
 pub use pb_mapper_desktop_viewer::{
     AttachError, ConnectError, ConnectStage, DecoderInfo, DecoderState, Decoders, DesktopView,
     DisplaySwitchError, InputError, IntervalStats, NoticeInfo, PresentedInfo, Pull, UnlockError,

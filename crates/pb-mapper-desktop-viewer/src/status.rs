@@ -98,6 +98,9 @@ impl From<StopReason> for ViewerReason {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct ViewerStatus {
+    /// Transient feedback, separate from the controlling participant.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_activity: Option<pb_mapper_desktop_proto::activity::Activity>,
     pub room: Option<pb_mapper_desktop_proto::RoomInfo>,
     /// Available on a host using separate invitations.
     pub access: Option<pb_mapper_desktop_proto::access::Access>,
@@ -316,6 +319,9 @@ pub struct IntervalStats {
 /// `PbDesktopViewV2`, filled without allocating.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DesktopView {
+    /// Current marker in display coordinates. No marker survives a pause,
+    /// a display generation change, or a control handoff.
+    pub agent_activity: Option<pb_mapper_desktop_proto::activity::Activity>,
     pub generation: u64,
     /// 0 = none.
     pub presented_frame_id: u64,

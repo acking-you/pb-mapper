@@ -260,6 +260,7 @@ impl Session {
         });
         shared.offered = crate::protocol::Codecs::offered(&offered_codecs, listed(CAPABILITY_H265));
         shared.room_info = both(crate::protocol::CAPABILITY_ROOM);
+        shared.activity = both(crate::protocol::CAPABILITY_ACTIVITY);
         shared.stills = both(crate::protocol::CAPABILITY_STILLS);
         Arc::new(Self {
             shared: Arc::new(shared),

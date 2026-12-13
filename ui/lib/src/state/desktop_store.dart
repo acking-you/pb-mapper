@@ -337,6 +337,7 @@ class DesktopStore {
   );
   final _quality = ValueNotifier(DesktopQuality.balanced);
   final _cursor = DesktopCursor();
+  final _agent = ValueNotifier<DesktopAgentActivity?>(null);
   final _peerCursors = ValueNotifier<List<PeerCursorPoint>>(const []);
   final _decoders = ValueNotifier<DesktopDecoders?>(null);
 
@@ -370,6 +371,7 @@ class DesktopStore {
   /// Other controlling viewers' pointers on the active display (`[0, 1]`);
   /// empty when this viewer is the sole controller or on an older host.
   ValueListenable<List<PeerCursorPoint>> get peerCursors => _peerCursors;
+  ValueListenable<DesktopAgentActivity?> get agentActivity => _agent;
 
   /// What this device decodes natively, probed once, at the first connect
   /// (I4); null until the probe answers. H.265 leaves it for the rest of the
@@ -2107,6 +2109,7 @@ class DesktopStore {
   void _acceptView(DesktopView? view, {required bool inFrame}) {
     final previous = _view;
     _view = view;
+    _publishActivity(view);
     final cursor = _publishCursor();
     final peers = _publishPeerCursors();
     final shape = _publishShape(view);
@@ -2151,8 +2154,18 @@ class DesktopStore {
   /// [cursor] draws changed.
   bool _publishCursor() {
     final view = _view, g = _geometry.value;
+    final agent = _agent.value?.point;
+    // Draw a single arrow at the shared system cursor. Never suppress
+    // local control or hide a pointer that has since moved elsewhere.
+    final covered =
+        !_session.value.controlling &&
+        agent != null &&
+        view != null &&
+        agent.x == view.cursorX &&
+        agent.y == view.cursorY;
     final report =
         view == null ||
+            covered ||
             g == null ||
             !view.cursorVisible ||
             view.generation != g.generation ||
@@ -2170,12 +2183,50 @@ class DesktopStore {
     );
   }
 
+  void _publishActivity(DesktopView? view) {
+    final geometry = _geometry.value;
+    if (view == null ||
+        geometry == null ||
+        view.agentSeq == 0 ||
+        view.generation != geometry.generation ||
+        view.secureDesktop ||
+        !view.fresh ||
+        view.paused ||
+        _nativePaused) {
+      _agent.value = null;
+      return;
+    }
+    if (_agent.value?.seq == view.agentSeq &&
+        _agent.value?.generation == view.generation) {
+      return;
+    }
+    try {
+      final activity = _api.agentActivity(view.generation, view.agentSeq);
+      final point = activity?.point;
+      if (point != null &&
+          (point.width != geometry.displayWidth ||
+              point.height != geometry.displayHeight ||
+              point.x < 0 ||
+              point.x >= point.width ||
+              point.y < 0 ||
+              point.y >= point.height)) {
+        _agent.value = null;
+        return;
+      }
+      _agent.value = activity;
+    } catch (_) {
+      // A new sample can supersede the leaf before this read.
+      _agent.value = null;
+    }
+  }
+
   int _peerCursorSeq = -1;
   int _peerCursorGen = -1;
   int _peerCursorW = 0;
   int _peerCursorH = 0;
 
   void _resetPeerCursors() {
+    _agent.value = null;
     _peerCursorSeq = -1;
     _peerCursorGen = -1;
     _peerCursorW = 0;
@@ -2355,6 +2406,7 @@ class DesktopStore {
   // ------------------------------------------------------- pause, resume
 
   void _pauseNative() {
+    _agent.value = null;
     if (_media == null || _nativePaused) return;
     _nativePaused = true;
     try {
@@ -3230,6 +3282,7 @@ class DesktopStore {
     _decoder.dispose();
     _quality.dispose();
     _cursor.dispose();
+    _agent.dispose();
     _peerCursors.dispose();
     _decoders.dispose();
   }

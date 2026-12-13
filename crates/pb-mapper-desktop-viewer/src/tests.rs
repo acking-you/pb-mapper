@@ -220,6 +220,7 @@ async fn scripted_host_session_acknowledges_first_and_authorises_input_by_presen
     assert_eq!(
         capabilities,
         [
+            crate::protocol::CAPABILITY_ACTIVITY,
             crate::protocol::CAPABILITY_ROOM,
             crate::protocol::CAPABILITY_ACCESS,
             CAPABILITY_ENCODER_DWELL,

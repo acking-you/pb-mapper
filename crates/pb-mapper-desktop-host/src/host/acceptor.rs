@@ -123,7 +123,8 @@ fn expected_video(display: Option<&Display>, limits: VideoLimits) -> VideoSize {
 
 /// What every host speaks, whatever its backend: each is listed back to a
 /// viewer that listed it.
-const SESSION_CAPABILITIES: [&str; 7] = [
+const SESSION_CAPABILITIES: [&str; 8] = [
+    crate::protocol::CAPABILITY_ACTIVITY,
     CAPABILITY_ACCESS,
     CAPABILITY_ROOM,
     CAPABILITY_STILLS,

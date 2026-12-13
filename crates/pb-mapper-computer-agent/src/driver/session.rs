@@ -140,6 +140,7 @@ impl Driver {
     /// It never waits for a session being connected: that one closes itself.
     pub async fn close(&self) {
         self.closed.store(true, Ordering::Relaxed);
+        self.sessions.native_activity(None);
         if let Some(remote) = &self.remote {
             remote.close();
         }

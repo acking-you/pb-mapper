@@ -308,6 +308,7 @@ impl Driver {
         if self.revoked.swap(true, Ordering::AcqRel) {
             return;
         }
+        self.sessions.native_activity(None);
         if let Some(remote) = &self.remote {
             remote.close();
         }
@@ -353,7 +354,30 @@ impl Driver {
             return Err(CallError::Remote(let_go()));
         }
         self.check_grant().map_err(CallError::Remote)?;
-        let result = remote.call(&request, data, wait).await;
+        let result = if matches!(
+            request,
+            Request::Input(_) | Request::UiAct(_) | Request::Focus(_)
+        ) {
+            remote
+                .call::<pb_mapper_computer_proto::Observed<T>>(&request, data, wait)
+                .await
+                .map(|(observed, bytes)| {
+                    if !self.closed() && !self.revoked.load(Ordering::Acquire) {
+                        self.sessions.native_activity(observed.agent_activity);
+                        if self.closed() || self.revoked.load(Ordering::Acquire) {
+                            self.sessions.native_activity(None);
+                        }
+                    }
+                    (observed.reply, bytes)
+                })
+        } else {
+            remote.call(&request, data, wait).await
+        };
+        if matches!(&result, Err(CallError::Remote(e)) if e.kind == FailureKind::SecureDesktop)
+            || matches!(&result, Err(CallError::Transport { .. }))
+        {
+            self.sessions.native_activity(None);
+        }
         if matches!(result, Err(CallError::Denied(DenyReason::Revoked)))
             || matches!(&result, Err(CallError::Remote(failure)) if failure.kind == FailureKind::Revoked)
         {

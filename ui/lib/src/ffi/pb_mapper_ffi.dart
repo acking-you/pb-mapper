@@ -283,6 +283,7 @@ final class PbDesktopViewV2 extends Struct {
   @Uint8()
   external int peerColor2;
 
+  /// Optional agent activity sequence, formerly always zero.
   @Uint32()
   external int reserved;
 }

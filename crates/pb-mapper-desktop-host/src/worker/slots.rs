@@ -36,6 +36,7 @@ pub(super) struct ViewerSlot {
     pub held: Held,
     /// Last pointer coordinates injected by this viewer in the current generation.
     pub pointer: Option<(u32, u32)>,
+    pub activity_seq: u64,
     pub notice_serial: u64,
     pub notice_until: Option<Instant>,
 }
@@ -156,6 +157,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                     hold: DragHold::default(),
                     held: Held::default(),
                     pointer: None,
+                    activity_seq: 0,
                     notice_serial: 0,
                     notice_until: None,
                 });
@@ -222,6 +224,15 @@ impl<B: Backend, K: Clock> Engine<B, K> {
             self.last_pointer_owner = None;
         }
         self.hide_peer_cursor(idx);
+        if self.slots[idx]
+            .as_ref()
+            .is_some_and(|slot| slot.shared.stills)
+        {
+            self.room
+                .policy
+                .activity
+                .clear_source(pb_mapper_desktop_proto::activity::Source::Desktop);
+        }
         // sync_slots can detach a scoped writer before iterate sees
         // the revoked permit. Restore before dropping its guard.
         if self.slots[idx]

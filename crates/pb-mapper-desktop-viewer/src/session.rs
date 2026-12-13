@@ -141,6 +141,7 @@ pub(super) async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
             | HostMessage::Video { .. }
             | HostMessage::Cursor { .. }
             | HostMessage::CursorShape(_)
+            | HostMessage::AgentActivity { .. }
             | HostMessage::PeerCursor { .. }
             | HostMessage::Probe { .. }
             | HostMessage::Stats { .. }
@@ -493,6 +494,7 @@ impl Reader<'_> {
             HostMessage::Video { .. }
             | HostMessage::Cursor { .. }
             | HostMessage::CursorShape(_)
+            | HostMessage::AgentActivity { .. }
             | HostMessage::PeerCursor { .. } => {
                 return Err(Ended::protocol("a picture or pointer on a standby"));
             }
@@ -523,6 +525,7 @@ impl Reader<'_> {
             }
             HostMessage::State(_)
             | HostMessage::Cursor { .. }
+            | HostMessage::AgentActivity { .. }
             | HostMessage::PeerCursor { .. }
             | HostMessage::Probe { .. }
             | HostMessage::Stats(_)
@@ -631,6 +634,9 @@ impl Reader<'_> {
                 );
                 self.shared.state.lock().update(Instant::now(), |slot| {
                     slot.host = Some(host);
+                    if slot.activity(at).is_none() {
+                        slot.activity = None;
+                    }
                 });
             }
             HostMessage::Cursor {
@@ -693,6 +699,30 @@ impl Reader<'_> {
                 let mut cursor = self.shared.cursor.lock();
                 if cursor.slot == Some(record.id) {
                     cursor.shape = number;
+                }
+            }
+            HostMessage::AgentActivity {
+                generation,
+                activity,
+            } => {
+                let mut state = self.shared.state.lock();
+                if !state.listed(crate::protocol::CAPABILITY_ACTIVITY) {
+                    return Err(Ended::protocol("unexpected agent activity"));
+                }
+                if generation == self.generation && !state.paused {
+                    state.activity = activity
+                        .filter(|a| {
+                            state
+                                .host
+                                .as_ref()
+                                .is_some_and(|host| host.accepts_activity(*a))
+                        })
+                        .map(|a| {
+                            (
+                                generation,
+                                pb_mapper_desktop_proto::activity::Sample::received(a, at),
+                            )
+                        });
                 }
             }
             HostMessage::PeerCursor {

@@ -505,6 +505,12 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                         }
                     }
                 }
+                if self.slots[idx]
+                    .as_ref()
+                    .is_some_and(|slot| slot.shared.stills)
+                {
+                    self.note_agent_input(idx, &event.input);
+                }
                 if let Input::Move { x, y } = event.input {
                     self.publish_peer_cursor(
                         idx,
@@ -547,6 +553,60 @@ impl<B: Backend, K: Clock> Engine<B, K> {
                 }
             }
         }
+    }
+
+    /// A still subscriber can inject only after the usual host checks.
+    /// The marker describes that input and grants no authority of its own.
+    fn note_agent_input(&mut self, idx: usize, input: &Input) {
+        use crate::input::ExhaustiveInput;
+        use pb_mapper_desktop_proto::activity::{Kind, Position, Source};
+        let Some(slot) = &mut self.slots[idx] else {
+            return;
+        };
+        let Some(context) = self
+            .context
+            .as_ref()
+            .filter(|c| c.desktop == crate::DesktopKind::Ordinary)
+        else {
+            return;
+        };
+        let kind = match input.exhaustive() {
+            ExhaustiveInput::Move { .. } if slot.held.contains(Pressed::Button(Button::Left)) => {
+                Kind::Drag
+            }
+            ExhaustiveInput::Move { .. } => Kind::Move,
+            ExhaustiveInput::Button {
+                drag_start: true, ..
+            } => Kind::Drag,
+            ExhaustiveInput::Button { down: true, .. } => Kind::Click,
+            ExhaustiveInput::Wheel { .. } | ExhaustiveInput::Scroll { .. } => Kind::Scroll,
+            ExhaustiveInput::Text { .. } => Kind::Typing,
+            ExhaustiveInput::Key { down: true, .. }
+            | ExhaustiveInput::PhysicalKey { down: true, .. } => Kind::Keys,
+            ExhaustiveInput::Button { .. }
+            | ExhaustiveInput::Key { .. }
+            | ExhaustiveInput::PhysicalKey { .. }
+            | ExhaustiveInput::Lock {} => return,
+        };
+        let display = &context.display;
+        let point = slot.pointer.map(|(x, y)| Position {
+            display: display.id,
+            width: display.width,
+            height: display.height,
+            x,
+            y,
+        });
+        let scope = slot
+            .state
+            .record
+            .access
+            .map(|a| (a.participant, a.revision));
+        slot.activity_seq = self
+            .room
+            .policy
+            .activity
+            .publish(Source::Desktop, kind, point, scope)
+            .seq;
     }
 
     fn inject_slot_input(&mut self, idx: usize, input: &Input) -> crate::Result<()> {
@@ -687,6 +747,12 @@ impl<B: Backend, K: Clock> Engine<B, K> {
         let Some(slot) = &mut self.slots[idx] else {
             return;
         };
+        if slot.shared.stills {
+            self.room
+                .policy
+                .activity
+                .clear_source(pb_mapper_desktop_proto::activity::Source::Desktop);
+        }
         slot.pointer = None;
         slot.cursor.invalidate();
         slot.state.record.generation += 1;
@@ -702,6 +768,7 @@ impl<B: Backend, K: Clock> Engine<B, K> {
     /// Desktop-wide new generation: nothing produced or presented before it
     /// admits input on any viewer, older units are dropped, and the next unit is an IDR.
     pub(super) fn invalidate_all(&mut self) {
+        self.room.policy.activity.clear();
         self.stills.cancel();
         self.backend.release();
         self.last_pointer_owner = None;
