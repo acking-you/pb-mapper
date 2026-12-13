@@ -47,6 +47,11 @@ pub trait ComputerBackend: 'static {
     fn input_displays(&mut self) -> Vec<DisplayInfo> {
         self.info().displays
     }
+    /// Current geometry for authorizing a capture. Feedback may reuse
+    /// the last injected point, but authorization requires a live sample.
+    fn target_displays(&mut self) -> Result<Vec<DisplayInfo>, Failure> {
+        Ok(self.input_displays())
+    }
     /// Foreground window and process. No title or accessibility contents.
     fn input_focus(&mut self) -> Result<Option<(u64, u32)>, Failure> {
         self.windows(&WindowsRequest::default()).map(|windows| {

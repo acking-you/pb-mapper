@@ -310,6 +310,10 @@ impl ComputerBackend for AndroidComputer {
             .collect()
     }
 
+    fn target_displays(&mut self) -> Result<Vec<DisplayInfo>, Failure> {
+        self.displays()
+    }
+
     fn info(&mut self) -> BackendInfo {
         let attached = self.calls.attached();
         let device = if attached { self.device().ok() } else { None };

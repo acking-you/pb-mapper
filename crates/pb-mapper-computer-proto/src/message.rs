@@ -348,7 +348,11 @@ pub struct CaptureTarget {
 /// Additive fields alongside the original screenshot reply.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Captured {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "feedback"
+    )]
     pub access: Option<crate::access::Access>,
     #[serde(flatten)]
     pub screenshot: ScreenshotReply,
@@ -511,7 +515,11 @@ pub struct InputReply {
 /// the original fields and old controllers ignore the extra field.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Observed<T> {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "feedback"
+    )]
     pub access: Option<crate::access::Access>,
     #[serde(flatten)]
     pub reply: T,

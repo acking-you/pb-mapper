@@ -238,7 +238,7 @@ struct Screen {
 impl Screen {
     fn read(backend: &mut impl ComputerBackend, window: Option<u64>) -> Result<Self, Failure> {
         let displays = backend
-            .input_displays()
+            .target_displays()?
             .into_iter()
             .map(|d| (d.id, d.bounds, d.scale))
             .collect();
