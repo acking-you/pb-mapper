@@ -371,7 +371,30 @@ class FakeDesktopApi with FakeComputerUse implements DesktopApiClient {
   Future<void> pairHost() async {}
 
   @override
-  Future<String> issueInvitation(String role) async =>
+  Future<DesktopGrant> issueInvitation(
+    String role, {
+    bool manager = false,
+  }) async => throw const DesktopCallException('NOT_SHARED');
+
+  DesktopOperators hostRoster = const DesktopOperators(
+    limits: (total: 4, humans: 4, agents: 4),
+    members: [],
+  );
+
+  @override
+  Future<DesktopOperators> hostOperators({DesktopLimits? limits}) async {
+    if (limits != null) {
+      hostRoster = DesktopOperators(
+        limits: limits,
+        members: hostRoster.members,
+        run: hostRoster.run,
+      );
+    }
+    return hostRoster;
+  }
+
+  @override
+  Future<String> revokeAgent(String run, int participant) async =>
       throw const DesktopCallException('NOT_SHARED');
 
   @override
@@ -744,6 +767,14 @@ class FakeDesktopApi with FakeComputerUse implements DesktopApiClient {
       throw const DesktopCallException('NOT_CONTROLLING');
     }
   }
+
+  DesktopOperators? viewerRoster;
+
+  @override
+  DesktopOperators? operators(int generation, int seq) =>
+      viewerRoster?.generation == generation && viewerRoster?.seq == seq
+      ? viewerRoster
+      : null;
 
   DesktopAgentActivity? activity;
 

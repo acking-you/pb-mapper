@@ -96,6 +96,32 @@ impl HostIdentity {
         &self.operators
     }
 
+    /// Count two independently authenticated services on the same
+    /// machine together, without sharing either credential. Paired hosts
+    /// already share a single authority through a running identity.
+    pub fn share_operators(&mut self, screen: &Self) -> io::Result<()> {
+        if self.paired || screen.paired {
+            return Err(io::Error::other("paired hosts require a common identity"));
+        }
+        self.operators = screen.operators.clone();
+        self.activity = screen.activity.clone();
+        Ok(())
+    }
+
+    /// Persist before admitting new operators. The callback is synchronous
+    /// and must not call the host while it holds admission.
+    pub fn set_control_limits_with(
+        &self,
+        limits: pb_mapper_desktop_access::ControlLimits,
+        save: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
+        if let Some(access) = self.access() {
+            access.set_limits_with(limits, save)
+        } else {
+            self.operators.set_limits_with(limits, save)
+        }
+    }
+
     pub fn access(&self) -> Option<&pb_mapper_desktop_access::Authority> {
         self.access.as_ref()
     }

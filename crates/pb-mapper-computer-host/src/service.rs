@@ -117,6 +117,7 @@ struct State {
 /// A running computer service. Dropping it without `stop` ends the accept
 /// loop and every connection, and kills the jobs it started.
 pub struct ComputerHost {
+    identity: HostIdentity,
     invitation: ComputerInvitation,
     registration: Option<Registration>,
     cancel: CancellationToken,
@@ -202,6 +203,7 @@ impl ComputerHost {
         let cancel = CancellationToken::new();
         let accept = tokio::spawn(accept_loop(listener, state, cancel.clone()));
         Ok(Self {
+            identity: identity.clone(),
             invitation,
             registration: Some(registration),
             cancel,
@@ -221,6 +223,37 @@ impl ComputerHost {
 
     pub fn with_desktop(&mut self, desktop_invitation: String) {
         self.invitation.desktop = Some(desktop_invitation);
+    }
+
+    /// All operators sharing this device, including a linked desktop.
+    pub fn operators(&self) -> pb_mapper_desktop_access::Roster {
+        self.identity.access().map_or_else(
+            || self.identity.operators().roster(),
+            |access| access.roster(),
+        )
+    }
+
+    /// True for the desktop whose operator pool this service uses.
+    pub fn shares_operators(&self, screen: &HostIdentity) -> bool {
+        self.identity.operators().same_room(screen.operators())
+    }
+
+    /// Change the live limits on a standalone or shared computer.
+    pub fn set_control_limits(
+        &self,
+        limits: pb_mapper_desktop_access::ControlLimits,
+    ) -> std::io::Result<()> {
+        self.set_control_limits_with(limits, || Ok(()))
+    }
+
+    /// Persist before opening admission. The callback cannot re-enter
+    /// the host while it holds admission.
+    pub fn set_control_limits_with(
+        &self,
+        limits: pb_mapper_desktop_access::ControlLimits,
+        save: impl FnOnce() -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        self.identity.set_control_limits_with(limits, save)
     }
 
     pub fn service(&self) -> &str {

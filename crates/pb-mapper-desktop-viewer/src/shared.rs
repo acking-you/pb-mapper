@@ -10,6 +10,9 @@ pub(super) struct ViewerStateSlot {
     /// The last host `State`.
     pub(super) host: Option<StateRecord>,
     pub(super) host_at: Option<Instant>,
+    /// Local delivery sequence. The viewer's own number can change on
+    /// handover without a corresponding change to the device roster.
+    pub(super) operator_seq: u64,
     pub(super) operators: Option<(
         u64,
         Instant,

@@ -1256,7 +1256,7 @@ class _AccessBar extends StatelessWidget {
         pending != null ||
         access?.phase == 'stopping' ||
         access?.phase == 'unconfirmed';
-    final text = switch (pending) {
+    String label(String? group) => switch (pending) {
       'stopping' => l10n.ownerTakingOver,
       'checking' => l10n.ownerChecking,
       'requested' => l10n.ownerRequestSent,
@@ -1271,6 +1271,8 @@ class _AccessBar extends StatelessWidget {
       _ when shared != null && access?.agent == null => l10n.ownerReadyToInvite(
         time,
       ),
+      _ when shared != null && access?.owner != null && group != null =>
+        l10n.ownerTogetherGroup(access!.owner!, group, time),
       _ when shared != null && access?.owner != null => l10n.ownerTogether(
         access!.owner!,
         access.agent!,
@@ -1279,6 +1281,9 @@ class _AccessBar extends StatelessWidget {
       _ when mine =>
         session.controlling ? l10n.ownerControlling : l10n.ownerWaiting,
       _ when access?.owner != null => l10n.ownerWatchingOther(access!.owner!),
+      _ when access?.agent != null && group != null => l10n.ownerWatchingGroup(
+        group,
+      ),
       _ when access?.agent != null => l10n.ownerWatchingAgent(access!.agent!),
       _ => l10n.ownerObserving,
     };
@@ -1344,9 +1349,19 @@ class _AccessBar extends StatelessWidget {
                   ),
                   const SizedBox(width: 7),
                   Flexible(
-                    child: Text(
-                      text,
-                      style: Theme.of(context).textTheme.labelLarge,
+                    child: ValueListenableBuilder(
+                      valueListenable: actions.desktop.operators,
+                      builder: (context, roster, _) {
+                        final ids = [
+                          for (final member
+                              in roster?.members ?? const <DesktopOperator>[])
+                            if (member.agent) '#${member.participant}',
+                        ];
+                        return Text(
+                          label(ids.length < 2 ? null : ids.join(', ')),
+                          style: Theme.of(context).textTheme.labelLarge,
+                        );
+                      },
                     ),
                   ),
                 ],

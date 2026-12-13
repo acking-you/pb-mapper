@@ -8,6 +8,7 @@ import 'package:pb_mapper_ui/src/common/app_toast.dart';
 import 'package:pb_mapper_ui/src/common/l10n_extension.dart';
 import 'package:pb_mapper_ui/src/common/permission_card.dart';
 import 'package:pb_mapper_ui/src/pages/remote/invite_qr.dart';
+import 'package:pb_mapper_ui/src/pages/remote/operator_settings.dart';
 import 'package:pb_mapper_ui/src/pages/remote/phone_widgets.dart';
 import 'package:pb_mapper_ui/src/pages/remote/remote_format.dart';
 import 'package:pb_mapper_ui/src/shell/app_scope.dart';
@@ -998,6 +999,11 @@ class _SharingCard extends StatelessWidget {
           ),
         if (!v.phone && sharing && !v.held && v.otherRelay == null)
           _SeparateInvitations(desktop: desktop, view: v),
+        if (sharing && !v.held && v.otherRelay == null)
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: OperatorSettingsButton(desktop: desktop),
+          ),
         // A phone shares its one display, from the app alone.
         if (!v.phone)
           DecoratedBox(
@@ -1123,25 +1129,6 @@ class _SeparateInvitations extends StatelessWidget {
   final DesktopStore desktop;
   final DesktopHostView view;
 
-  Future<void> _copy(BuildContext context, String role) async {
-    final l10n = context.l10n;
-    final owner = role == 'owner';
-    if (!await confirmDestructive(
-      context,
-      title: owner ? l10n.copyOwnerGrant : l10n.copyAgentGrant,
-      body: owner ? l10n.ownerGrantWarning : l10n.agentGrantWarning,
-      action: l10n.copy,
-    )) {
-      return;
-    }
-    final invitation = await desktop.issueInvitation(role);
-    if (invitation == null || !context.mounted) return;
-    await Clipboard.setData(ClipboardData(text: invitation));
-    if (context.mounted) {
-      showToast(context, l10n.hostInviteCopied, kind: ToastKind.success);
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
@@ -1185,7 +1172,7 @@ class _SeparateInvitations extends StatelessWidget {
                   ),
                   onPressed: view.enabling
                       ? null
-                      : () => unawaited(_copy(context, role)),
+                      : () => unawaited(copyRoleGrant(context, desktop, role)),
                 ),
             ],
           ),

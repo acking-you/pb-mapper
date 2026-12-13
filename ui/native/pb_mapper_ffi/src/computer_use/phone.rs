@@ -38,7 +38,7 @@ use crate::desktop::{DesktopShare, DesktopState, HostRelay, RelayIdentity, block
 use crate::error::{CtlError, ErrorCode, sdk_error};
 use crate::events::{self, ChangeKind};
 use crate::state::{ComputerUseConfig, DEFAULT_GATEWAY_PORT, PbMapperState, process_credential};
-use pb_mapper::desktop::HostIdentity;
+use pb_mapper::desktop::{HostIdentity, access::ControlLimits};
 use pb_mapper_client::sdk::{Client, RegisterOptions};
 use pb_mapper_computer_host::{ComputerHost, ComputerOptions, StartError};
 use pb_mapper_computer_proto::FailureKind;
@@ -72,6 +72,35 @@ struct Hosted {
 }
 
 impl ComputerUse {
+    /// The same pool as the desktop while the screen is shared. A
+    /// standalone phone host also needs to accept live limit changes.
+    #[cfg(target_os = "android")]
+    pub(crate) async fn operators(
+        &self,
+        handle: &crate::handle::PbMapperHandle,
+        limits: Option<ControlLimits>,
+    ) -> Result<Option<pb_mapper::desktop::access::Roster>, CtlError> {
+        let lane = self.hosted.lane.lock().await;
+        if !self.current() {
+            return Err(CtlError::invalid_argument("the phone has a newer window"));
+        }
+        let Some(running) = &lane.running else {
+            return Ok(None);
+        };
+        if let Some(limits) = limits {
+            let mut state = handle.state.lock().await;
+            running
+                .host
+                .set_control_limits_with(limits, || {
+                    state
+                        .save_control_limits(limits)
+                        .map_err(|e| std::io::Error::other(e.to_string()))
+                })
+                .map_err(|e| CtlError::io(e.to_string()))?;
+        }
+        Ok(Some(running.host.operators()))
+    }
+
     /// The next handle over `hosted`, which takes it over from the ones
     /// before it.
     fn over(hosted: &std::sync::Arc<Hosted>) -> Self {
@@ -113,6 +142,7 @@ struct Lane {
 }
 
 struct Running {
+    beside_screen: bool,
     host: ComputerHost,
     desired: Desired,
 }
@@ -235,20 +265,23 @@ pub(super) async fn apply(app: &App<'_>) -> Option<CtlError> {
         return None;
     }
     let share = app.desktop.share().await;
-    let (settings, lan_first, directory, client) = {
+    let (settings, lan_first, limits, directory, client) = {
         let state = app.state.lock().await;
         let settings = state.computer_use();
         let client = settings.host.then(|| state.relay_client());
+        let config = state.get_config_status();
         (
             settings,
-            state.get_config_status().lan_first,
+            config.lan_first,
+            config.control_limits,
             state.desktop_config_dir(),
             client,
         )
     };
     let mut failure = None;
     let wanted = match client {
-        Some(client) => match wanted(&share, &settings, lan_first, directory, client).await {
+        Some(client) => match wanted(&share, &settings, lan_first, limits, directory, client).await
+        {
             Ok(wanted) => Some(wanted),
             Err(error) => {
                 failure = Some(error);
@@ -258,7 +291,16 @@ pub(super) async fn apply(app: &App<'_>) -> Option<CtlError> {
         None => None,
     };
     let serving = lane.running.as_ref().map(|running| &running.desired);
-    if serving != wanted.as_ref().map(|wanted| &wanted.desired) {
+    // A restarted screen may keep its name and invitation. Follow its new
+    // operator pool even if that screen currently allows only watching.
+    let new_room = match (&share, &lane.running) {
+        (DesktopShare::Local(local), Some(running)) => {
+            !running.host.shares_operators(&local.identity)
+        }
+        (_, Some(running)) => running.beside_screen,
+        _ => false,
+    };
+    if new_room || serving != wanted.as_ref().map(|wanted| &wanted.desired) {
         if let Some(running) = lane.running.take()
             && let Err(error) = running.host.stop().await
         {
@@ -307,6 +349,7 @@ async fn wanted(
     share: &DesktopShare,
     settings: &ComputerUseConfig,
     lan_first: bool,
+    limits: ControlLimits,
     directory: PathBuf,
     client: Result<Client, CtlError>,
 ) -> Result<Wanted, CtlError> {
@@ -314,7 +357,7 @@ async fn wanted(
     // invitation to the screen holds its certificate's fingerprint and its
     // token, and must not be able to make the agents' invitation of them.
     // The name is the phone's, which the screen's certificate gives.
-    let identities = blocking(move || phone::identities(&directory)).await??;
+    let mut identities = blocking(move || phone::identities(&directory)).await??;
     let name = phone::default_name(&identities.screen)?;
     let (fingerprint, _) = identities
         .agents
@@ -331,6 +374,10 @@ async fn wanted(
         relay,
     };
     if let DesktopShare::Local(local) = share {
+        identities
+            .agents
+            .share_operators(&local.identity)
+            .map_err(|e| CtlError::io(e.to_string()))?;
         return Ok(Wanted {
             desired: desired(
                 local.control_allowed.then(|| local.invitation.encode()),
@@ -343,6 +390,11 @@ async fn wanted(
             desktop_service: Some(local.invitation.service.clone()),
         });
     }
+    identities
+        .agents
+        .operators()
+        .set_limits(limits)
+        .map_err(|e| CtlError::io(e.to_string()))?;
     let relay = HostRelay::new(client?, process_credential()?);
     Ok(Wanted {
         desired: desired(None, true, lan_first, relay.identity),
@@ -362,6 +414,7 @@ async fn start(wanted: Wanted) -> Result<Running, CtlError> {
     let mut options = ComputerOptions::new(desired.service.clone());
     options.shell = desired.shell;
     options.files = desired.files;
+    let beside_screen = desktop_service.is_some();
     options.desktop_service = desktop_service;
     options.register = RegisterOptions {
         allow_direct: desired.allow_direct,
@@ -374,7 +427,11 @@ async fn start(wanted: Wanted) -> Result<Running, CtlError> {
     if let Some(desktop) = &desired.desktop {
         host.with_desktop(desktop.clone());
     }
-    Ok(Running { host, desired })
+    Ok(Running {
+        beside_screen,
+        host,
+        desired,
+    })
 }
 
 /// The host over this phone's accessibility service.
@@ -636,9 +693,16 @@ mod tests {
                     (share(control), directory.clone(), client.clone());
                 let settings = &settings;
                 async move {
-                    wanted(&share, settings, true, directory, Ok(client))
-                        .await
-                        .unwrap()
+                    wanted(
+                        &share,
+                        settings,
+                        true,
+                        ControlLimits::default(),
+                        directory,
+                        Ok(client),
+                    )
+                    .await
+                    .unwrap()
                 }
             };
             let controlled = beside(true).await;

@@ -125,27 +125,35 @@ and diagonal resize pointers) as the host's bitmap made this computer's
 cursor, which moves with the mouse and changes without waiting for a Flutter
 frame. A phone paints the shape at the picture's scale. A host without shapes
 (0.11.0) shows the generic arrow, as before.
-Both ends must list `agent_activity` for transient input feedback. The host
-publishes only after the OS backend accepts an action. The purple pointer is
-a viewer overlay, with an action label, physical display coordinates and
-a short click ring. The viewer mirrors the arrow at the edge and maps its
-tip through the same zoom and pan as the picture. With reduced motion it
-omits the expanding ring. A keyboard or accessibility action with no
-known position shows just a label. The marker carries no key, text, target
-name or screen contents. The sender coalesces to the latest sample at
-intervals of at least 33 ms. Its age includes time waiting at the sender.
-A marker expires after 2.4 seconds or when the display, access or session
-changes. It never grants input or asserts what the application did.
 
-Use `Viewer::view().agent_activity` or `ViewerStatus::agent_activity` from
-Rust and `sessionState(id).agent_activity` from the Node gateway client.
-Older viewers keep the ordinary peer cursor. The Flutter view uses the
-previously reserved word of the V2 leaf to resolve the current sequence
-through `agent_activity` only when the marker changes. V1 and V2 keep their
-sizes and offsets.
+### Operator cursors
 
-When more than one viewer controls at once and both ends list `peer_cursors`,
-each viewer also sees the others' active pointers in distinct session colours.
+With `operator_cursors` on both ends, a viewer sees numbered people and
+agents on the current display. The host reports positions only after
+accepting input. The app maps each tip through the same zoom and pan as
+the image. Colours, labels and the matching operator list distinguish
+nearby pointers. A ring marks your own position while the system cursor
+keeps the shape the app selected. A click pulses unless reduced motion
+is on. A keyboard or accessibility action without a position gets just a
+label. No typed text, key, target name or credential travels in the roster.
+
+The host sends the latest positions at most once per 33 ms. Action hints
+expire after 2.4 seconds including the age already reported. The pointer
+stays until its owner disconnects, loses access or leaves the display.
+Pausing, a stale picture or a secure desktop hides the overlay. For
+older peers, `agent_activity` carries a single transient indicator when
+negotiated. Ordinary peer pointers remain available via `peer_cursors`.
+
+Rust exposes `Viewer::operators()`, `Viewer::watch` and the cheap per-frame
+`DesktopView.operator_seq`. Resolve a change with
+`Viewer::operators_at(view.generation, seq)`. A superseded view returns
+`None`. The app uses the high bit of the reserved V2 word to distinguish
+an operator list from a single activity. The other bits identify the
+delivery. The `operators` or `agent_activity` JSON call runs only on change.
+V1 and V2 keep their sizes and offsets. The SDK's
+`ViewerStatus::agent_activity` and Node's `sessionState(id).agent_activity`
+still report the latest agent action. Node's `operators(id)` reads the
+whole roster and the caller's own number.
 
 ### Sharing a Mac
 
@@ -567,7 +575,28 @@ in the desktop viewer. An agent adds its invitation in Computer Use. Each is
 a bearer secret, so send it privately. The host stores only digests of
 temporary grants in memory. They expire after one hour and never survive
 a sharing restart, making the host view-only, or ending all sessions.
-There are at most four owner grants and one agent grant per run.
+There are at most four owner grants. Each agent invitation reserves one
+place until it is revoked, expires or the host stops. Give each agent a
+different invitation even when they run on the same computer.
+
+Open **Operators and limits** in the local sharing or AI agents panel.
+The total defaults to 4 (range 1–8), with separate ceilings of 4 people
+(range 1–4) and 4 agents (range 0–8). All three limits apply. Release
+control or revoke an invitation before lowering a limit below current
+usage. A successful save applies immediately and is remembered locally.
+The four seats for video or on-demand stills remain separate. A read-only
+viewer uses a viewing seat. A native-only agent uses no viewing seat.
+Legacy credentials count controlling connections and cannot prove a
+role. Separate invitations bind the role and participant across services.
+The paired owner leads the shared turn. Everyone shares one physical
+mouse and keyboard focus.
+
+The local panel can also issue a short-lived **SDK manager invitation**.
+Its holder can manage live limits and invite agents. These changes last
+for this run. A normal owner can inspect or revoke individual grants and
+take over, even in a full room. Host notifications never include a copy
+of an issued invitation. The panel checks the sharing run again before
+revoking a participant, because a restarted host can reuse numbers.
 
 For the Rust SDK, select `HostIdentity::generate_paired()`, start a
 `Host`, then use `Host::issue_invitation` with `desktop::access::Role`.
@@ -588,7 +617,7 @@ An owner uses `Viewer::manage` with `access::Command`. A `status` query
 gives the current revision. Send `take_over` with that revision and a
 nonzero request number. This short-lived `manage_control` connection uses
 no video seat, even when the room is full. The first valid operation
-advances the revision and cancels the agent on both protocols. A stale
+advances the revision and cancels every agent on both protocols. A stale
 request conflicts. The most recent sixteen commands are deduplicated by
 owner and request number. After losing a reply, query status and check
 the current participant and phase before enabling input. A video viewer
@@ -1144,10 +1173,14 @@ refused over such a grant (`HELPER_OUTDATED`, `HELPER_FOREIGN_APP`), since
 configuring it from here would replace its view-only, relay-only or paused
 policy, and under another service name its invitation.
 
-Protocol 16 uses the pipes `pb-mapper.desktop-helper.v16` and
-`pb-mapper.desktop-background.v16`. The approved local app can enable
-separate invitations and request a one-time response with an owner or
-agent invitation. The status snapshot never repeats that response.
+Protocol 17 uses `pb-mapper.desktop-helper.v17` and
+`pb-mapper.desktop-background.v17`. Update an earlier helper in the app.
+The approved local app can set and save limits, list live operators,
+revoke a specific agent and issue separate invitations. The status
+snapshot never repeats a grant. Saved grants without limits keep the
+defaults. The background service can supply screenshots and accept mouse
+and keyboard input when control is enabled. Native computer tools require
+the app's own host.
 The helper's `poll_still` asks for one
 independent JPEG of the ordinary desktop. Both ends check the request
 number and context. An empty reply means the capture is pending.

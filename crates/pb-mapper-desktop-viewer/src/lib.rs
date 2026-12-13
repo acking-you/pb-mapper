@@ -443,6 +443,7 @@ impl Viewer {
                 quality: accepted.quality,
                 host: None,
                 host_at: None,
+                operator_seq: 0,
                 operators: None,
                 activity: None,
                 network: ViewerNetwork::default(),

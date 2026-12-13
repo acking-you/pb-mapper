@@ -103,6 +103,7 @@ pub(super) fn ticket_digest(ticket: &str) -> TicketDigest {
 }
 
 pub struct Host {
+    run: String,
     // A local policy change spans the authority, desktop policy and
     // stop token. End-session must never restore a concurrent withdrawal.
     policy_update: Mutex<()>,
@@ -158,6 +159,7 @@ impl Host {
             Some(identity) => identity,
             None => HostIdentity::generate()?,
         };
+        let run = crate::security::secret()?;
         identity.begin_sharing(options.allow_control);
         identity.operators().set_limits(options.control_limits)?;
         let tls = identity.acceptor()?;
@@ -239,6 +241,7 @@ impl Host {
         });
         let join = tokio::spawn(acceptor.accept(listener));
         Ok(Self {
+            run,
             policy_update: Mutex::new(()),
             invitation,
             identity,
@@ -307,6 +310,13 @@ impl Host {
         }
     }
 
+    /// Non-credential identifier for this run. A console selecting an
+    /// operator checks this again before acting on a participant number,
+    /// since a new host may reuse numbers even with the same certificate.
+    pub fn run_id(&self) -> &str {
+        &self.run
+    }
+
     /// Active identities and grants, including any awaiting connection.
     pub fn operators(&self) -> pb_mapper_desktop_access::Roster {
         self.identity
@@ -323,11 +333,17 @@ impl Host {
         &self,
         limits: pb_mapper_desktop_access::ControlLimits,
     ) -> Result<()> {
-        if let Some(access) = self.identity.access() {
-            access.set_limits(limits)?;
-        } else {
-            self.identity.operators().set_limits(limits)?;
-        }
+        self.set_control_limits_with(limits, || Ok(()))
+    }
+
+    /// Persist a preference before opening admission under the new limits.
+    /// This callback holds admission and must not call the host.
+    pub fn set_control_limits_with(
+        &self,
+        limits: pb_mapper_desktop_access::ControlLimits,
+        save: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        self.identity.set_control_limits_with(limits, save)?;
         self.notify_control();
         Ok(())
     }

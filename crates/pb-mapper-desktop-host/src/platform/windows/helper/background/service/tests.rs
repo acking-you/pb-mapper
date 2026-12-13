@@ -13,6 +13,7 @@ fn options() -> Options {
             display_id: 1,
             display_device: None,
             allow_control: false,
+            control_limits: ControlLimits::default(),
             allow_direct: false,
             keep_awake: false,
             auto_start: true,

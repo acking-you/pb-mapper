@@ -321,7 +321,8 @@ pub struct IntervalStats {
 /// `PbDesktopViewV2`, filled without allocating.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DesktopView {
-    /// Changes with the operator list. Fetch positions using Viewer::operators.
+    /// Local delivery number. Fetch positions with
+    /// [`crate::Viewer::operators_at`] and this view's generation.
     pub operator_seq: Option<u64>,
     /// Current marker in display coordinates. No marker survives a pause,
     /// a display generation change, or a control handoff.

@@ -253,11 +253,19 @@ paired invitations to enforce distinct operator identities.
 
 Use `Driver::operators().await` to observe the host. `Viewer::operators()`
 and `Viewer::watch` read a negotiated `operator_cursors` stream.
-`DesktopView.operator_seq` lets a renderer avoid copying an unchanged list.
+On a change of `DesktopView.operator_seq`, resolve that exact snapshot
+using `viewer.operators_at(view.generation, seq)`. If a newer delivery has
+superseded it, read the next view.
 Map each member's display pixel to the displayed image. Keep its position
 between actions and remove the action hint after 2400 ms minus its age.
 `session_state().operators` is passive. Check its age, particularly on a
 native-only connection where only an explicit query refreshes the roster.
+
+A native-only `ComputerHost` offers `operators()` and `set_control_limits`.
+Use the running desktop's `host.identity()` to share the operator pool.
+For an independent unpaired phone credential, call
+`agents.share_operators(host.identity())` before starting the native host.
+The two token and certificate checks remain independent.
 
 Each agent should take a fresh picture before acting. All pointers share
 one OS focus. A native call conflicting with another gesture returns

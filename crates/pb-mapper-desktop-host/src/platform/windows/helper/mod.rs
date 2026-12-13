@@ -133,8 +133,10 @@ fn connect_backend(
 /// (`submit`, `wait_ms`), `Request::Input` may carry `Input::Scroll`, and
 /// the `Start` caps say whether the worker scrolls in 1/120 of a notch
 /// (`hires_wheel`). 13: a configured background host can hold a system
-/// power request while it waits for connections.
-pub const HELPER_PROTOCOL: u32 = 16;
+/// power request while it waits for connections. 14: on-demand JPEG
+/// snapshots. 15: separate invitations. 16: foreground focus marker.
+/// 17: live operators, control limits, manager grants and revocation.
+pub const HELPER_PROTOCOL: u32 = 17;
 
 /// What a worker exits with when a display mode it changed is still
 /// journalled: the service then starts a `restore` worker.
@@ -142,7 +144,7 @@ pub const HELPER_PROTOCOL: u32 = 16;
 pub(crate) const RESTORE_PENDING: u32 = 3;
 
 const SERVICE: &str = "PbMapperDesktop";
-const PIPE: &str = r"\\.\pipe\pb-mapper.desktop-helper.v16";
+const PIPE: &str = r"\\.\pipe\pb-mapper.desktop-helper.v17";
 const _: () = assert!(
     names_protocol(PIPE, HELPER_PROTOCOL),
     "the helper pipe's name ends in .v and HELPER_PROTOCOL"

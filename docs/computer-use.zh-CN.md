@@ -91,17 +91,17 @@ computer 库随 SDK 发布，独立的 `pb-mapper-computer` CLI 保留为工作�
 
 ## 看见 Agent 操作
 
-主机实际执行输入后，查看器显示紫色 Agent 箭头、动作和显示器像素坐标。
-鼠标点击有短暂光圈，开启「减少动态效果」后省略光圈。
-键盘和无障碍动作只传类别，不传输入内容或控件名称。无法定位时只显示状态。
-指针和画面一起缩放、平移，切换屏幕、撤销授权或暂停时清除，
-最迟 2.4 秒淡出。它只画在查看器里，不会移动系统鼠标。
+双方支持 `operator_cursors` 时，查看器在画面上标出每名操作者最近一次生效的指针位置。
+颜色、角色和编号与成员列表对应。自己的位置用圆环标出，保留系统光标形状。
+多人指向同一点时错开标签，显示相同的像素坐标。鼠标点击有短暂光圈，开启「减少动态效果」后省略。
+键盘和无障碍动作只传类别，不传输入内容或控件名称。没有坐标时仅显示动作。
+动作提示最多保留 2.4 秒，指针位置可继续显示。切屏、暂停、画面过期或进入安全桌面时隐藏。
+这些标记仅绘制在查看器中，不会改变系统指针。
 
-双方协商 `agent_activity` 后才发送桌面标记。旧查看器继续接收普通参与者指针。
-原生 GUI 回复里的可选字段在旧主机上为空。Rust 可从
-`Viewer::view().agent_activity`、`ViewerStatus::agent_activity` 和
-`Driver::session_state().agent_activity` 读取。Node、REST 和 MCP 的会话快照
-也提供 `agent_activity`。历史路径记录不保存输入位置。
+旧端协商 `agent_activity` 后可以显示短暂的单个 Agent 标记，否则沿用普通参与者指针。
+Rust 通过 `Viewer::view().agent_activity`、`ViewerStatus::agent_activity` 或
+`Driver::session_state().agent_activity` 读取最近的动作。
+Node、REST 和 MCP 的会话快照也提供 `agent_activity`。历史路径记录不保存输入位置。
 
 ## 分角色邀请与接管
 
@@ -138,6 +138,11 @@ SDK 使用 `HostIdentity::generate_paired()`、`Host::issue_invitation` 和
 
 ## 操控人数和多 Agent 指针
 
+在「共享本机」或「AI 代理」里打开「操作成员与人数上限」。本地保存后立即生效，重启仍然保留。
+分角色共享时，可在名单中查看已连接和预留的名额、指针坐标，或单独撤销某个 Agent。
+Windows 后台共享通过第 17 版辅助服务执行相同操作，旧服务需要在应用内更新。
+Android 仍使用独立的屏幕和 Agent 凭据，共用同一台设备的名额和指针列表。
+
 设备的 `ControlLimits` 默认总共 4 位、真人最多 4 位、Agent 最多 4 位。
 三个限制同时生效。总数可设为 1–8，真人 1–4，Agent 0–8。
 真人至少保留接管资格。分角色模式下仍由一位所有者主持，接管会先撤销 Agent。
@@ -155,7 +160,9 @@ SDK 使用 `HostIdentity::generate_paired()`、`Host::issue_invitation` 和
 - `operator_cursors` 经双方协商后发送最新快照。每个编号有独立的位置和动作。
   动作在 2.4 秒后消失，位置保留到断开、撤销、清空或切换画面。仅展示当前显示器的
   有效位置。旧端仍按协商结果使用 `agent_activity` 或普通参与者指针。
-- `Viewer::operators()` 和 `Viewer::watch` 在本地读取。`Driver::operators().await`、
+- `Viewer::operators()` 和 `Viewer::watch` 在本地读取。渲染器可在 `DesktopView.operator_seq`
+  改变时调用 `Viewer::operators_at(view.generation, seq)`。返回空时等待下一次画面更新。
+  `Driver::operators().await`、
   Node `client.operators(id)` 和 REST/MCP 工具 `computer_operators` 可主动连接。
   `me` 是自己的操控编号，`roster.operators` 包含所有操作者。被动快照
   `session_state.operators` 带采样时间和来源，原生快照仅在主动查询时更新。
@@ -170,7 +177,8 @@ SDK 使用 `HostIdentity::generate_paired()`、`Host::issue_invitation` 和
 
 ## SDK 管理授权
 
-Rust 的 `Host::issue_manager_invitation()` 只能由被控端调用，生成带管理权限的
+被控端可在「操作成员与人数上限」里选择「复制 SDK 管理邀请」，也可调用 Rust
+`Host::issue_manager_invitation()`，生成带管理权限的
 所有者邀请。普通所有者能看名单、撤销某位 Agent、接管和主持共同操作。
 管理者还可以调整本轮上限、签发 Agent 邀请，不能再创建管理者。邀请最多有效一小时。
 管理邀请、普通所有者邀请都用 `pbo1.`，权限由主机记录决定。
@@ -277,6 +285,10 @@ pb-mapper-computer serve --name win-dev --forward 22 --invitation-file ~/win-dev
 
 它打印 `pbc1.` 邀请（同时写进文件，仅本人可读），同时共享桌面作为回退。Windows 上加
 `--privileged` 时通过已安装的桌面助手共享，回退层可以操作 UAC 与锁屏。
+
+命令行共享也可加 `--max-operators 4 --max-humans 2 --max-agents 3`。
+只启用原生服务时同样执行上限。默认共享邀请依连接计数，需要分别核实身份时请由应用或 SDK 签发独立授权。
+控制端的 `PB_MAPPER_COMPUTER_INVITATION` 也接受 `pba1.` 邀请，凭它可走原生服务或桌面回退。
 
 agent 所在的机器：
 

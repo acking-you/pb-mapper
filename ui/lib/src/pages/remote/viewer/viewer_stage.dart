@@ -52,6 +52,7 @@ class ViewerStage extends StatefulWidget {
     this.cursor,
     this.peerCursors,
     this.agentActivity,
+    this.operators,
     this.localPointer = false,
     this.greyPicture,
     this.placePicture,
@@ -91,6 +92,7 @@ class ViewerStage extends StatefulWidget {
     cursor: desktop.cursor,
     peerCursors: desktop.peerCursors,
     agentActivity: desktop.agentActivity,
+    operators: desktop.operators,
     localPointer: localPointer,
     greyPicture: desktop.greyPicture,
     placePicture: desktop.placePicture,
@@ -127,6 +129,7 @@ class ViewerStage extends StatefulWidget {
   /// Other controlling viewers' pointers on this display.
   final ValueListenable<List<PeerCursorPoint>>? peerCursors;
   final ValueListenable<DesktopAgentActivity?>? agentActivity;
+  final ValueListenable<DesktopOperators?>? operators;
 
   /// A desktop viewer: the local pointer hovers the picture, and takes the
   /// host's shape there while it controls (see [RemotePointerLook]).
@@ -211,6 +214,7 @@ class _ViewerStageState extends State<ViewerStage> {
       :touchIndicator,
       :peerCursors,
       :agentActivity,
+      :operators,
     ) = widget;
     final pointer = _pointer;
     final scene = ValueListenableBuilder(
@@ -298,7 +302,11 @@ class _ViewerStageState extends State<ViewerStage> {
           RemotePeerCursorLayer(viewport: viewport, peerCursors: peerCursors),
         RemoteCursorLayer(viewport: viewport, input: input, pointer: pointer),
         if (agentActivity != null)
-          AgentActivityLayer(viewport: viewport, activity: agentActivity),
+          AgentActivityLayer(
+            viewport: viewport,
+            activity: agentActivity,
+            operators: operators,
+          ),
         if (touchIndicator) TouchIndicator(machine: machine),
         if (compact)
           _PictureFrame(viewport: viewport, child: _overlays)

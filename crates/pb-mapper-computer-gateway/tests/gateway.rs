@@ -149,7 +149,7 @@ impl Machine {
         options.allow_control = true;
         options.allow_direct = false;
         let desktop = Host::builder(options)
-            .identity(identity.clone())
+            .identity(identity)
             .backend(|| Ok(Desktop))
             .start(client)
             .await
@@ -163,14 +163,15 @@ impl Machine {
                 ..Default::default()
             };
             let inputs = inputs.clone();
-            let mut host = ComputerHost::start_with(client, &identity, options, move || {
-                Ok(Scripted {
-                    inputs,
-                    miss_next: false,
+            let mut host =
+                ComputerHost::start_with(client, desktop.identity(), options, move || {
+                    Ok(Scripted {
+                        inputs,
+                        miss_next: false,
+                    })
                 })
-            })
-            .await
-            .unwrap();
+                .await
+                .unwrap();
             host.with_desktop(desktop.invitation().encode());
             Some(host)
         } else {

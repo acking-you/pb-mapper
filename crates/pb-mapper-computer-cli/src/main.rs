@@ -11,7 +11,7 @@
 //!
 //! Both ends take the relay from `--server` or `PB_MAPPER_SERVER` and the
 //! credential from `MSG_HEADER_KEY`; the controller takes the computer's
-//! `pbc1.` invitation from `--invitation` or `PB_MAPPER_COMPUTER_INVITATION`.
+//! `pbc1.` or `pba1.` invitation from `--invitation` or `PB_MAPPER_COMPUTER_INVITATION`.
 
 mod gateway;
 mod serve;
@@ -19,11 +19,10 @@ mod serve;
 use clap::{Args, Parser, Subcommand};
 use pb_mapper_client::sdk::{Client, ClientConfig, ConnectOptions, PathPolicy};
 use pb_mapper_computer_agent::{Driver, Via};
+use pb_mapper_computer_gateway::{Reach, computer_from_desktop};
 use pb_mapper_computer_mcp as mcp;
-use pb_mapper_computer_proto::{
-    ComputerInvitation, ExecRequest, ImageFormat, ScreenshotRequest, Shell,
-};
-use pb_mapper_desktop_proto::Invitation;
+use pb_mapper_computer_proto::{ExecRequest, ImageFormat, ScreenshotRequest, Shell};
+use pb_mapper_desktop_proto::{Invitation, invite::InvitationFormat};
 use std::error::Error;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -102,7 +101,7 @@ impl Relay {
 struct Target {
     #[command(flatten)]
     relay: Relay,
-    /// The computer's pbc1. invitation.
+    /// A computer invitation (pbc1.) or a dedicated agent grant (pba1.).
     #[arg(long, env = "PB_MAPPER_COMPUTER_INVITATION", hide_env_values = true)]
     invitation: Option<String>,
     /// A pbd1. desktop invitation, alone or to replace the one the computer's carries.
@@ -112,23 +111,40 @@ struct Target {
 
 impl Target {
     fn driver(&self) -> Outcome<Driver> {
-        let computer = self
-            .invitation
-            .as_deref()
-            .map(ComputerInvitation::decode)
-            .transpose()?;
-        let desktop = self
+        let mut desktop = self
             .desktop_invitation
             .as_deref()
             .map(Invitation::decode)
             .transpose()
             .map_err(|e| format!("the desktop invitation: {e}"))?;
-        Ok(Driver::new(
+        let mut computer = match self.invitation.as_deref().map(Reach::parse).transpose()? {
+            Some(Reach::Computer(computer)) => Some(computer),
+            Some(Reach::Desktop(grant)) if grant.format() == InvitationFormat::Agent => {
+                if desktop.is_some() {
+                    return Err("a separate desktop cannot override an agent invitation".into());
+                }
+                desktop = Some(grant);
+                None
+            }
+            Some(Reach::Desktop(_)) => {
+                return Err("use --desktop-invitation for a desktop invitation".into());
+            }
+            None => None,
+        };
+        let implied = computer.is_none()
+            && desktop
+                .as_ref()
+                .is_some_and(|d| d.format() == InvitationFormat::Agent);
+        if implied {
+            computer = desktop.as_ref().and_then(|d| computer_from_desktop(d).ok());
+        }
+        let driver = Driver::new(
             self.relay.client()?,
             self.relay.connect(),
             computer,
             desktop,
-        )?)
+        )?;
+        Ok(if implied { driver.implied() } else { driver })
     }
 }
 
