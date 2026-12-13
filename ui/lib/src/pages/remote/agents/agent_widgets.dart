@@ -114,6 +114,7 @@ Widget agentStateChip(
   required bool running,
   required bool failed,
   required String pending,
+  String? available,
   bool pulsing = false,
 }) {
   final l10n = context.l10n;
@@ -122,6 +123,8 @@ Widget agentStateChip(
       ? (successColor(scheme), l10n.agentsStateOn)
       : enabled && failed
       ? (scheme.error, l10n.agentsStateFailed)
+      : available != null
+      ? (scheme.primary, available)
       : enabled
       ? (cautionColor(scheme), pending)
       : (onSurfaceMuted(scheme), l10n.agentsStateOff);
@@ -285,27 +288,29 @@ class AgentMoreOptions extends StatelessWidget {
   }
 }
 
-/// What stands in the way, in the caution colour, and under the words the
-/// action that clears it.
+/// A capability note or warning, with an optional action.
 class AgentNotice extends StatelessWidget {
   const AgentNotice({
     super.key,
     required this.icon,
     required this.text,
     this.action,
+    this.informational = false,
   });
 
+  final bool informational;
   final IconData icon;
   final String text;
   final Widget? action;
 
   @override
   Widget build(BuildContext context) {
-    final caution = cautionColor(Theme.of(context).colorScheme);
+    final scheme = Theme.of(context).colorScheme;
+    final tint = informational ? scheme.primary : cautionColor(scheme);
     return Container(
       padding: EdgeInsets.fromLTRB(16, 12, 16, action == null ? 12 : 6),
       decoration: BoxDecoration(
-        color: caution.withValues(alpha: 0.12),
+        color: tint.withValues(alpha: informational ? 0.07 : 0.12),
         borderRadius: BorderRadius.circular(kRowRadius),
       ),
       child: Column(
@@ -316,7 +321,7 @@ class AgentNotice extends StatelessWidget {
             children: [
               Padding(
                 padding: const EdgeInsets.only(top: 2),
-                child: Icon(icon, size: AppIconSize.inline, color: caution),
+                child: Icon(icon, size: AppIconSize.inline, color: tint),
               ),
               const SizedBox(width: 12),
               Expanded(

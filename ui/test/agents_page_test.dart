@@ -193,6 +193,14 @@ void main() {
     await pumpApp(tester, api, page: AppPage.remote, size: _tall);
     await openPlanet(tester, 'agents');
     expect(within('agents-host-blocked', 'background service'), findsOneWidget);
+    expect(within('agents-host-state', 'Desktop control'), findsOneWidget);
+    expect(_key('agents-host-invite'), findsNothing);
+    // Toggling native tools never revokes or replaces the desktop grant.
+    await _tap(tester, 'agents-host-switch');
+    expect(within('agents-host-state', 'Desktop control'), findsOneWidget);
+    expect(api.desktop.ops, isNot(contains('trust_revoke')));
+    expect(api.desktop.ops, isNot(contains('host_start')));
+    await _tap(tester, 'agents-host-switch');
     await _tap(tester, 'agents-share-from-app');
     await _tap(tester, 'confirm-destructive');
     final ops = api.desktop.ops;

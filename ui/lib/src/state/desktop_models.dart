@@ -1753,6 +1753,7 @@ class DesktopHostView {
     this.backgroundService = true,
     this.permissions,
     this.held = false,
+    this.backgroundControl,
     this.phone = false,
     this.defaultService,
   });
@@ -1783,6 +1784,10 @@ class DesktopHostView {
   /// it, keeping the grant.
   final bool held;
   final bool controlAllowed;
+
+  /// The running background host's current permission. A saved grant
+  /// or an unresponsive helper cannot confirm what agents can do now.
+  final bool? backgroundControl;
 
   /// A grant is remembered but cannot be read: Windows cannot unlock it, or
   /// it is invalid. Nothing can share until it is revoked; [error] says why.
