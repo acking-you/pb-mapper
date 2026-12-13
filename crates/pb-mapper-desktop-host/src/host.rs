@@ -103,6 +103,9 @@ pub(super) fn ticket_digest(ticket: &str) -> TicketDigest {
 }
 
 pub struct Host {
+    // A local policy change spans the authority, desktop policy and
+    // stop token. End-session must never restore a concurrent withdrawal.
+    policy_update: Mutex<()>,
     invitation: Invitation,
     identity: HostIdentity,
     options: HostOptions,
@@ -231,6 +234,7 @@ impl Host {
         });
         let join = tokio::spawn(acceptor.accept(listener));
         Ok(Self {
+            policy_update: Mutex::new(()),
             invitation,
             identity,
             options,
@@ -385,6 +389,7 @@ impl Host {
     /// `Stopped{host_ended}`. Hosting continues, and the viewer may connect
     /// again with the same invitation.
     pub fn end_session(&self) {
+        let _update = self.policy_update.lock();
         if let Some(access) = self.identity.access() {
             access.set_enabled(false);
             access.set_enabled(self.shared.policy.allowed() && !self.cancel.is_cancelled());
@@ -416,6 +421,7 @@ impl Host {
     /// edge, and the worker releases held input within one backend step. It
     /// also puts the display's own mode back, which a grant does not.
     pub fn set_control_allowed(&self, allowed: bool) {
+        let _update = self.policy_update.lock();
         let allowed = allowed && !self.cancel.is_cancelled();
         if let Some(access) = self.identity.access() {
             access.set_enabled(allowed);
@@ -434,14 +440,17 @@ impl Host {
     /// resumes at once with the same identity (a display switch), so it
     /// reconnects; `Revoked` when its access was withdrawn.
     pub async fn stop_with(&self, reason: StopReason) -> Result<()> {
-        if let Some(access) = self.identity.access() {
-            access.set_enabled(false);
+        {
+            let _update = self.policy_update.lock();
+            if let Some(access) = self.identity.access() {
+                access.set_enabled(false);
+            }
+            self.shared.policy.set(false);
+            if let Some(room) = self.shared.room.lock().clone() {
+                room.end_all(reason);
+            }
+            self.cancel.cancel();
         }
-        self.shared.policy.set(false);
-        if let Some(room) = self.shared.room.lock().clone() {
-            room.end_all(reason);
-        }
-        self.cancel.cancel();
         let mut join = self.join.lock().await;
         if let Some(task) = join.as_mut() {
             let _ = task.await;
