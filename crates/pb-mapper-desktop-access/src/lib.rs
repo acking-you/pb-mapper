@@ -4,6 +4,7 @@
 //! on both protocols share the same cancellation and cleanup barrier.
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use operators::{Operators, Seat};
+mod management;
 use parking_lot::Mutex;
 pub use pb_mapper_desktop_operators as operators;
 use pb_mapper_desktop_proto::Invitation;
@@ -56,6 +57,7 @@ fn digest_of(token: &str) -> [u8; 32] {
 }
 
 struct Grant {
+    manager: bool,
     seat: Mutex<Option<Seat>>,
     id: u32,
     role: Role,
@@ -74,8 +76,9 @@ struct Grant {
 }
 
 impl Grant {
-    fn new(id: u32, role: Role, token: &str) -> Arc<Self> {
+    fn new(id: u32, role: Role, token: &str, manager: bool) -> Arc<Self> {
         Arc::new(Self {
+            manager,
             seat: Mutex::default(),
             id,
             role,
@@ -124,6 +127,16 @@ impl Grant {
     fn leave(&self) {
         if self.active.fetch_sub(1, Ordering::AcqRel) == 1 {
             self.drained.notify_waiters();
+        }
+    }
+
+    fn cleanup_outcome(&self) -> Outcome {
+        if self.pending() != 0 {
+            Outcome::Pending
+        } else if self.uncertain.load(Ordering::Acquire) {
+            Outcome::Unconfirmed
+        } else {
+            Outcome::Applied
         }
     }
 
@@ -535,7 +548,7 @@ impl Authority {
             draining: None,
             revision: 1,
             next: 1,
-            observers: Grant::new(0, Role::Observer, observer),
+            observers: Grant::new(0, Role::Observer, observer, false),
             owners: Vec::new(),
             owner: None,
             agents: Vec::new(),
@@ -576,64 +589,16 @@ impl Authority {
         invitation: &Invitation,
         role: Role,
     ) -> io::Result<(u32, Invitation)> {
-        let mut state = self.0.lock();
-        state.refresh();
-        if !state.enabled
-            || !bool::from(
-                state
-                    .observers
-                    .digest
-                    .ct_eq(&digest_of(&invitation.token_text())),
-            )
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "control is disabled",
-            ));
-        }
-        match role {
-            Role::Observer => return Ok((0, invitation.clone())),
-            Role::Owner if state.owners.len() >= MAX_OWNERS => {
-                return Err(io::Error::other("owner limit reached"));
-            }
-            Role::Agent
-                if (state.owner.is_some() && state.shared.is_none())
-                    || !state.retiring.is_empty() =>
-            {
-                return Err(io::Error::other(
-                    "release the current grant before issuing another",
-                ));
-            }
-            _ => {}
-        }
-        let mut raw = [0; 32];
-        SystemRandom::new()
-            .fill(&mut raw)
-            .map_err(io::Error::other)?;
-        let participant = state.next;
-        let grant = Grant::new(participant, role, &URL_SAFE_NO_PAD.encode(raw));
-        state.next = state
-            .next
-            .checked_add(1)
-            .ok_or_else(|| io::Error::other("participant limit"))?;
-        if role == Role::Owner {
-            state.owners.push(grant);
-        } else {
-            grant.reserve(&state.operators)?;
-            if state.agents.is_empty() {
-                state.last_tasks = None;
-            } else {
-                for member in state.agents.iter().chain(std::iter::once(&grant)) {
-                    member.require_target.store(true, Ordering::Release);
-                }
-            }
-            state.revision += 1;
-            if state.agents.is_empty() {
-                state.turn_revision = state.revision;
-            }
-            state.agents.push(grant);
-        }
-        Ok((participant, invitation.with_grant(raw, role)))
+        self.0.lock().issue(invitation, role, false)
+    }
+
+    /// Only the physical host can issue a manager. An ordinary owner
+    /// credential cannot delegate access or widen the control limits.
+    pub fn issue_manager(&self, invitation: &Invitation) -> io::Result<Invitation> {
+        self.0
+            .lock()
+            .issue(invitation, Role::Owner, true)
+            .map(|(_, grant)| grant)
     }
 
     /// Management reads refresh expiring credentials even in an empty room.
@@ -667,13 +632,7 @@ impl Authority {
         };
         wait_for_cleanup(vec![old.clone()]).await;
         self.0.lock().refresh();
-        Ok(if old.pending() != 0 {
-            Outcome::Pending
-        } else if old.uncertain.load(Ordering::Acquire) {
-            Outcome::Unconfirmed
-        } else {
-            Outcome::Applied
-        })
+        Ok(old.cleanup_outcome())
     }
 
     pub fn admit(&self, token: &str, channel: Channel) -> Result<Permit, Refusal> {

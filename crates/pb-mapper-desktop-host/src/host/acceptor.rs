@@ -219,7 +219,7 @@ impl Drop for SlotRelease<'_> {
 /// The listener's side of the host: every connection's handshake and session.
 pub(super) struct Acceptor {
     pub(super) tls: TlsAcceptor,
-    pub(super) token: String,
+    pub(super) invitation: super::Invitation,
     pub(super) access: Option<Authority>,
     pub(super) launch: Arc<dyn Launch>,
     pub(super) admission: Option<Arc<dyn crate::ControlAdmission>>,
@@ -696,8 +696,14 @@ impl Acceptor {
             }
         };
         let collaboration = capabilities == [CAPABILITY_MANAGE, CAPABILITY_SHARED];
+        let admin = capabilities
+            == [
+                CAPABILITY_MANAGE,
+                CAPABILITY_SHARED,
+                crate::protocol::CAPABILITY_OPERATORS,
+            ];
         if manage
-            && (capabilities.len() == 1 || collaboration)
+            && (capabilities.len() == 1 || collaboration || admin)
             && codecs.is_empty()
             && standby_for.is_none()
             && limits.validate().is_ok()
@@ -718,6 +724,22 @@ impl Acceptor {
             .await
             .ok()?
             .ok()?;
+            if admin {
+                let command = wire::read_header(&mut stream, HANDSHAKE_TIMEOUT)
+                    .await
+                    .ok()??;
+                let reply = permit.administer(command, &self.invitation).await?;
+                if let Some(room) = self.shared.room.lock().clone() {
+                    room.shared.wake.notify();
+                }
+                self.shared.changes.bump();
+                let _ = tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
+                    wire::write_message(&mut stream, &reply, None).await?;
+                    stream.shutdown().await
+                })
+                .await;
+                return None;
+            }
             let command: Command = wire::read_header(&mut stream, HANDSHAKE_TIMEOUT)
                 .await
                 .ok()??;
@@ -777,7 +799,7 @@ impl Acceptor {
         bool::from(
             digest(&SHA256, presented.as_bytes())
                 .as_ref()
-                .ct_eq(digest(&SHA256, self.token.as_bytes()).as_ref()),
+                .ct_eq(digest(&SHA256, self.invitation.token_text().as_bytes()).as_ref()),
         )
     }
 }

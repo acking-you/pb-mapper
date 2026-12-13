@@ -265,3 +265,59 @@ pub struct Receipt {
     pub outcome: Outcome,
     pub access: Access,
 }
+
+/// Owner-only operations on the live operator pool. Changing limits or
+/// inviting another agent requires a locally issued manager permission.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum AdminAction {
+    Status,
+    SetLimits { limits: ControlLimits },
+    InviteAgent,
+    RevokeAgent { participant: u32 },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminCommand {
+    pub action: AdminAction,
+    pub expected: u64,
+    pub request: u64,
+}
+
+impl AdminCommand {
+    pub const STATUS: Self = Self {
+        action: AdminAction::Status,
+        expected: 0,
+        request: 0,
+    };
+}
+
+/// The invitation is returned once, in the successful reply to InviteAgent.
+/// A lost reply requires a new status check and selective revocation.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Administration {
+    pub request: u64,
+    pub outcome: Outcome,
+    pub access: Access,
+    pub roster: Roster,
+    pub manager: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub participant: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub invitation: Option<String>,
+}
+
+impl std::fmt::Debug for Administration {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Administration")
+            .field("request", &self.request)
+            .field("outcome", &self.outcome)
+            .field("access", &self.access)
+            .field("roster", &self.roster)
+            .field("manager", &self.manager)
+            .field("participant", &self.participant)
+            .finish_non_exhaustive()
+    }
+}

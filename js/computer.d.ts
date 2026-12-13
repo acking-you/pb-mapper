@@ -223,6 +223,39 @@ export interface InputResult {
   verification_error?: { kind: string; message: string };
 }
 
+export type OwnerAccess = Omit<AgentControl, "observed_at" | "age_ms" | "source" | "role"> & {
+  role: "owner";
+  tasks?: { completed: number; cancelled: number; unconfirmed: number };
+};
+
+export interface OwnerReceipt {
+  request: number;
+  outcome: "current" | "applied" | "pending" | "conflict" | "denied" | "unconfirmed";
+  access: OwnerAccess;
+}
+
+export interface Administration extends OwnerReceipt {
+  manager: boolean;
+  roster: Roster;
+  participant?: number;
+  /** Only returned on successful issuance. Explicit property access only. */
+  invitation?: string;
+}
+
+export interface ComputerOwner {
+  status(): Promise<Administration>;
+  setLimits(limits: ControlLimits, revision: number, request?: number): Promise<Administration>;
+  inviteAgent(revision: number, request?: number): Promise<Administration>;
+  revokeAgent(participant: number, revision: number, request?: number): Promise<Administration>;
+  takeOver(revision: number, request?: number): Promise<OwnerReceipt>;
+  release(revision: number, request?: number): Promise<OwnerReceipt>;
+  /** Requires this owner's active viewing session. Duration 1–900 seconds. */
+  share(seconds: number, revision: number, request?: number): Promise<OwnerReceipt>;
+  pause(revision: number, request?: number): Promise<OwnerReceipt>;
+  resume(revision: number, request?: number): Promise<OwnerReceipt>;
+  handOver(revision: number, request?: number): Promise<OwnerReceipt>;
+}
+
 export class ComputerClient {
   constructor(options: ComputerOptions);
   computers(): Promise<Computer[]>;
@@ -230,6 +263,7 @@ export class ComputerClient {
   /** Local observations only. Does not open a connection or reset its idle timer. */
   sessionState(computer: string): Promise<SessionState>;
   operators(computer: string): Promise<OperatorView>;
+  owner(computer: string, invitation: string): ComputerOwner;
   /** Store one availability category locally without sending a network probe. */
   reportApplication(computer: string, state: Application["state"] | "unknown"): Promise<Application | null>;
   /** Active probe. May open a connection and capture a picture. */

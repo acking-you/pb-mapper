@@ -119,6 +119,37 @@ a position in physical display pixels. Scale `x` and `y` by the display
 missing sample and after 2400 ms minus the reported age. No keys, typed
 text or window names are present.
 
+For owner operations, pass a private `pbo1.` invitation to the separate
+owner API. It must match the selected computer. Do not save it in the
+agent fleet or share it with a model. The gateway token alone cannot
+authorize these operations. Only an invitation created by the host with
+manager permission can issue agents or change limits.
+
+```js
+const owner = agent.owner(id, ownerInvitation);
+const current = await owner.status();
+if (current.manager) {
+  const limits = { total: 3, humans: 1, agents: 2 };
+  const updated = await owner.setLimits(limits, current.access.revision);
+  if (updated.outcome === "applied") {
+    const issued = await owner.inviteAgent(updated.access.revision);
+    if (issued.outcome === "applied") {
+      // Send issued.invitation privately to the new agent.
+      // Keep issued.participant to revoke that agent later.
+    }
+  }
+}
+```
+
+Use `revokeAgent(participant, revision)` to end one grant, `takeOver(revision)`
+to disconnect all agents, and `release(revision)` to release exclusive control.
+For supervised work use `share(seconds, revision)`, `pause(revision)`,
+`resume(revision)` and `handOver(revision)`. Start and resume require the
+same owner to be actively watching. Each method takes an optional final
+request number. Check the returned outcome. On a conflict or a lost
+response, read `status()` before deciding what to do next. The gateway
+never stores or replays the issued invitation.
+
 A paired agent can also read `(await agent.sessionState(id)).agent_control`.
 Its optional `collaboration` records `paused`, `draining` and
 `remaining_secs` at the observation time. Allow for `age_ms` when

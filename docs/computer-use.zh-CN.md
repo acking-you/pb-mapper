@@ -168,6 +168,25 @@ SDK 使用 `HostIdentity::generate_paired()`、`Host::issue_invitation` 和
 离线运行 `cargo test -p pb-mapper-computer-agent --test computer multiple_agents`
 验证双 Agent、旁观者、双通道、相对点击、上限、任务隔离与单独撤销。
 
+## SDK 管理授权
+
+Rust 的 `Host::issue_manager_invitation()` 只能由被控端调用，生成带管理权限的
+所有者邀请。普通所有者能看名单、撤销某位 Agent、接管和主持共同操作。
+管理者还可以调整本轮上限、签发 Agent 邀请，不能再创建管理者。邀请最多有效一小时。
+管理邀请、普通所有者邀请都用 `pbo1.`，权限由主机记录决定。
+
+Rust 调 `Viewer::administer`，Node 调 `client.owner(id, invitation).status()`。
+读取 `access.revision` 后才能提交更改。Node 的 `setLimits`、`inviteAgent`、
+`revokeAgent`、`takeOver`、`release`、`share`、`pause`、`resume` 和
+`handOver` 都接受这个版本号。开始和恢复共同操作时，同一所有者须在观看画面。
+仅第一次成功的签发回应含 `invitation`。回应丢失先查询名单，撤销未交付的授权。
+不要记录邀请内容。限制调整和新邀请只影响本次共享。
+
+网关单独提供 `POST /v1/computers/{id}/owner`，请求体包括 `invitation` 和
+`command`，例如 `{"admin":{"action":"status","expected":0,"request":0}}`。
+命令通过设备对应的中继策略和证书固定校验。网关不保存所有者邀请，
+MCP 工具目录不包含管理操作。仅持有网关令牌或 Agent 邀请不能获得所有者权限。
+
 ## 限时共同操作
 
 所有者连接并看到画面后，可在画面上方选择「共同操作 5 分钟」。
