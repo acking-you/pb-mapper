@@ -73,6 +73,7 @@ class FakePhoneDesktop extends FakeDesktopApi {
     bool remember = false,
     bool autoStart = false,
     bool background = false,
+    bool paired = false,
   }) {
     if (!sharing) failNext('host_start', 'PERMISSION_MISSING');
     askedService = service;
@@ -85,6 +86,7 @@ class FakePhoneDesktop extends FakeDesktopApi {
       remember: remember,
       autoStart: autoStart,
       background: background,
+      paired: paired,
     );
   }
 

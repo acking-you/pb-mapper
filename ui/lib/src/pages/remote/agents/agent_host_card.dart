@@ -116,6 +116,8 @@ class _AgentHostCardState extends State<AgentHostCard> {
                     : l10n.agentsHostSwitch,
                 subtitle: host.phone
                     ? l10n.agentsPhoneSwitchHelp
+                    : view.paired
+                    ? l10n.pairedToolsHelp
                     : l10n.agentsHostSwitchHelp,
                 value: host.enabled,
                 busy: computerUse.isBusy(ComputerUseAction.host),
@@ -162,7 +164,7 @@ class _AgentHostCardState extends State<AgentHostCard> {
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
               ],
-              if (host.running && invitation != null) ...[
+              if (host.running && !view.paired && invitation != null) ...[
                 const SizedBox(height: 12),
                 _Invitation(
                   invitation: invitation,
@@ -177,6 +179,7 @@ class _AgentHostCardState extends State<AgentHostCard> {
                 onToggle: () => setState(() => _more = !_more),
                 child: _Powers(
                   host: host,
+                  paired: view.paired,
                   computerUse: computerUse,
                   onShell: (on) => unawaited(_set(shell: on)),
                   onFiles: (on) => unawaited(_set(files: on)),
@@ -192,7 +195,10 @@ class _AgentHostCardState extends State<AgentHostCard> {
 
 /// Commands and files, each a switch of its own, and what they really give.
 class _Powers extends StatelessWidget {
+  final bool paired;
+
   const _Powers({
+    required this.paired,
     required this.host,
     required this.computerUse,
     required this.onShell,
@@ -242,7 +248,7 @@ class _Powers extends StatelessWidget {
             const SizedBox(width: 10),
             Expanded(
               child: Text(
-                l10n.agentsPowerWarning,
+                paired ? l10n.pairedPowerWarning : l10n.agentsPowerWarning,
                 style: TextStyle(
                   fontSize: 12.5,
                   height: 1.5,
@@ -398,6 +404,7 @@ class _BlockedNoticeState extends State<_BlockedNotice> {
   /// which the question says.
   Future<void> _shareFromApp(DesktopStore desktop) async {
     final l10n = context.l10n;
+    final confirmed = desktop.hostView.value;
     final yes = await confirmDestructive(
       context,
       title: l10n.agentsShareFromAppTitle,
@@ -405,10 +412,11 @@ class _BlockedNoticeState extends State<_BlockedNotice> {
       action: l10n.agentsShareFromAppAction,
     );
     if (!yes || !mounted) return;
-    await _run(desktop, l10n.agentsShareFailed, () async {
-      await desktop.revokeTrust();
-      return _share(desktop);
-    });
+    await _run(
+      desktop,
+      l10n.agentsShareFailed,
+      () => desktop.shareFromApp(confirmed),
+    );
   }
 
   @override
@@ -469,7 +477,7 @@ class _BlockedNoticeState extends State<_BlockedNotice> {
           false => l10n.agentsBackgroundViewOnly,
           null => l10n.agentsBlockedBackground,
         },
-        !widget.enabled || v.held
+        !widget.enabled || v.held || v.otherRelay != null
             ? null
             : AgentNoticeAction(
                 key: const Key('agents-share-from-app'),

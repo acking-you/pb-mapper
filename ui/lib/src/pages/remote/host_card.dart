@@ -955,7 +955,7 @@ class _SharingCard extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
-              l10n.hostPermissionLabel,
+              v.paired ? l10n.pairedPermissionLabel : l10n.hostPermissionLabel,
               style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
             ),
             const SizedBox(height: 8),
@@ -992,7 +992,11 @@ class _SharingCard extends StatelessWidget {
           Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              InviteWell(invitation: invitation, phone: v.phone),
+              InviteWell(
+                invitation: invitation,
+                phone: v.phone,
+                paired: v.paired,
+              ),
               // Under it, with the card's gap only while it shows.
               if (v.phone && sharing) const PhoneBatteryHint(top: 20),
             ],
@@ -1983,7 +1987,14 @@ class _RenameServiceDialogState extends State<_RenameServiceDialog> {
 /// without one. The QR shows only on request and hides again whenever the
 /// page is left or the app stops being in front (§6.3).
 class InviteWell extends StatefulWidget {
-  const InviteWell({super.key, required this.invitation, this.phone = false});
+  const InviteWell({
+    super.key,
+    required this.invitation,
+    this.phone = false,
+    this.paired = false,
+  });
+
+  final bool paired;
 
   /// A bearer secret: masked on screen, copied on request, never logged.
   final String invitation;
@@ -2138,7 +2149,7 @@ class _InviteWellState extends State<InviteWell> {
         ],
         const SizedBox(height: 8),
         Text(
-          l10n.hostInviteHelp,
+          widget.paired ? l10n.pairedInviteHelp : l10n.hostInviteHelp,
           style: TextStyle(
             fontSize: 12.5,
             height: 1.5,

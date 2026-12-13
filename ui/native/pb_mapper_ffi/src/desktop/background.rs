@@ -630,6 +630,11 @@ pub(super) async fn start_background(
     handle: &PbMapperHandle,
     start: HostStart,
 ) -> Result<Value, CtlError> {
+    if start.paired {
+        return Err(CtlError::invalid_argument(
+            "request separate invitations on the running background host",
+        ));
+    }
     if !start.privileged || !start.remember {
         return Err(CtlError::invalid_argument(
             "background hosting requires explicit helper and remembered-trust consent",
@@ -676,14 +681,10 @@ pub(super) async fn start_background(
             relay: options.server.clone(),
             namespace,
         };
-        let snapshot = if let Some(saved) =
-            legacy.filter(|saved| saved.matches(&scope) && saved.settings.service == start.service)
+        let snapshot = if let Some(identity) =
+            trust::Saved::for_service(&scope, &start.service, legacy.as_ref(), false)?
         {
-            desktop::privileged::background::configure_with_identity(
-                options,
-                saved.identity().clone(),
-            )
-            .await
+            desktop::privileged::background::configure_with_identity(options, identity).await
         } else {
             desktop::privileged::background::configure(options).await
         }

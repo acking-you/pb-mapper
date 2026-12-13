@@ -174,7 +174,7 @@ void main() {
 
     // Shared by the background service, which holds the desktop while it
     // has a grant: after asking, that grant is revoked and this app shares
-    // it instead.
+    // it instead. The new ordinary link must still be view-only.
     api = FakePbMapperApi();
     api.desktop
       ..hostSnapshot = const DesktopHostSnapshot(
@@ -182,6 +182,7 @@ void main() {
           configured: true,
           enabled: true,
           service: 'desktop:studio',
+          paired: true,
           invitation: 'pbd1.studio.SECRET',
           allowControl: true,
           displayId: 1,
@@ -207,6 +208,7 @@ void main() {
     expect(ops.indexOf('trust_revoke'), isNonNegative);
     expect(ops.indexOf('trust_revoke'), lessThan(ops.indexOf('host_start')));
     expect(api.desktop.argsOf('host_start').single['background'], isFalse);
+    expect(api.desktop.argsOf('host_start').single['paired'], isTrue);
     expect(within('agents-host-state', 'On'), findsOneWidget);
 
     // Commands and files are opt-ins of their own.

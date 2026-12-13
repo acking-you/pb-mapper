@@ -818,7 +818,9 @@ class DesktopStore {
       configured: (saved != null && matches) || configuredBackground,
       enabling: _enabling,
       restarting: _restarting,
-      paired: host?.paired ?? (configuredBackground && background!.paired),
+      paired:
+          host?.paired ??
+          (configuredBackground ? background!.paired : saved?.paired ?? false),
       background: configuredBackground,
       held: configuredBackground && background!.held,
       backgroundControl:
@@ -1084,6 +1086,56 @@ class DesktopStore {
     });
   }
 
+  /// Revoke the confirmed Windows service grant before allowing app input.
+  /// Start with the same role policy. Pairing afterwards would briefly give
+  /// the ordinary desktop invitation control and access to native tools.
+  Future<bool> shareFromApp(DesktopHostView confirmed) {
+    return _hostAction(enabling: true, () async {
+      _cancelHostResume();
+      final serial = _hostSerial;
+      await _discoverBackground();
+      if (!_hostCurrent(serial)) return;
+      final grant = _host?.background;
+      if (grant == null ||
+          !grant.configured ||
+          grant.held ||
+          !grant.matchesRelay ||
+          grant.service != confirmed.service ||
+          grant.invitation != confirmed.invitation ||
+          grant.paired != confirmed.paired) {
+        throw const DesktopCallException(
+          'INVALID_ARGUMENT',
+          'Background sharing changed',
+        );
+      }
+      final display =
+          grant.host?.display?.id ??
+          grant.displayId ??
+          _capabilities?.displays.firstOrNull?.id;
+      final service = grant.service;
+      if (display == null || service == null) {
+        throw const DesktopCallException(
+          'INVALID_ARGUMENT',
+          'No display to share',
+        );
+      }
+      try {
+        await _api.revokeTrust();
+        if (!_hostCurrent(serial)) return;
+        await _api.startHost(
+          service: service,
+          displayId: display,
+          allowControl: true,
+          paired: grant.paired,
+          remember: true,
+          autoStart: true,
+        );
+      } finally {
+        if (_hostCurrent(serial)) await _readTrustAndHost(serial);
+      }
+    });
+  }
+
   /// Shares this phone's screen (Android), view-only or with control:
   /// Android's consent first, asked each time, then the host, on the
   /// phone's one display. Nothing is remembered and nothing starts by
@@ -1245,6 +1297,7 @@ class DesktopStore {
         service: local.service ?? saved?.service ?? 'desktop:computer',
         displayId: display,
         allowControl: local.controlAllowed,
+        paired: local.paired,
         relayOnly: saved?.relayOnly ?? false,
         privileged: saved?.privileged ?? false,
         remember: true,

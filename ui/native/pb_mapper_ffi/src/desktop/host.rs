@@ -228,6 +228,10 @@ pub(super) struct HostStart {
     pub(super) auto_start: bool,
     #[serde(default)]
     pub(super) background: bool,
+    /// Keep the ordinary link view-only from the first moment an app host
+    /// replaces a revoked background grant.
+    #[serde(default)]
+    pub(super) paired: bool,
 }
 
 /// What a local host starts from.
@@ -590,6 +594,12 @@ pub(super) async fn start_local(handle: &PbMapperHandle, start: Start) -> Result
         relay: config.server_address.clone(),
         namespace: credential.key_id(),
     };
+    let require_paired = matches!(&start, Start::Fresh(s) if s.paired);
+    if require_paired && !cfg!(any(target_os = "macos", windows, target_os = "linux")) {
+        return Err(CtlError::invalid_argument(
+            "separate invitations require a desktop host",
+        ));
+    }
     let (mut settings, remember, saved) = match start {
         Start::Fresh(start) => {
             if start.auto_start && !start.remember {
@@ -628,12 +638,10 @@ pub(super) async fn start_local(handle: &PbMapperHandle, start: Start) -> Result
     if remember && !trust::supported() {
         return Err(err("remembered hosting is not available on this platform"));
     }
-    let identity = if remember
-        && let Some(saved) = saved
-            .as_ref()
-            .filter(|saved| saved.matches(&scope) && saved.settings.service == settings.service)
+    let identity = if let Some(identity) =
+        trust::Saved::for_service(&scope, &settings.service, saved.as_ref(), require_paired)?
     {
-        saved.identity().clone()
+        identity
     } else {
         let directory = scope.directory.clone();
         blocking(move || fresh_identity(&directory)).await??

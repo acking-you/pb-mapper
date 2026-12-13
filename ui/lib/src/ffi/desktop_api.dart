@@ -311,6 +311,7 @@ class DesktopTrustedHost {
     this.privileged = false,
     this.autoStart = false,
     this.background = false,
+    this.paired = false,
     this.invitation,
   });
   factory DesktopTrustedHost.fromJson(Map<String, dynamic> data) =>
@@ -323,11 +324,12 @@ class DesktopTrustedHost {
         privileged: data['privileged'] == true,
         autoStart: data['auto_start'] == true,
         background: data['background'] == true,
+        paired: data['paired'] == true,
         invitation: data['invitation'] as String?,
       );
   final String relay, service;
   final int displayId;
-  final bool allowControl, relayOnly, privileged, autoStart, background;
+  final bool allowControl, relayOnly, privileged, autoStart, background, paired;
 
   /// The remembered identity's invitation; null unless it matches the
   /// current relay and namespace.
@@ -608,6 +610,7 @@ abstract interface class DesktopApiClient implements ComputerUseApi {
     bool remember = false,
     bool autoStart = false,
     bool background = false,
+    bool paired = false,
   });
   Future<void> stopHost({bool onExit = false});
   Future<void> allowControl(bool allow);
@@ -858,6 +861,7 @@ class DesktopApi with ComputerUseCalls implements DesktopApiClient {
     bool remember = false,
     bool autoStart = false,
     bool background = false,
+    bool paired = false,
   }) async =>
       (await _call('host_start', {
             'service': service,
@@ -868,6 +872,7 @@ class DesktopApi with ComputerUseCalls implements DesktopApiClient {
             'remember': remember,
             'auto_start': autoStart,
             'background': background,
+            if (paired) 'paired': true,
           }))['invitation']
           as String;
 
