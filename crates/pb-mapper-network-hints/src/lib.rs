@@ -32,7 +32,7 @@ mod windows_routes;
 /// The hints, and the watcher that raises them.
 pub struct NetworkHints {
     changes: watch::Sender<u64>,
-    #[cfg(any(windows, test))]
+    #[cfg(windows)]
     egress: Arc<egress::Egress>,
     #[cfg(windows)]
     routes: Mutex<Option<AbortOnDropHandle<()>>>,
@@ -48,7 +48,7 @@ impl NetworkHints {
         let (changes, _) = watch::channel(0);
         Arc::new(Self {
             changes,
-            #[cfg(any(windows, test))]
+            #[cfg(windows)]
             egress: Arc::default(),
             #[cfg(windows)]
             routes: Mutex::new(None),
@@ -120,7 +120,7 @@ impl NetworkHints {
     /// pool, live session or DNS lookup is torn down for it.
     pub fn direct_generation(&self) -> u64 {
         let generation = self.generation();
-        #[cfg(any(windows, test))]
+        #[cfg(windows)]
         let generation = generation.wrapping_add(self.egress.generation());
         generation
     }
@@ -129,19 +129,13 @@ impl NetworkHints {
     /// direct attempt. Subscribe first so a change as the attempt finished
     /// cannot leave the standby sleeping on the old network's cooldown.
     pub async fn direct_changed(&self, since: u64) {
-        let mut changes = self.subscribe();
-        #[cfg(any(windows, test))]
-        let exit = self.egress.generation();
-        if self.direct_generation() != since {
-            return;
+        #[cfg(windows)]
+        self.egress.wait_for_direct(self.subscribe(), since).await;
+        #[cfg(not(windows))]
+        {
+            let mut changes = self.subscribe();
+            let _ = changes.wait_for(|value| *value != since).await;
         }
-        #[cfg(any(windows, test))]
-        tokio::select! {
-            _ = changes.changed() => {}
-            () = self.egress.changed(exit) => {}
-        }
-        #[cfg(not(any(windows, test)))]
-        let _ = changes.changed().await;
     }
 
     /// Raise a hint as an address change would, at most once every 250 ms.

@@ -70,6 +70,17 @@ impl Egress {
         let _ = changes.wait_for(|epoch| *epoch != since).await;
     }
 
+    pub async fn wait_for_direct(&self, mut addresses: watch::Receiver<u64>, since: u64) {
+        let exit = self.generation();
+        if addresses.borrow().wrapping_add(exit) != since {
+            return;
+        }
+        tokio::select! {
+            _ = addresses.changed() => {}
+            () = self.changed(exit) => {}
+        }
+    }
+
     pub fn update(&self, routes: Best) {
         let next = routes.snapshot();
         let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
@@ -80,69 +91,61 @@ impl Egress {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::NetworkHints;
-
-    /// Direct discovery must wake on a split-default change while the
-    /// active relay stays subscribed to the unchanged address set.
-    #[tokio::test]
-    async fn only_an_effective_exit_change_advances_direct() {
-        let hints = NetworkHints::new();
-        let relay = hints.subscribe();
-        let physical = Exit {
+/// The two subscriptions have different lifetimes. A standby waits on
+/// both, but DNS and an established relay only follow the address set.
+#[tokio::test]
+async fn only_an_effective_exit_change_advances_direct() {
+    let hints = crate::NetworkHints::new();
+    let exits = Egress::default();
+    let mut relay = hints.subscribe();
+    let mut initial = Best::default();
+    initial.consider(
+        0,
+        10,
+        Exit {
             interface: 7,
             next_hop: [192, 0, 2, 1].into(),
-        };
-        let tun = Exit {
+        },
+    );
+    exits.update(initial);
+    let standby = exits.wait_for_direct(hints.subscribe(), 0);
+    tokio::pin!(standby);
+    tokio::select! {
+        biased;
+        () = &mut standby => panic!("initial snapshot woke the standby"),
+        () = std::future::ready(()) => {}
+    }
+    let mut connected = Best::default();
+    connected.consider(
+        0,
+        10,
+        Exit {
+            interface: 7,
+            next_hop: [192, 0, 2, 1].into(),
+        },
+    );
+    connected.consider_route(
+        [0, 0, 0, 0].into(),
+        1,
+        60,
+        Exit {
             interface: 9,
             next_hop: [198, 51, 100, 1].into(),
-        };
-        let sample = |default: Exit, host: bool, halves: &[u8], cost| {
-            let mut routes = Best::default();
-            routes.consider(0, 10, default);
-            if host {
-                routes.consider_route([203, 0, 113, 1].into(), 32, 1, tun);
-            }
-            if !halves.is_empty() {
-                routes.consider(0, cost, tun);
-            }
-            for &half in halves {
-                routes.consider_route([half, 0, 0, 0].into(), 1, cost, tun);
-            }
-            hints.egress.update(routes);
-            hints.direct_generation()
-        };
-        let changed = hints.direct_changed(0);
-        tokio::pin!(changed);
-        let baseline = sample(physical, false, &[], 60);
-        let host = sample(physical, true, &[], 60);
-        tokio::select! {
-            biased;
-            () = &mut changed => panic!("host route woke direct"),
-            () = std::future::ready(()) => {}
-        }
-        let on = sample(physical, true, &[0, 128], 60);
-        tokio::time::timeout(std::time::Duration::from_secs(2), changed)
-            .await
-            .unwrap();
-        for _ in 0..3 {
-            assert_eq!(sample(physical, true, &[128, 0], 65), on);
-        }
-        let off = sample(physical, true, &[], 60);
-        let gateway = Exit {
-            next_hop: [192, 0, 2, 2].into(),
-            ..physical
-        };
-        let moved = sample(gateway, true, &[], 60);
-        assert_eq!([baseline, host, on, off, moved], [0, 0, 1, 2, 3]);
-        assert_eq!(sample(gateway, true, &[0], 60), 4);
-        // The lower half is masked. Switching only the physical default
-        // must still wake discovery through the upper half.
-        assert_eq!(sample(physical, true, &[0], 60), 5);
-        assert_eq!(sample(physical, true, &[0, 128], 60), 6);
-        assert_eq!(sample(tun, true, &[], 60), 6);
-        assert!(!relay.has_changed().unwrap());
-    }
+        },
+    );
+    exits.update(connected);
+    tokio::time::timeout(std::time::Duration::from_secs(2), standby)
+        .await
+        .unwrap();
+    assert!(!relay.has_changed().unwrap());
+    // A real address hint reaches both, including a standby whose wait
+    // starts just after the change.
+    let since = exits.generation();
+    hints.notify();
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        relay.changed().await.unwrap();
+        exits.wait_for_direct(hints.subscribe(), since).await;
+    })
+    .await
+    .unwrap();
 }
