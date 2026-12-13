@@ -11,6 +11,7 @@
 //! acted on by accessibility, and by a click on their centre when the app
 //! offers no such action.
 
+mod screen;
 mod service;
 mod session;
 
@@ -136,6 +137,14 @@ pub struct ActionReport {
     pub detail: Option<String>,
 }
 
+/// The first caller receives the original result as well as its receipt.
+/// A duplicate only observes the receipt, including a pending submission.
+#[derive(Debug)]
+pub struct Submitted {
+    pub receipt: ActionReceipt,
+    pub result: Option<Result<ActionReport, Failure>>,
+}
+
 impl ActionReport {
     fn new(tier: Tier, route: impl Into<String>, fallback: Option<String>) -> Self {
         Self {
@@ -217,6 +226,9 @@ struct State {
     /// Element bounds of the trees the host still keeps (its last
     /// `SNAPSHOTS`), for a click when accessibility cannot act.
     elements: VecDeque<Elements>,
+    last_picture: Option<(pb_mapper_computer_sessions::Source, Instant, u64)>,
+    picture_problem: Option<crate::PictureState>,
+    application: Option<(crate::ApplicationState, Instant, u64)>,
     needs_picture: bool,
     native_paused: Option<Instant>,
     /// The remote desktop session, once a call needed it, and when one
@@ -232,6 +244,7 @@ pub struct Driver {
 }
 
 struct Machine {
+    reading: std::sync::atomic::AtomicUsize,
     ledger: Ledger,
     sessions: pb_mapper_computer_sessions::Sessions,
     client: Client,
@@ -298,6 +311,7 @@ impl Driver {
             caller: Caller::new(),
             implied: false,
             inner: Arc::new(Machine {
+                reading: Default::default(),
                 ledger: Ledger::default(),
                 remote: computer.map(|invitation| {
                     Remote::with_sessions(client.clone(), invitation, connect, sessions.clone())
@@ -340,6 +354,37 @@ impl Driver {
     /// read-only result, even while its first submission is still pending.
     pub fn begin_action(&self, action_id: Option<&str>) -> Result<Submission<'_>, Failure> {
         self.inner.ledger.begin(self.caller, action_id)
+    }
+
+    /// Submit input once under an opaque caller-chosen ID. Use a fresh
+    /// ID for each intended action. Query a lost result with
+    /// [`Self::action_result`] before deciding how to continue.
+    pub async fn submit(
+        &self,
+        id: &str,
+        input: impl Future<Output = Result<ActionReport, Failure>>,
+    ) -> Result<Submitted, Failure> {
+        let mut pending = match self.begin_action(Some(id))? {
+            Submission::Existing(receipt) => {
+                return Ok(Submitted {
+                    receipt,
+                    result: None,
+                });
+            }
+            Submission::New(pending) => pending,
+        };
+        let result = input.await;
+        let receipt = match &result {
+            Ok(report) => {
+                pending.accepted(report.tier);
+                pending.finish()
+            }
+            Err(failure) => pending.failed(failure.kind),
+        };
+        Ok(Submitted {
+            receipt,
+            result: Some(result),
+        })
     }
 
     /// Inspect an action without contacting the remote machine.
@@ -459,6 +504,23 @@ impl Driver {
             return result;
         }
         let mut state = self.state();
+        if let Err(CallError::Remote(error)) = &result
+            && matches!(
+                error.kind,
+                FailureKind::SecureDesktop | FailureKind::Stale | FailureKind::ControlDenied
+            )
+        {
+            if error.kind == FailureKind::SecureDesktop {
+                state.picture_problem = Some(crate::PictureState::SecureDesktop);
+            }
+            // A focus or permission round trip must not resurrect a
+            // previously rejected target, even if its bounds match again.
+            state.needs_picture = true;
+            state
+                .captures
+                .retain(|(_, shot)| !matches!(shot.source, Source::Native { .. }));
+            state.elements.clear();
+        }
         match &result {
             Err(CallError::Transport { .. }) => {
                 state.native_paused = Some(Instant::now() + NATIVE_PAUSE)
@@ -562,348 +624,6 @@ impl Driver {
                 Ok(Err(self.failure(error).to_string()))
             }
             Err(error) => Err(self.failure(error)),
-        }
-    }
-
-    fn keep(
-        &self,
-        source: Source,
-        meta: CaptureMeta,
-        format: ImageFormat,
-        bytes: Bytes,
-        fallback: Option<String>,
-        observed: Instant,
-        fresh: bool,
-    ) -> Shot {
-        let tier = source.tier();
-        let frame_age_ms = observed.elapsed().as_millis() as u64;
-        let observed_at = (std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64)
-            .saturating_sub(frame_age_ms);
-        let (display_generation, access_revision) = match &source {
-            Source::Native {
-                target, generation, ..
-            } => (*generation, target.and_then(|t| t.access_revision)),
-            Source::Desktop { shown, .. } => (Some(shown.generation), shown.revision),
-        };
-        let capture = CAPTURE.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        let mut state = self.state();
-        state.captures.push_back((
-            capture,
-            Capture {
-                caller: self.caller,
-                observed,
-                source,
-                meta,
-                bytes: bytes.clone(),
-            },
-        ));
-        while state.captures.len() > CAPTURES {
-            state.captures.pop_front();
-        }
-        Shot {
-            capture,
-            fresh,
-            frame_age_ms,
-            observed_at,
-            display_generation,
-            access_revision,
-            tier,
-            format,
-            bytes,
-            width: meta.width,
-            height: meta.height,
-            fallback,
-        }
-    }
-
-    fn capture(&self, id: Option<u32>) -> Result<(u32, Capture), Failure> {
-        self.check_grant()?;
-        let state = self.state();
-        let own = state
-            .captures
-            .iter()
-            .rev()
-            .find(|(kept, shot)| shot.caller == self.caller && id.is_none_or(|id| *kept == id));
-        match own {
-            Some((_, shot)) if shot.observed.elapsed() >= CAPTURE_LIFETIME => Err(stale()),
-            Some(pair) => Ok(pair.clone()),
-            None if id.is_some() || state.needs_picture => Err(stale()),
-            None => Err(Failure::invalid(
-                "take a screenshot first: x and y are pixels of a screenshot",
-            )),
-        }
-    }
-
-    // ---- screen ----
-
-    /// A new native host retains up to six targets for at most 30 s.
-    /// Also refresh before typing if a click changed the foreground.
-    pub async fn screenshot(&self, request: ScreenshotRequest, via: Via) -> Result<Shot, Failure> {
-        self.take_picture(request, via, false).await
-    }
-
-    /// Require a new frame for a post-action observation. A cached
-    /// picture of a static legacy stream cannot satisfy this request.
-    pub async fn fresh_screenshot(
-        &self,
-        request: ScreenshotRequest,
-        via: Via,
-    ) -> Result<Shot, Failure> {
-        self.take_picture(request, via, true).await
-    }
-
-    async fn take_picture(
-        &self,
-        request: ScreenshotRequest,
-        via: Via,
-        fresh: bool,
-    ) -> Result<Shot, Failure> {
-        let asked = Instant::now();
-        let reason = match self
-            .try_native::<Captured>(via, Request::Screenshot(request), true, GUI_WAIT, None)
-            .await?
-        {
-            Ok((reply, bytes, session)) => {
-                self.check_grant()?;
-                if self.closed() {
-                    return Err(let_go());
-                }
-                self.inner.sessions.native_control(reply.access);
-                return Ok(self.keep(
-                    Source::Native {
-                        target: reply.target,
-                        session,
-                        generation: reply.display_generation,
-                    },
-                    reply.screenshot.meta,
-                    reply.screenshot.format,
-                    bytes,
-                    None,
-                    Instant::now(),
-                    true,
-                ));
-            }
-            Err(reason) => reason,
-        };
-        // Asked for by name, the desktop is no fallback.
-        let fallback = (via != Via::Desktop).then(|| reason.clone());
-        let link = self
-            .desktop()
-            .await
-            .map_err(|failure| joined(&reason, failure))?;
-        let (frame, shown) = link
-            .picture(fresh)
-            .await
-            .map_err(|failure| joined(&reason, failure))?;
-        let meta = CaptureMeta {
-            width: frame.width,
-            height: frame.height,
-            origin: Point::new(0.0, 0.0),
-            scale: 1.0,
-            display: None,
-        };
-        Ok(self.keep(
-            Source::Desktop {
-                shown,
-                link: Arc::downgrade(&link),
-            },
-            meta,
-            ImageFormat::Jpeg,
-            frame.bytes,
-            fallback,
-            frame.at,
-            frame.at >= asked,
-        ))
-    }
-
-    /// A gesture in the pixels of capture `capture`, the latest when unset,
-    /// on the path that took it.
-    pub async fn gesture(
-        &self,
-        gesture: Gesture,
-        capture: Option<u32>,
-    ) -> Result<ActionReport, Failure> {
-        // A scroll where the pointer is has no pixels to keep: it takes
-        // whichever path works, whatever path took the last capture.
-        if let Gesture::Scroll { at: None, dx, dy } = gesture {
-            return self
-                .unanchored(
-                    Action::Scroll { at: None, dx, dy },
-                    |link, shown| async move { link.scroll(shown.as_ref(), None, dx, dy).await },
-                )
-                .await;
-        }
-        let (id, record) = self.capture(capture)?;
-        let meta = record.meta;
-        let inside = |(x, y): (f64, f64)| {
-            if meta.holds(x, y) {
-                Ok(())
-            } else {
-                Err(Failure::invalid(format!(
-                    "({x}, {y}) is outside capture {id}, which is {}x{} pixels",
-                    meta.width, meta.height
-                )))
-            }
-        };
-        match gesture {
-            Gesture::Click { x, y, .. } | Gesture::Move { x, y } => inside((x, y))?,
-            Gesture::Drag { from, to, .. } => {
-                inside(from)?;
-                inside(to)?;
-            }
-            Gesture::Scroll { at, .. } => {
-                if let Some(at) = at {
-                    inside(at)?;
-                }
-            }
-        }
-        match record.source {
-            Source::Native {
-                target, session, ..
-            } => {
-                let screen = |(x, y): (f64, f64)| meta.to_screen(x, y);
-                let action = match gesture {
-                    Gesture::Click {
-                        x,
-                        y,
-                        button,
-                        count,
-                    } => Action::Click {
-                        at: Some(screen((x, y))),
-                        button,
-                        count,
-                    },
-                    Gesture::Move { x, y } => Action::Move { at: screen((x, y)) },
-                    Gesture::Drag { from, to, button } => Action::Drag {
-                        from: screen(from),
-                        to: screen(to),
-                        button,
-                    },
-                    Gesture::Scroll { at, dx, dy } => Action::Scroll {
-                        at: at.map(screen),
-                        dx,
-                        dy,
-                    },
-                };
-                let request = input_for(action, target);
-                match self
-                    .native_on::<InputReply>(request, &[], GUI_WAIT, Some(&session))
-                    .await
-                {
-                    Ok(_) => Ok(ActionReport::new(Tier::Native, "input", None)),
-                    Err(error)
-                        if self.has_desktop() && Self::falls_back(&error, false, self.implied) =>
-                    {
-                        let failure = self.failure(error);
-                        Err(Failure::new(
-                            failure.kind,
-                            format!(
-                                "{}; capture {id} came from the computer service, so take a new screenshot: it will come through the remote desktop",
-                                failure.message
-                            ),
-                        ))
-                    }
-                    Err(error) => Err(self.failure(error)),
-                }
-            }
-            Source::Desktop { shown, link } => {
-                let link = self.live_desktop(&link)?;
-                match gesture {
-                    Gesture::Click {
-                        x,
-                        y,
-                        button,
-                        count,
-                    } => link.click(&shown, x, y, button, count).await?,
-                    Gesture::Move { x, y } => link.moved(&shown, x, y).await?,
-                    Gesture::Drag { from, to, button } => {
-                        link.drag(&shown, from, to, button).await?
-                    }
-                    Gesture::Scroll { at, dx, dy } => link.scroll(Some(&shown), at, dx, dy).await?,
-                }
-                Ok(ActionReport::new(
-                    Tier::Desktop,
-                    "remote desktop input",
-                    None,
-                ))
-            }
-        }
-    }
-
-    /// Resolve a frame without opening or switching sessions.
-    fn live_desktop(&self, expected: &Weak<DesktopLink>) -> Result<Arc<DesktopLink>, Failure> {
-        let mut state = self.state();
-        let link = state
-            .link
-            .as_ref()
-            .filter(|link| Weak::ptr_eq(expected, &Arc::downgrade(link)) && link.alive())
-            .cloned()
-            .ok_or_else(stale)?;
-        state.link_used = Some(Instant::now());
-        Ok(link)
-    }
-
-    /// An action without coordinates: native, else the remote desktop.
-    async fn unanchored<F, Fut>(&self, action: Action, desktop: F) -> Result<ActionReport, Failure>
-    where
-        F: FnOnce(Arc<DesktopLink>, Option<Shown>) -> Fut,
-        Fut: Future<Output = Result<(), Failure>>,
-    {
-        self.check_grant()?;
-        let previous = {
-            let state = self.state();
-            let recent = state
-                .captures
-                .iter()
-                .rev()
-                .find(|(_, c)| c.caller == self.caller);
-            if (state.needs_picture || !state.captures.is_empty()) && recent.is_none()
-                || recent.is_some_and(|(_, c)| c.observed.elapsed() >= CAPTURE_LIFETIME)
-            {
-                return Err(stale());
-            }
-            recent.map(|(_, c)| c.source.clone())
-        };
-        if let Some(Source::Desktop { shown, link }) = previous {
-            desktop(self.live_desktop(&link)?, Some(shown)).await?;
-            return Ok(ActionReport::new(
-                Tier::Desktop,
-                "remote desktop input",
-                Some("using the desktop shown by the last capture".into()),
-            ));
-        }
-        let (target, session) = match &previous {
-            Some(Source::Native {
-                target, session, ..
-            }) => (*target, Some(session)),
-            _ => (None, None),
-        };
-        let request = input_for(action, target);
-        match self
-            .try_native::<InputReply>(Via::Auto, request, false, GUI_WAIT, session)
-            .await?
-        {
-            Ok(_) => Ok(ActionReport::new(Tier::Native, "input", None)),
-            Err(reason) => {
-                if session.is_some() {
-                    return Err(stale());
-                }
-                let link = self
-                    .desktop()
-                    .await
-                    .map_err(|failure| joined(&reason, failure))?;
-                desktop(link, None)
-                    .await
-                    .map_err(|failure| joined(&reason, failure))?;
-                Ok(ActionReport::new(
-                    Tier::Desktop,
-                    "remote desktop input",
-                    Some(reason),
-                ))
-            }
         }
     }
 
@@ -1068,7 +788,16 @@ impl Driver {
                         1,
                     )
                     .await?;
-                    let mut report = self.type_plain(text).await?;
+                    let mut report = self.type_plain(text).await.map_err(|failure| {
+                        if failure.kind == FailureKind::Revoked {
+                            failure
+                        } else {
+                            Failure::new(
+                                FailureKind::Partial,
+                                "the field was clicked; check how much text was entered",
+                            )
+                        }
+                    })?;
                     report.fallback =
                         Some(format!("{reason}; clicked the field and typed instead"));
                     return Ok(report);

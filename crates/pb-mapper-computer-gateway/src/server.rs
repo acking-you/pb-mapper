@@ -18,13 +18,7 @@ use tokio_util::sync::CancellationToken;
 
 /// The gateway's port unless another is chosen.
 pub const DEFAULT_PORT: u16 = 47391;
-/// A computer no agent's call used for this long is let go of: its remote
-/// desktop session, which streams and may hold input control, and its idle
-/// connections. The next call connects again.
-const IDLE: Duration = Duration::from_secs(180);
-/// How often what is idle is looked for.
-const IDLE_SWEEP: Duration = Duration::from_secs(30);
-/// The MCP sessions remembered at once; the oldest goes first.
+/// MCP and REST sessions remembered at once. The oldest goes first.
 const SESSIONS: usize = 256;
 /// Ports tried for any free one: one free on 127.0.0.1 may be taken on
 /// `[::1]`.
@@ -109,13 +103,25 @@ impl std::error::Error for GatewayError {
     }
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum Api {
+    Mcp,
+    Rest,
+}
+
+struct Session {
+    id: String,
+    api: Api,
+    caller: pb_mapper_computer_mcp::Caller,
+}
+
 /// What every connection's requests share.
 pub(crate) struct Shared {
     pub(crate) fleet: Arc<Fleet>,
     /// The port bound, which a request's Host must name.
     pub(crate) port: u16,
     token: RwLock<Arc<str>>,
-    sessions: Mutex<VecDeque<String>>,
+    sessions: Mutex<VecDeque<Session>>,
     pub(crate) calls: Semaphore,
     pub(crate) max_body: usize,
 }
@@ -132,29 +138,37 @@ impl Shared {
         Arc::ptr_eq(token, &self.token())
     }
 
-    fn sessions(&self) -> MutexGuard<'_, VecDeque<String>> {
+    fn sessions(&self) -> MutexGuard<'_, VecDeque<Session>> {
         self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// A new MCP session's id; the oldest is forgotten past `SESSIONS`.
-    pub(crate) fn open_session(&self) -> Result<String, crate::GatewayError> {
+    /// Mint independent opaque transport and local caller IDs. A session
+    /// identifies a caller, never a host role or an authorization grant.
+    pub(crate) fn open_session(&self, api: Api) -> Result<String, crate::GatewayError> {
         let id = random::<16>()?;
         let mut sessions = self.sessions();
         if sessions.len() >= SESSIONS {
             sessions.pop_front();
         }
-        sessions.push_back(id.clone());
+        sessions.push_back(Session {
+            id: id.clone(),
+            api,
+            caller: pb_mapper_computer_mcp::Caller::new(),
+        });
         Ok(id)
     }
 
-    pub(crate) fn has_session(&self, id: &str) -> bool {
-        self.sessions().iter().any(|known| known == id)
+    pub(crate) fn caller(&self, api: Api, id: &str) -> Option<pb_mapper_computer_mcp::Caller> {
+        self.sessions()
+            .iter()
+            .find(|s| s.api == api && s.id == id)
+            .map(|s| s.caller)
     }
 
-    pub(crate) fn close_session(&self, id: &str) -> bool {
+    pub(crate) fn close_session(&self, api: Api, id: &str) -> bool {
         let mut sessions = self.sessions();
         let before = sessions.len();
-        sessions.retain(|known| known != id);
+        sessions.retain(|known| known.api != api || known.id != id);
         sessions.len() != before
     }
 }
@@ -343,14 +357,9 @@ async fn serve(
     idle.abort();
 }
 
-/// While the gateway serves: what no agent used for `IDLE` is let go of.
 async fn release_idle(fleet: Arc<Fleet>, cancel: CancellationToken) {
-    let mut sweep = tokio::time::interval(IDLE_SWEEP);
-    sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    loop {
-        tokio::select! {
-            () = cancel.cancelled() => return,
-            _ = sweep.tick() => fleet.release_idle(IDLE).await,
-        }
+    tokio::select! {
+        () = cancel.cancelled() => {}
+        () = fleet.sweep_idle() => {}
     }
 }

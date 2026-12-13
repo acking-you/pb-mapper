@@ -20,13 +20,19 @@ use pb_mapper_desktop_host::{Backend, Display, Host, HostIdentity, HostOptions, 
 use pb_mapper_testkit::{Relay, admin_credential};
 use serde_json::{Value, json};
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU32, Ordering},
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const PNG: &[u8] = b"not really a png";
 
 /// A computer of one 2000x1000 display whose screenshots are `PNG`.
-struct Scripted;
+struct Scripted {
+    inputs: Arc<AtomicU32>,
+    miss_next: bool,
+}
 
 impl ComputerBackend for Scripted {
     fn info(&mut self) -> BackendInfo {
@@ -44,6 +50,12 @@ impl ComputerBackend for Scripted {
         }
     }
     fn screenshot(&mut self, _: &ScreenshotRequest) -> Result<Picture, Failure> {
+        if std::mem::take(&mut self.miss_next) {
+            return Err(Failure::new(
+                pb_mapper_computer_proto::FailureKind::Timeout,
+                "scripted frame timeout",
+            ));
+        }
         Ok(Picture {
             meta: CaptureMeta {
                 width: 100,
@@ -57,10 +69,19 @@ impl ComputerBackend for Scripted {
         })
     }
     fn input(&mut self, request: &InputRequest) -> Result<u32, Failure> {
+        self.miss_next = self.inputs.fetch_add(1, Ordering::Relaxed) == 0;
         Ok(request.actions.len() as u32)
     }
     fn windows(&mut self, _: &WindowsRequest) -> Result<Vec<WindowInfo>, Failure> {
-        Ok(Vec::new())
+        Ok(vec![WindowInfo {
+            id: 42,
+            pid: 10,
+            focused: true,
+            bounds: Rect::new(0.0, 0.0, 100.0, 100.0),
+            app: String::new(),
+            process: String::new(),
+            title: String::new(),
+        }])
     }
     fn focus(&mut self, _: &FocusRequest) -> Result<(), Failure> {
         Ok(())
@@ -116,6 +137,7 @@ fn relay_only() -> ConnectOptions {
 /// `computer`, serving computer use as `computer:<name>` under the same
 /// identity.
 struct Machine {
+    inputs: Arc<AtomicU32>,
     desktop: Host,
     computer: Option<ComputerHost>,
 }
@@ -132,6 +154,7 @@ impl Machine {
             .start(client)
             .await
             .unwrap();
+        let inputs = Arc::new(AtomicU32::new(0));
         let computer = if computer {
             let mut options = ComputerOptions::new(format!("computer:{name}"));
             options.desktop_service = Some(desktop.invitation().service.clone());
@@ -139,15 +162,25 @@ impl Machine {
                 allow_direct: false,
                 ..Default::default()
             };
-            let mut host = ComputerHost::start_with(client, &identity, options, || Ok(Scripted))
-                .await
-                .unwrap();
+            let inputs = inputs.clone();
+            let mut host = ComputerHost::start_with(client, &identity, options, move || {
+                Ok(Scripted {
+                    inputs,
+                    miss_next: false,
+                })
+            })
+            .await
+            .unwrap();
             host.with_desktop(desktop.invitation().encode());
             Some(host)
         } else {
             None
         };
-        Self { desktop, computer }
+        Self {
+            desktop,
+            computer,
+            inputs,
+        }
     }
 
     async fn stop(self) {
@@ -229,6 +262,7 @@ struct Agent {
     addr: SocketAddr,
     host: String,
     bearer: String,
+    session: Option<String>,
 }
 
 impl Agent {
@@ -237,22 +271,28 @@ impl Agent {
             addr: gateway.addr(),
             host: gateway.addr().to_string(),
             bearer: format!("Bearer {token}"),
+            session: None,
         }
     }
 
-    async fn get(&self, path: &str) -> Answer {
-        let headers = [
+    fn headers(&self) -> Vec<(&str, &str)> {
+        let mut headers = vec![
             ("host", self.host.as_str()),
-            ("authorization", &self.bearer),
+            ("authorization", self.bearer.as_str()),
         ];
+        if let Some(session) = &self.session {
+            headers.push(("pb-mapper-session-id", session));
+        }
+        headers
+    }
+
+    async fn get(&self, path: &str) -> Answer {
+        let headers = self.headers();
         send(self.addr, "GET", path, &headers, None).await
     }
 
     async fn post(&self, path: &str, body: Value) -> Answer {
-        let headers = [
-            ("host", self.host.as_str()),
-            ("authorization", &self.bearer),
-        ];
+        let headers = self.headers();
         send(self.addr, "POST", path, &headers, Some(body)).await
     }
 
@@ -306,7 +346,7 @@ async fn agents_holding_the_token_work_computers_over_rest_and_mcp() {
     let gateway = Gateway::start(Arc::clone(&fleet), options).await.unwrap();
     let addr = gateway.addr();
     assert!(addr.ip().is_loopback());
-    let agent = Agent::new(&gateway, &token);
+    let mut agent = Agent::new(&gateway, &token);
     let host = addr.to_string();
 
     // Health needs no token; everything else does, and only this one.
@@ -392,7 +432,9 @@ async fn agents_holding_the_token_work_computers_over_rest_and_mcp() {
         )
         .await;
     assert_eq!(shot.status, 200, "{}", String::from_utf8_lossy(&shot.body));
+    agent.session = Some(shot.header("pb-mapper-session-id").unwrap().to_owned());
     let shot = shot.json();
+    assert_eq!(shot["result"]["fresh"], true);
     assert_eq!(shot["ok"], true);
     assert_eq!(shot["result"]["tier"], "native");
     let active = agent.get(passive).await.json();
@@ -410,11 +452,16 @@ async fn agents_holding_the_token_work_computers_over_rest_and_mcp() {
             .unwrap()
             .contains(&format!("capture {capture}"))
     );
+    // A successful write survives a failed observation. Neither a
+    // second session nor a duplicate ID can submit that click again.
+    let pixels =
+        json!({"x": 10, "y": 4, "capture": capture, "action_id":"first","screenshot":true});
+    let other = Agent::new(&gateway, &token);
+    let click_path = "/v1/computers/box/tools/click";
+    let refused = other.post(click_path, pixels.clone()).await.json();
+    assert_eq!(refused["receipt"]["status"], "stale_capture");
     let click = agent
-        .post(
-            "/v1/computers/Build%20box/tools/click",
-            json!({"x": 10, "y": 4, "capture": capture}),
-        )
+        .post("/v1/computers/Build%20box/tools/click", pixels.clone())
         .await;
     assert_eq!(
         click.status,
@@ -423,6 +470,14 @@ async fn agents_holding_the_token_work_computers_over_rest_and_mcp() {
         String::from_utf8_lossy(&click.body)
     );
     assert_eq!(click.json()["result"]["tier"], "native");
+    let accepted = &click.json()["result"];
+    assert_eq!(accepted["receipt"]["status"], "accepted");
+    assert_eq!(accepted["screenshot_error"]["kind"], "timeout");
+    assert!(click.json()["images"].as_array().unwrap().is_empty());
+    let duplicate = agent.post(click_path, pixels.clone()).await;
+    assert_eq!(duplicate.status, 409);
+    assert_eq!(duplicate.json()["receipt"]["status"], "accepted");
+    assert_eq!(machine.inputs.load(Ordering::Relaxed), 1);
     // Failures say their kind, under a status that matches it. Pixels that
     // name no capture are one: another agent's may be this computer's latest.
     for pixels in [
@@ -528,6 +583,52 @@ async fn agents_holding_the_token_work_computers_over_rest_and_mcp() {
             .unwrap()
             .contains("capture ")
     );
+    let mcp_click = async |capture: u64, id: &str| {
+        agent
+            .mcp(
+                session,
+                json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{
+            "name":"click","arguments":{"computer":"box","x":10,"y":4,"capture":capture,
+            "action_id":id,"verify":{"focused_window":42}}}}),
+            )
+            .await
+            .json()
+    };
+    let foreign = mcp_click(capture, "foreign").await;
+    assert_eq!(
+        foreign["result"]["structuredContent"]["receipt"]["status"],
+        "stale_capture"
+    );
+    let own = shot["result"]["structuredContent"]["capture"]
+        .as_u64()
+        .unwrap();
+    let verified = mcp_click(own, "first").await;
+    assert_eq!(
+        verified["result"]["structuredContent"]["receipt"]["status"],
+        "verified"
+    );
+    // Only passive reads between the last accepted action and idle eviction.
+    let lookup = "/v1/computers/box/actions/first";
+    for _ in 0..3 {
+        assert_eq!(
+            agent.get(lookup).await.json()["result"]["receipt"]["status"],
+            "accepted"
+        );
+        assert_eq!(agent.get(passive).await.json()["state"], "connected");
+    }
+    fleet.release_idle(std::time::Duration::ZERO).await;
+    assert_eq!(
+        agent.get(lookup).await.json()["result"]["receipt"]["status"],
+        "accepted"
+    );
+    assert_eq!(agent.get(passive).await.json()["state"], "idle");
+    let stale = mcp_click(own, "after-idle").await;
+    assert_eq!(
+        stale["result"]["structuredContent"]["receipt"]["status"],
+        "stale_capture"
+    );
+    assert_eq!(agent.get(passive).await.json()["state"], "idle");
+    assert_eq!(machine.inputs.load(Ordering::Relaxed), 2);
     let unnamed = agent
         .mcp(
             session,

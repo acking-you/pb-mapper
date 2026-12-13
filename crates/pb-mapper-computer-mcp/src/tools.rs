@@ -24,16 +24,16 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(tools);
 pub enum Catalogue {
     /// One computer's own agent (stdio): pixels may leave their capture out.
     Own,
-    /// Programs that name the computer in the address and share its
-    /// captures with other agents (REST).
+    /// REST callers name the computer in the address. Each HTTP session
+    /// owns its own captures.
     Shared,
     /// A fleet's agents (MCP): each tool takes the computer it works, and
     /// `list_computers` comes first.
     Fleet,
 }
 
-/// The tools as `tools/list` and `GET /v1/tools` show them. Where captures
-/// are shared, the schema asks for what `shared_capture` refuses a call
+/// The tools as `tools/list` and `GET /v1/tools` show them. Where a driver
+/// is shared, the schema asks for what `shared_capture` refuses a call
 /// without.
 pub fn catalogue(whose: Catalogue) -> Vec<Value> {
     let fleet = whose == Catalogue::Fleet;
@@ -49,6 +49,21 @@ pub fn catalogue(whose: Catalogue) -> Vec<Value> {
         let mut input = tool.input.clone();
         let pixels = whose != Catalogue::Own && PIXEL_TOOLS.contains(&tool.name);
         if let Some(properties) = input.get_mut("properties").and_then(Value::as_object_mut) {
+            if writes(tool.name) {
+                properties.insert("action_id".into(), json!({
+                    "type":"string", "pattern":"^[a-zA-Z0-9_.-]{1,64}$", "not":{"enum":[".",".."]},
+                    "description":"Unique opaque ID. On a lost reply use action_result with this ID. Never replay an uncertain write."
+                }));
+            }
+            if observes(tool.name) {
+                properties.insert("wait_ms".into(), json!({"type":"integer","minimum":1,"maximum":10000,"description":"Deadline for optional observations after acceptance. Defaults to 5000 ms."}));
+                properties.insert("verify".into(), json!({
+                    "type":"object","additionalProperties":false,"required":["focused_window"],
+                    "properties":{"focused_window":{"type":"integer","minimum":1}},
+                    "description":"Verify this specific foreground window through the native service. A new frame alone never verifies an effect."
+                }));
+                properties.insert("screenshot".into(), json!({"type":"boolean","description":"Request a fresh frame after acceptance. A failure to observe it preserves the action receipt."}));
+            }
             if fleet {
                 properties.insert(
                     COMPUTER.into(),
@@ -58,7 +73,7 @@ pub fn catalogue(whose: Catalogue) -> Vec<Value> {
             if pixels {
                 properties.insert(
                     CAPTURE.into(),
-                    json!({ "type": "integer", "description": "The capture x and y belong to: required with them, since other agents share this computer's captures" }),
+                    json!({ "type": "integer", "description": "The capture x and y belong to: required with them, use the id returned to this session" }),
                 );
             }
         }
@@ -97,10 +112,29 @@ pub fn shared_capture(name: &str, arguments: &Value) -> Result<(), Failure> {
     };
     if pixels && !has(CAPTURE) {
         return Err(Failure::invalid(
-            "name the capture x and y belong to: other agents share this computer's captures, so its latest may not be yours",
+            "name the capture returned to this session for the x and y coordinates",
         ));
     }
     Ok(())
+}
+
+pub(crate) fn observes(name: &str) -> bool {
+    matches!(
+        name,
+        "click"
+            | "drag"
+            | "move_pointer"
+            | "scroll"
+            | "press_keys"
+            | "type_text"
+            | "ui_action"
+            | "focus_window"
+            | "launch"
+    )
+}
+
+pub(crate) fn writes(name: &str) -> bool {
+    observes(name) || matches!(name, "run_command" | "start_job" | "job" | "write_file")
 }
 
 /// Whether one computer has a tool named `name`.
@@ -125,13 +159,27 @@ const VIA: &str = "auto (default): computer service, else remote desktop; native
 fn tools() -> Vec<Tool> {
     let point = |what: &str| json!({ "type": "number", "description": format!("{what}, in pixels of the capture") });
     let capture = json!({ "type": "integer", "description": "The capture the pixels belong to; the latest when omitted" });
-    let after =
-        json!({ "type": "boolean", "description": "Return a screenshot taken after the action" });
     vec![
         tool(
             "computer_session_state",
             "Read local path and standby observations only. Never connects, probes, requests control or extends an idle session. An idle computer may still be reachable.",
             schema(json!({}), &[]),
+        ),
+        tool(
+            "action_result",
+            "Read this session's receipt without sending input, reconnecting or extending idle time. A missing result is not permission to retry.",
+            schema(
+                json!({"action_id":{"type":"string","maxLength":64}}),
+                &["action_id"],
+            ),
+        ),
+        tool(
+            "report_application",
+            "Record the caller's latest view of a target application's availability locally. Shares only a category, never a URL. Does not probe the computer or change transport status.",
+            schema(
+                json!({"state":{"type":"string","enum":["available","timeout","unreachable","unknown"]}}),
+                &["state"],
+            ),
         ),
         tool(
             "computer_status",
@@ -162,7 +210,7 @@ fn tools() -> Vec<Tool> {
                     "text": { "type": "string", "description": "Visible text to click, found by text recognition" },
                     "button": { "type": "string", "enum": ["left", "right", "middle"] },
                     "count": { "type": "integer", "minimum": 1, "maximum": 3, "description": "2 for a double click" },
-                    "capture": capture, "screenshot": after,
+                    "capture": capture,
                 }),
                 &[],
             ),
@@ -171,7 +219,7 @@ fn tools() -> Vec<Tool> {
             "move_pointer",
             "Move the pointer to a pixel, to hover.",
             schema(
-                json!({ "x": point("Horizontal position"), "y": point("Vertical position"), "capture": capture, "screenshot": after }),
+                json!({ "x": point("Horizontal position"), "y": point("Vertical position"), "capture": capture }),
                 &["x", "y"],
             ),
         ),
@@ -181,7 +229,7 @@ fn tools() -> Vec<Tool> {
             schema(
                 json!({
                     "from_x": point("Start x"), "from_y": point("Start y"), "to_x": point("End x"), "to_y": point("End y"),
-                    "button": { "type": "string", "enum": ["left", "right", "middle"] }, "capture": capture, "screenshot": after,
+                    "button": { "type": "string", "enum": ["left", "right", "middle"] }, "capture": capture,
                 }),
                 &["from_x", "from_y", "to_x", "to_y"],
             ),
@@ -190,7 +238,7 @@ fn tools() -> Vec<Tool> {
             "scroll",
             "Scroll by notches, at a pixel or where the pointer is: dy > 0 scrolls down, dx > 0 right.",
             schema(
-                json!({ "dy": { "type": "integer" }, "dx": { "type": "integer" }, "x": point("Where to scroll x"), "y": point("Where to scroll y"), "capture": capture, "screenshot": after }),
+                json!({ "dy": { "type": "integer" }, "dx": { "type": "integer" }, "x": point("Where to scroll x"), "y": point("Where to scroll y"), "capture": capture }),
                 &[],
             ),
         ),
@@ -198,7 +246,7 @@ fn tools() -> Vec<Tool> {
             "type_text",
             "Type text into the focused control, or set an element's value through accessibility.",
             schema(
-                json!({ "text": { "type": "string" }, "element": { "type": "string", "description": "Element id to set instead of typing" }, "screenshot": after }),
+                json!({ "text": { "type": "string" }, "element": { "type": "string", "description": "Element id to set instead of typing" } }),
                 &["text"],
             ),
         ),
@@ -206,7 +254,7 @@ fn tools() -> Vec<Tool> {
             "press_keys",
             "Press a key chord such as \"enter\", \"cmd+s\", \"ctrl+shift+t\", \"alt+f4\"; \"primary\" means Cmd on macOS and Ctrl on Windows.",
             schema(
-                json!({ "keys": { "type": "string" }, "repeat": { "type": "integer", "minimum": 1, "maximum": 50 }, "screenshot": after }),
+                json!({ "keys": { "type": "string" }, "repeat": { "type": "integer", "minimum": 1, "maximum": 50 } }),
                 &["keys"],
             ),
         ),
@@ -226,7 +274,7 @@ fn tools() -> Vec<Tool> {
             "ui_action",
             "Act on an accessibility element: press, focus, set_value, show_menu, expand, collapse, toggle, select, scroll_into_view, increment, decrement, confirm, cancel, raise.",
             schema(
-                json!({ "element": { "type": "string" }, "action": { "type": "string" }, "value": { "type": "string", "description": "For set_value" }, "screenshot": after }),
+                json!({ "element": { "type": "string" }, "action": { "type": "string" }, "value": { "type": "string", "description": "For set_value" } }),
                 &["element", "action"],
             ),
         ),

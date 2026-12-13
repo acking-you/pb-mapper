@@ -12,6 +12,9 @@ export class ComputerError extends Error {
   readonly kind: string;
   /** HTTP status, or zero if no response arrived. */
   readonly status: number;
+  /** Retained even on a lost reply to a write. */
+  readonly actionId?: string;
+  readonly receipt?: ActionReceipt;
 }
 
 export interface Computer {
@@ -21,6 +24,7 @@ export interface Computer {
   native: boolean;
   desktop: boolean;
   connected: boolean;
+  recovery?: Recovery;
 }
 
 export interface PathSnapshot {
@@ -85,7 +89,31 @@ export interface AgentControl {
   };
 }
 
-export interface SessionState {
+export interface Observation {
+  observed_at: number;
+  age_ms: number;
+}
+
+export interface Application extends Observation {
+  source: "caller_report";
+  state: "available" | "timeout" | "unreachable";
+}
+
+export interface Recovery extends Observation {
+  source: "controller";
+  picture: "never" | "waiting" | "recent" | "last_picture" | "unavailable" | "secure_desktop" | "revoked";
+  last_picture: (Observation & { source: "agent_desktop" | "agent_native" }) | null;
+  application: Application | null;
+  /** Separate from path cooldowns and system lock policy. */
+  native_retry_in_ms: number | null;
+  native_idle_in_ms: number | null;
+  desktop_idle_in_ms: number | null;
+  idle_sweep_ms: number | null;
+}
+
+export interface SessionState extends Observation {
+  source: "controller";
+  recovery: Recovery | null;
   agent_control?: AgentControl | null;
   agent_activity?: AgentActivity | null;
   state: "connected" | "idle";
@@ -97,7 +125,8 @@ export interface SessionState {
 
 type Failed = { ok: false; error: { kind: string; message: string } };
 
-export interface Check {
+export interface Check extends Observation {
+  source: "active_check";
   ok: true;
   path: "native" | "desktop" | "none";
   native: { ok: true; os: string; hostname: string; version: string } | Failed;
@@ -120,11 +149,51 @@ export interface ToolReply<Result = unknown> {
 
 export interface Picture {
   capture: number;
+  observed_at: number;
+  source: "native" | "desktop";
+  age_ms: number;
+  frame_age_ms: number;
+  fresh: boolean;
+  display_generation: number | null;
+  access_revision: number | null;
   width: number;
   height: number;
   tier: "native" | "desktop";
   format: string;
   fallback: string | null;
+}
+
+export interface ActionReceipt {
+  action_id: string;
+  status: "not_sent" | "accepted" | "verified" | "unknown" | "partial" | "revoked" | "stale_capture";
+  in_progress: boolean;
+  tier: "native" | "desktop" | null;
+  failure_kind: string | null;
+  source: "controller";
+  observed_at: number;
+  age_ms: number;
+}
+
+export type InputTool = "click" | "drag" | "move_pointer" | "scroll" | "type_text" | "press_keys" | "ui_action";
+
+export interface ActionOptions extends Record<string, unknown> {
+  action_id?: string;
+  capture?: number;
+  screenshot?: boolean;
+  /** Deadline for observations only. Defaults to 5000 ms. */
+  wait_ms?: number;
+  verify?: { focused_window: number };
+}
+
+export interface InputResult {
+  receipt: ActionReceipt;
+  tier: "native" | "desktop";
+  route: string;
+  detail?: string;
+  fallback?: string;
+  screenshot?: Picture;
+  screenshot_error?: { kind: string; message: string };
+  verification_error?: { kind: string; message: string };
 }
 
 export class ComputerClient {
@@ -133,10 +202,18 @@ export class ComputerClient {
   tools(): Promise<Tool[]>;
   /** Local observations only. Does not open a connection or reset its idle timer. */
   sessionState(computer: string): Promise<SessionState>;
+  /** Store one availability category locally without sending a network probe. */
+  reportApplication(computer: string, state: Application["state"] | "unknown"): Promise<Application | null>;
   /** Active probe. May open a connection and capture a picture. */
   check(computer: string): Promise<Check>;
   call(computer: string, tool: "computer_session_state"): Promise<ToolReply<SessionState>>;
   call(computer: string, tool: "screenshot", args?: Record<string, unknown>): Promise<ToolReply<Picture>>;
+  call(computer: string, tool: InputTool, args: ActionOptions): Promise<ToolReply<InputResult>>;
+  call(computer: string, tool: "action_result", args: { action_id: string }): Promise<ToolReply<{ receipt: ActionReceipt }>>;
+  /** Read a retained receipt without connecting to the remote host. */
+  actionResult(computer: string, actionId: string): Promise<ActionReceipt>;
+  /** End this client's caller session. */
+  close(): Promise<void>;
   /** Never retries a request. Do not replay writes after an uncertain outcome. */
   call<Result = unknown>(computer: string, tool: string, args?: Record<string, unknown>): Promise<ToolReply<Result>>;
 }

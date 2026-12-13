@@ -58,6 +58,7 @@ if (machine) {
   const shot = await agent.call(machine.id, "screenshot");
   console.log(shot.result.width, shot.result.height, shot.result.tier);
 }
+await agent.close();
 ```
 
 `computers()`, `tools()` and `sessionState(id)` read local information.
@@ -66,6 +67,29 @@ available argument schemas. Each `call(id, tool, args)` returns a structured
 `result`, `text` and base64 `images`. Pass the picture's `capture` with
 pixel coordinates. A transport failure or timeout after a write can
 leave its outcome unknown. The client never replays a request.
+
+Keep one client per agent. It manages its own local session, capture IDs,
+element IDs and receipts. Reuse that client across calls. A remote identity
+comes from the invitation used to register the computer. Take a new picture
+when focus changes, the GUI connection closes or the capture reaches 30 s.
+
+Supply an opaque `action_id` such as a UUID for a write, or keep the
+generated one in `result.receipt.action_id` or `ComputerError.actionId`.
+Read a lost result with `await agent.actionResult(id, actionId)`. A pending
+or missing receipt never authorizes a retry. Duplicates return HTTP 409
+with the original receipt in `error.receipt`. Entries last ten minutes
+on the same driver and session. Closing the client ends the session.
+
+With `screenshot: true`, input returns a fresh picture or `screenshot_error`
+separately from the receipt. `accepted` means the channel accepted input.
+For `verified`, request a specific postcondition, for example
+`verify: { focused_window: windowId }`. Set `wait_ms` to bound observation.
+On `unknown` or `partial`, observe again and check the result with a person.
+
+The optional `recovery` object gives picture status, last observation time,
+and separate idle and retry estimates. To record a target application's
+timeout locally use `await agent.reportApplication(id, "timeout")`. This
+has no effect on remote connectivity. Pass `"unknown"` to clear the report.
 
 For a viewer overlay, use `(await agent.sessionState(id)).agent_activity`.
 A sample includes the source, action kind, age in milliseconds and optionally

@@ -21,10 +21,11 @@ use pb_mapper_computer_proto::{
     service_beside,
 };
 pub use pb_mapper_computer_sessions::SessionState;
-use pb_mapper_computer_sessions::Sessions;
+use pb_mapper_computer_sessions::{Recovery, Sessions, unix_ms};
 use pb_mapper_desktop_proto::Invitation;
 use pb_mapper_desktop_viewer::Viewer;
 use serde::Serialize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -239,9 +240,20 @@ pub struct Summary {
     pub connected: bool,
 }
 
+/// A local observation. A changing age never counts as an inventory
+/// change for callers comparing the underlying summaries.
+#[derive(Clone, Debug, Serialize)]
+pub struct Inventory {
+    #[serde(flatten)]
+    pub summary: Summary,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<Recovery>,
+}
+
 /// How a check found a computer's two paths.
 #[derive(Debug, Clone)]
 pub struct Check {
+    pub observed_at: u64,
     /// The computer service: what it says of itself, or why it did not.
     pub native: Result<HostInfo, Failure>,
     /// The remote desktop: a picture came, or why not.
@@ -265,6 +277,8 @@ impl Check {
 /// A small picture of a computer's screen.
 #[derive(Debug, Clone)]
 pub struct Preview {
+    pub observed_at: u64,
+    pub age_ms: u64,
     pub format: ImageFormat,
     pub bytes: Bytes,
     pub width: u32,
@@ -285,6 +299,25 @@ struct Slot {
     driver: Option<Arc<Driver>>,
 }
 
+impl Slot {
+    fn summary(&self) -> Summary {
+        Summary {
+            id: self.computer.id.clone(),
+            name: self.computer.name.clone(),
+            source: self.computer.source,
+            native: self.computer.native(),
+            desktop: self.computer.desktop_known(),
+            connected: self
+                .driver
+                .as_ref()
+                .is_some_and(|driver| driver.connected()),
+        }
+    }
+}
+
+const IDLE: Duration = Duration::from_secs(180);
+const SWEEP: Duration = Duration::from_secs(30);
+
 #[derive(Default)]
 struct State {
     relay: Option<Relay>,
@@ -297,6 +330,7 @@ struct State {
 /// way: a new relay or a new invitation makes another.
 #[derive(Default)]
 pub struct Fleet {
+    sweepers: AtomicUsize,
     state: Mutex<State>,
 }
 
@@ -488,30 +522,39 @@ impl Fleet {
 
     /// No dial, probe, driver creation, control request or lease renewal.
     pub fn session_state(&self, computer: &str) -> Result<SessionState, Failure> {
-        let sessions = {
+        let (sessions, driver) = {
             let state = self.state();
-            let at = position(&state.slots, computer)?;
-            state.slots[at].sessions.clone()
+            let slot = &state.slots[position(&state.slots, computer)?];
+            (slot.sessions.clone(), slot.driver.clone())
         };
-        Ok(sessions.snapshot())
+        let mut snapshot = sessions.snapshot();
+        snapshot.recovery = driver.map(|driver| driver.recovery(self.idle_policy()));
+        Ok(snapshot)
     }
 
     pub fn list(&self) -> Vec<Summary> {
+        self.state().slots.iter().map(Slot::summary).collect()
+    }
+
+    /// A cheap local read. No capture, session renewal or network probe.
+    pub fn inventory(&self) -> Vec<Inventory> {
+        let policy = self.idle_policy();
         self.state()
             .slots
             .iter()
-            .map(|slot| Summary {
-                id: slot.computer.id.clone(),
-                name: slot.computer.name.clone(),
-                source: slot.computer.source,
-                native: slot.computer.native(),
-                desktop: slot.computer.desktop_known(),
-                connected: slot
-                    .driver
-                    .as_ref()
-                    .is_some_and(|driver| driver.connected()),
+            .map(|slot| Inventory {
+                summary: slot.summary(),
+                recovery: slot.driver.as_ref().map(|d| d.recovery(policy)),
             })
             .collect()
+    }
+
+    /// Inspect an existing driver's local records without opening a
+    /// connection, allocating a new driver or renewing its idle lease.
+    pub fn active_driver(&self, computer: &str) -> Result<Option<Arc<Driver>>, Failure> {
+        let state = self.state();
+        let at = position(&state.slots, computer)?;
+        Ok(state.slots[at].driver.clone())
     }
 
     /// The driver of the computer `computer` names, by id or by name, made
@@ -573,7 +616,11 @@ impl Fleet {
         };
         let (native, desktop) = tokio::join!(native, desktop);
         driver.close().await;
-        Ok(Check { native, desktop })
+        Ok(Check {
+            observed_at: unix_ms(),
+            native,
+            desktop,
+        })
     }
 
     /// A picture of `computer`'s screen, its longest side at most
@@ -594,6 +641,8 @@ impl Fleet {
             .filter(|(width, height)| u64::from(*width) * u64::from(*height) <= PREVIEW_PIXELS)
             .ok_or_else(|| Failure::failed("the computer sent no picture a preview can show"))?;
         Ok(Preview {
+            observed_at: shot.observed_at,
+            age_ms: unix_ms().saturating_sub(shot.observed_at),
             format: shot.format,
             bytes: shot.bytes,
             width,
@@ -609,11 +658,34 @@ impl Fleet {
         close(dropped).await;
     }
 
+    fn idle_policy(&self) -> Option<(Duration, Duration)> {
+        (self.sweepers.load(Ordering::Relaxed) > 0).then_some((IDLE, SWEEP))
+    }
+
+    /// Run while serving a gateway. Dropping the future also withdraws
+    /// the idle estimates shown by the local inventory.
+    pub async fn sweep_idle(&self) {
+        struct Running<'a>(&'a AtomicUsize);
+        impl Drop for Running<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::Relaxed);
+            }
+        }
+        self.sweepers.fetch_add(1, Ordering::Relaxed);
+        let _running = Running(&self.sweepers);
+        let mut sweep = tokio::time::interval(SWEEP);
+        sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            sweep.tick().await;
+            self.release_idle(IDLE).await;
+        }
+    }
+
     /// Let go of what no agent's call used for `idle`: a remote desktop
     /// session streams, and holds input control once a call took it, for as
     /// long as it is open, and an agent that left says nothing. The drivers
-    /// stay, with the captures an agent points into; the next call connects
-    /// again.
+    /// stay with their action receipts. A released GUI session requires
+    /// a new observation before input.
     pub async fn release_idle(&self, idle: Duration) {
         let drivers: Vec<Arc<Driver>> = self
             .state()

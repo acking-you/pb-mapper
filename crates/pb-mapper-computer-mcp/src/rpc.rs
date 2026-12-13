@@ -1,10 +1,10 @@
 //! JSON-RPC 2.0 as MCP speaks it, apart from what carries it: stdio serves
 //! one computer, the gateway's Streamable HTTP a fleet, through [`handle`].
 
-use crate::call::call;
-use crate::reply::{Reply, mcp_result};
-use crate::tools::{COMPUTER, Catalogue, LIST_COMPUTERS, catalogue, is_tool, shared_capture};
-use pb_mapper_computer_agent::Driver;
+use crate::call::{ToolFailure, invoke};
+use crate::reply::{Reply, tool_result};
+use crate::tools::{COMPUTER, Catalogue, LIST_COMPUTERS, catalogue, is_tool};
+use pb_mapper_computer_agent::{Caller, Driver};
 use pb_mapper_computer_fleet::Fleet;
 use pb_mapper_computer_proto::Failure;
 use serde_json::{Value, json};
@@ -41,7 +41,7 @@ impl Scope<'_> {
                 "Drives a remote computer (macOS or Windows) through pb-mapper: GUI, shell and files.\n{HOW}"
             ),
             Self::Fleet(_) => format!(
-                "Drives the computers this pb-mapper gateway lists (macOS or Windows): GUI, shell and files.\n- Every tool but `list_computers` takes `computer`: an id or name that `list_computers` shows.\n- Other agents may work the same computer, and its captures are shared: with x/y always pass the `capture` they belong to (a pixel click, move, drag or scroll without it is refused).\n{HOW}"
+                "Drives the computers this pb-mapper gateway lists (macOS or Windows): GUI, shell and files.\n- Every tool but `list_computers` takes `computer`: an id or name that `list_computers` shows.\n- Captures and element IDs belong to this session. Always pass the capture for x/y. Use action_id and query action_result after a lost reply. Never retry an uncertain write.\n{HOW}"
             ),
         }
     }
@@ -71,6 +71,11 @@ fn rpc_result(id: Value, result: Value) -> Value {
 /// The answer to one JSON-RPC message; none to a notification or a
 /// response, which ask nothing.
 pub async fn handle(scope: Scope<'_>, message: Value) -> Option<Value> {
+    handle_for(scope, None, message).await
+}
+
+/// Serve a caller chosen by the authenticated transport.
+pub async fn handle_for(scope: Scope<'_>, caller: Option<Caller>, message: Value) -> Option<Value> {
     // A batch, or anything else that is no message, is told so: a client
     // that sent one would otherwise wait for answers that never come.
     let Some(fields) = message.as_object() else {
@@ -140,26 +145,31 @@ pub async fn handle(scope: Scope<'_>, message: Value) -> Option<Value> {
                 .cloned()
                 .unwrap_or_else(|| json!({}));
             let outcome = match scope {
-                Scope::Computer(driver) => call(driver, name, arguments).await,
-                Scope::Fleet(fleet) => call_in(fleet, name, arguments).await,
+                Scope::Computer(driver) => {
+                    let scoped = caller.map(|c| driver.for_caller(c));
+                    invoke(scoped.as_ref().unwrap_or(driver), name, arguments, false).await
+                }
+                Scope::Fleet(fleet) => call_in(fleet, caller, name, arguments).await,
             };
-            rpc_result(id, mcp_result(&outcome))
+            rpc_result(id, tool_result(&outcome))
         }
         _ => rpc_error(id, METHOD_NOT_FOUND, "method not found"),
     })
 }
 
 /// Tool `name` on the fleet's computer its arguments name. A call that
-/// names no tool, no computer, or pixels of no capture, is refused before
-/// any computer's driver is made.
-async fn call_in(fleet: &Fleet, name: &str, mut arguments: Value) -> Result<Reply, Failure> {
+/// names no tool or no computer is refused before allocating a driver.
+async fn call_in(
+    fleet: &Fleet,
+    caller: Option<Caller>,
+    name: &str,
+    mut arguments: Value,
+) -> Result<Reply, ToolFailure> {
     if name == LIST_COMPUTERS {
-        return Ok(crate::format::computers(&fleet.list()));
+        return Ok(crate::format::computers(&fleet.inventory()));
     }
     if !is_tool(name) {
-        return Err(Failure::invalid(format!(
-            "no tool {name:?}: tools/list lists them"
-        )));
+        return Err(Failure::invalid(format!("no tool {name:?}: tools/list lists them")).into());
     }
     let named = arguments
         .as_object_mut()
@@ -169,9 +179,9 @@ async fn call_in(fleet: &Fleet, name: &str, mut arguments: Value) -> Result<Repl
         _ => {
             return Err(Failure::invalid(
                 "name the computer to work: computer is an id or name from list_computers",
-            ));
+            )
+            .into());
         }
     };
-    shared_capture(name, &arguments)?;
-    crate::call_on(fleet, computer, name, arguments).await
+    crate::call_from(fleet, computer, caller, name, arguments).await
 }

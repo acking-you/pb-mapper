@@ -245,6 +245,23 @@ native screenshot. If clicking changes the foreground window, take a
 new picture and check the target before typing. On `Stale`, observe
 again and decide whether the action is still appropriate.
 
+Give each SDK client its own `Driver::for_caller(Caller::new())`.
+Pass the original input future to `driver.submit("select-row", driver.click(...))`.
+Its `Submitted` holds a receipt and, only on the original call, the result.
+Use an opaque, unique ID for each intended action. Read a lost reply with
+`driver.action_result("select-row")`. Never retry a write with an uncertain
+outcome. For custom verification use `begin_action`, record acceptance
+before awaiting `fresh_screenshot` and call `verified` only after checking
+the requested application state. See the [loopback example](examples/computer_loopback.rs).
+
+`Fleet::inventory()` and `Driver::session_state()` read local observations.
+The gateway reports separate idle estimates and the last picture’s age.
+`report_application(Some(ApplicationState::Timeout))` records a caller’s
+report without changing network state or storing request details.
+Action receipts last ten minutes on the same running driver, including
+after it releases idle connections. Keep a separate durable record if
+your application needs to reconcile a restart.
+
 For live feedback read `Viewer::view().agent_activity` or subscribe via
 `Viewer::watch`. An optional `position` identifies a physical pixel on one
 display. Use its width and height to map the point onto the picture.

@@ -67,6 +67,7 @@ pb-mapper-computer serve                              pb-mapper-computer mcp  �
 | `pb-mapper-computer-shell` | 命令、后台任务、文件；每条命令一棵进程树，整体杀掉 |
 | `pb-mapper-computer-host` | 被操作端：服务、GUI 线程、转发；本身不调用系统 API |
 | `pb-mapper-computer-ocr` | 文字识别（macOS 控制端用 Vision）与点击匹配规则 |
+| `pb-mapper-computer-actions` | 按调用者和动作编号保存有界的内存回执，不保存截图和输入内容 |
 | `pb-mapper-computer-agent` | 控制端：`Remote` 客户端、`DesktopLink`（无解码器的远程桌面观看者，取 JPEG）、`Driver` 回退链 |
 | `pb-mapper-computer-fleet` | 一组电脑（`Fleet`）：每台凭邀请可达，首次使用时才建 `Driver`；检测与预览；`Reach` 把 `pbc1.`/`pbd1.` 解析为电脑 |
 | `pb-mapper-computer-mcp` | MCP 工具：目录、结构化结果、与传输无关的 JSON-RPC 处理（stdio 服务一台电脑，或一组电脑） |
@@ -246,13 +247,53 @@ IPv4 低、高半区分别优先看对应的 `/1`，没有时沿用 `/0`，IPv6 
 `local_loopback` 仅记录非本地连接的本地端点为回环。局域网 TCP 绑定地址不可用单独记录，不推断 NAT 或代理软件。
 热备单列在 `standby`。只保存最近 64 次观察到的变化，`gap` 表示历史不完整。
 `observed_at` 是 Unix 毫秒时间，`age_ms` 是采样后经过的毫秒数。详情页最多每秒刷新一次。
-`computer_status` 仍会主动访问原生服务，有桌面邀请时还会入房。
+`computer_status` 仍会主动访问原生服务，有桌面邀请时还会入房。应用里的
+「刷新已知状态」和列表只读取本机记录。「主动测试」和「旁观一帧」可能短暂
+占用席位，使用独立连接，显示的是当时观察到的结果。
+
+`recovery.picture` 区分从未取图、正在等待、新近画面、上次画面、暂不可用、
+已确认的安全桌面和撤销授权。`last_picture` 只有时间和来源，不含图片或图号。
+安全桌面由真人处理，恢复后先重新取图。原生服务重试倒计时
+`native_retry_in_ms`（最多 20 秒）独立于网络直连冷却、系统锁屏与空闲回收。
+网关每 30 秒回收一次空闲满 180 秒的连接，原生 GUI 与桌面各自显示达到
+回收条件的预计剩余时间。恢复连接后旧图号不再有效。不会模拟按键来保持在线。
+
+如需记录网页等目标应用的状态，调用 `report_application`，只传
+`state` 为 `available`、`timeout`、`unreachable` 或 `unknown`（清除）。
+`recovery.application` 只显示最近一次调用方报告的类别和时间，不探测网址，
+不记录请求内容，不改变远控连接状态。
 
 MCP 工具：`computer_session_state`、`computer_status`、`screenshot`、`click`（像素 / 元素 / 文字）、`move_pointer`、`drag`、
 `scroll`、`type_text`、`press_keys`（`"primary+s"` 在 macOS 为 Cmd、Windows 为 Ctrl）、`ui_tree`、
 `ui_action`、`find_text`、`list_windows`、`focus_window`、`launch`、`run_command`、`start_job`、
-`job`、`read_file`、`write_file`、`list_dir`、`wait`。动作可带 `screenshot: true`，同一次调用里拿到
-动作后的画面，少一轮往返。
+`job`、`read_file`、`write_file`、`list_dir`、`wait`、`report_application`、`action_result`。
+
+### 动作回执
+
+每次有意执行写操作时请预先生成唯一的 `action_id`（建议 UUID）。网关可代生成，
+但应答丢失时调用方可能不知道该编号。同一台电脑的同一调用会话内，已保留的
+同一编号只能提交一次。重复提交返回原回执与冲突错误，即使参数不同也不执行。
+用 `action_result` 传入编号只读查询。REST 成功时见 `result.receipt`，失败时
+如已登记则见顶层 `receipt`。MCP 在 `structuredContent` 和文本里返回结果。
+
+| 状态 | 下一步 |
+| --- | --- |
+| `in_progress=true` | 调用还在处理。按编号查询，不重复提交 |
+| `not_sent` | 核对授权和目标，纠正问题后才可发起新动作 |
+| `accepted` | 通道已接受，应用效果待核实。不能据此重试 |
+| `verified` | 指定条件已满足。仅收到新帧不会得到该状态 |
+| `partial`、`unknown` | 可能只完成了一部分或应答丢失，只读检查并按需请真人核实 |
+| `revoked`、`stale_capture` | 撤销即停止。目标失效须重新观察，不沿用坐标 |
+
+输入可带 `screenshot: true` 获取新画面，或带 `verify: {"focused_window":42}`
+核对原生前台窗口编号。用 `wait_ms` 指定观察时限（1 至 10000 毫秒，默认 5000）。
+回执先于观察保存，`screenshot_error` 和 `verification_error` 独立返回。
+截图的 `source`、`fresh`、`frame_age_ms`、`display_generation` 和
+`access_revision` 表示通道、是否为新图、图龄与可用的代次。
+
+每个驱动最多保存 4096 条记录，完成的记录保留 10 分钟，未完成的记录不会被挤掉。
+空闲回收不删除回执。驱动被换掉、网关重启或调用会话结束后可能查不到。
+找不到回执不能证明动作未执行，这项机制也不保证跨重启去重。
 
 命令行同样可用：
 
@@ -274,6 +315,8 @@ ssh -o ProxyCommand='pb-mapper-computer proxy --port 22' user@win-dev
 | 路径 | 作用 |
 | --- | --- |
 | `POST /mcp` | MCP Streamable HTTP：每个 POST 一条 JSON-RPC 消息，JSON 应答（通知回 202）；`initialize` 发 `Mcp-Session-Id`，`DELETE /mcp` 结束会话；没有事件流，`GET /mcp` 回 405。每个工具多一个必填的 `computer`（id 或名字），另有 `list_computers`；按像素的点击、移动、拖拽、滚动必须带 `capture` |
+| `POST /v1/sessions`、`DELETE /v1/sessions` | 创建和结束 REST 调用会话，使用 `Pb-Mapper-Session-Id` 请求头 |
+| `GET /v1/computers/{id}/actions/{action_id}` | 使用原调用会话只读查询回执 |
 | `GET /v1/computers`、`GET /v1/tools` | 电脑列表；工具的 schema（不含 `computer`，按像素操作的工具要求 `capture`） |
 | `POST /v1/computers/{id}/tools/{tool}` | 请求体就是该 MCP 工具的参数；成功 `{"ok":true,"result","text","images":[{"mime","data"}]}`，失败 `{"ok":false,"error":{"kind","message"}}`，HTTP 状态随 kind（`invalid_request` 400、`not_found` 404、`stale` 409、`unreachable` 502……） |
 | `GET /v1/computers/{id}/session-state` | 只读会话快照，和 MCP 的 `computer_session_state` 相同 |
@@ -287,9 +330,13 @@ DNS rebinding 防护）；请求体、连接数、并发调用数与会话数都
 不读应答的连接会被关闭，占不住名额；排队等待的请求在令牌重置后不再执行；电脑被移出列表后，仍持有
 它的调用不再连接任何东西。
 
-多个 agent 共用一台电脑的截图记录（每台只留最近几张），“最新一张”可能是别的 agent 拍的，所以经网关
-按像素操作必须指明 `capture`（截图应答里的编号）；stdio 的 `mcp` 只服务一个 agent，可以省略。
-agent 三分钟没有再用到的远程桌面会话（连同它占着的控制权）和空闲连接会被放掉，下次调用时重连。
+REST 先 `POST /v1/sessions`，将响应头 `Pb-Mapper-Session-Id` 连同令牌用于
+后续请求，结束时带同一请求头 `DELETE /v1/sessions`。也可从第一次主动工具调用
+的应答头获取编号。旧脚本需更新，省略请求头会创建独立调用会话，无法复用旧图号、
+控件编号和动作回执。MCP 使用初始化返回的 `Mcp-Session-Id`，两类编号不可互换。
+网关最多保留 256 个调用会话，满时淘汰最早建立的。每台电脑只保留最近 6 张图和
+4 份控件树，按调用会话隔离。网关像素操作必须指明本次会话的 `capture`，单人
+stdio 可省略。调用会话只隔离本地记录，远端身份取决于主机签发的邀请。
 
 一台电脑凭 `pbd1.` 就能用：它的 computer 服务是同名的 `computer:<name>`，同一证书与令牌
 （`computer_from_desktop`）；那边没开 computer 服务，或同名服务属于另一台机器（证书、令牌或

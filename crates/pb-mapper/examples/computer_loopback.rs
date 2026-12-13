@@ -97,14 +97,22 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     // Use the capture that supplied the coordinates. A receipt alone does
     // not prove that the target application saw a click.
-    driver
-        .click(
-            Target::Pixel { x: 50.0, y: 40.0 },
-            MouseButton::Left,
-            1,
-            Some(picture.capture),
+    let first = driver
+        .submit(
+            "select-row",
+            driver.click(
+                Target::Pixel { x: 50.0, y: 40.0 },
+                MouseButton::Left,
+                1,
+                Some(picture.capture),
+            ),
         )
         .await?;
+    first.result.ok_or("this ID was already submitted")??;
+    println!(
+        "Input receipt {:?}",
+        driver.action_result("select-row")?.status
+    );
     timeout(Duration::from_secs(5), async {
         while !panel.inputs().iter().any(|i| {
             matches!(

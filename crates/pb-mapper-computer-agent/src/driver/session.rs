@@ -6,6 +6,10 @@ use super::Driver;
 use crate::desktop::DesktopLink;
 use crate::remote::{Remote, let_go};
 use pb_mapper_computer_proto::Failure;
+use pb_mapper_computer_sessions::{
+    Application, ApplicationState, LastPicture, PictureState, Recovery, Source, ms, unix_ms,
+};
+use pb_mapper_desktop_viewer::{ViewerReason, ViewerState};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -13,7 +17,88 @@ use std::time::{Duration, Instant};
 impl Driver {
     /// A local read. In particular, this does not renew the idle lease.
     pub fn session_state(&self) -> pb_mapper_computer_sessions::SessionState {
-        self.inner.sessions.snapshot()
+        let mut snapshot = self.inner.sessions.snapshot();
+        snapshot.recovery = Some(self.recovery(None));
+        snapshot
+    }
+
+    /// Record a caller's application observation without contacting the
+    /// computer or recording a URL, request, credentials or error text.
+    pub fn report_application(&self, state: Option<ApplicationState>) {
+        self.state().application = state.map(|s| (s, Instant::now(), unix_ms()));
+    }
+
+    /// Local diagnostics. A gateway supplies its actual (idle, sweep)
+    /// durations. Standalone drivers have no default idle timer.
+    pub fn recovery(&self, policy: Option<(Duration, Duration)>) -> Recovery {
+        let now = Instant::now();
+        let state = self.state();
+        let view = state.link.as_ref().map(|link| link.viewer.status());
+        let native = self.inner.remote.as_ref();
+        let last_picture = state
+            .last_picture
+            .map(|(source, at, observed_at)| LastPicture {
+                source,
+                observed_at,
+                age_ms: ms(now.saturating_duration_since(at)),
+            });
+        let picture = if self.inner.revoked.load(Ordering::Acquire)
+            || view
+                .as_ref()
+                .is_some_and(|s| s.reason == Some(ViewerReason::Revoked))
+        {
+            PictureState::Revoked
+        } else if view
+            .as_ref()
+            .is_some_and(|s| s.reason == Some(ViewerReason::SecureDesktop))
+        {
+            PictureState::SecureDesktop
+        } else if self.inner.reading.load(Ordering::Relaxed) != 0 {
+            PictureState::Waiting
+        } else if let Some(problem) = state.picture_problem {
+            problem
+        } else if let Some(last) = &last_picture {
+            let active = match last.source {
+                Source::AgentDesktop => view
+                    .as_ref()
+                    .is_some_and(|s| s.state == ViewerState::Streaming),
+                Source::AgentNative => native.is_some_and(Remote::connected),
+                Source::Viewer => false,
+            };
+            if active && last.age_ms < ms(super::CAPTURE_LIFETIME) && !state.captures.is_empty() {
+                PictureState::Recent
+            } else {
+                PictureState::LastPicture
+            }
+        } else {
+            PictureState::Never
+        };
+        let remaining = |elapsed| policy.map(|(idle, _)| ms(idle.saturating_sub(elapsed)));
+        Recovery {
+            source: "controller",
+            observed_at: unix_ms(),
+            age_ms: 0,
+            picture,
+            last_picture,
+            application: state
+                .application
+                .map(|(state, at, observed_at)| Application {
+                    state,
+                    observed_at,
+                    source: "caller_report",
+                    age_ms: ms(now.saturating_duration_since(at)),
+                }),
+            native_retry_in_ms: state
+                .native_paused
+                .filter(|until| *until > now)
+                .map(|until| ms(until - now)),
+            native_idle_in_ms: native.and_then(Remote::gui_idle).and_then(remaining),
+            desktop_idle_in_ms: state
+                .link_used
+                .filter(|_| view.is_some_and(|s| s.state != ViewerState::Stopped))
+                .and_then(|at| remaining(now.saturating_duration_since(at))),
+            idle_sweep_ms: policy.map(|(_, sweep)| ms(sweep)),
+        }
     }
 
     /// Whether it holds a live connection now: to the computer service, or
@@ -148,7 +233,8 @@ impl Driver {
                 }
             },
         };
-        serde_json::json!({ "computer_service": native, "remote_desktop": desktop })
+        serde_json::json!({ "source": "active_status", "observed_at": unix_ms(), "age_ms": 0,
+            "computer_service": native, "remote_desktop": desktop })
     }
 
     /// Lets go of the computer for good: its remote desktop session ends,

@@ -3,7 +3,10 @@
 use crate::format;
 use crate::reply::{Part, Reply};
 use base64::Engine;
-use pb_mapper_computer_agent::{ActionReport, Driver, Gesture, Shot, Target, Tier, Via};
+use pb_mapper_computer_agent::{
+    ActionReceipt, ActionReport, Caller, Driver, Gesture, Shot, Target, Tier, Via,
+    actions::Submission,
+};
 use pb_mapper_computer_proto::{
     ExecRequest, Failure, FocusRequest, ImageFormat, JobOutputRequest, LaunchRequest,
     ListDirRequest, MouseButton, ReadFileRequest, ScreenshotRequest, Shell, SpawnRequest,
@@ -61,8 +64,6 @@ struct Pointer {
     button: Option<String>,
     count: Option<u8>,
     capture: Option<u32>,
-    #[serde(default)]
-    screenshot: bool,
 }
 
 #[derive(Deserialize)]
@@ -73,8 +74,6 @@ struct DragArgs {
     to_y: f64,
     button: Option<String>,
     capture: Option<u32>,
-    #[serde(default)]
-    screenshot: bool,
 }
 
 #[derive(Deserialize)]
@@ -86,24 +85,18 @@ struct ScrollArgs {
     x: Option<f64>,
     y: Option<f64>,
     capture: Option<u32>,
-    #[serde(default)]
-    screenshot: bool,
 }
 
 #[derive(Deserialize)]
 struct TypeArgs {
     text: String,
     element: Option<String>,
-    #[serde(default)]
-    screenshot: bool,
 }
 
 #[derive(Deserialize)]
 struct KeysArgs {
     keys: String,
     repeat: Option<u32>,
-    #[serde(default)]
-    screenshot: bool,
 }
 
 #[derive(Deserialize)]
@@ -131,8 +124,6 @@ struct ActArgs {
     element: String,
     action: String,
     value: Option<String>,
-    #[serde(default)]
-    screenshot: bool,
 }
 
 #[derive(Deserialize)]
@@ -209,6 +200,13 @@ fn json_of(value: &impl Serialize) -> Value {
 fn shot_json(shot: &Shot) -> Value {
     json!({
         "capture": shot.capture,
+        "observed_at": shot.observed_at,
+        "source": shot.tier,
+        "age_ms": shot.frame_age_ms,
+        "frame_age_ms": shot.frame_age_ms,
+        "fresh": shot.fresh,
+        "display_generation": shot.display_generation,
+        "access_revision": shot.access_revision,
         "width": shot.width,
         "height": shot.height,
         "tier": shot.tier,
@@ -232,18 +230,259 @@ pub async fn call_on(
     name: &str,
     arguments: Value,
 ) -> Result<Reply, Failure> {
+    call_from(fleet, computer, None, name, arguments)
+        .await
+        .map_err(|e| e.failure)
+}
+
+/// A tool failure can accompany a write receipt. Keep the two together
+/// through REST and JSON-RPC, including a revoked or partial submission.
+#[derive(Debug)]
+pub struct ToolFailure {
+    pub failure: Failure,
+    pub receipt: Option<ActionReceipt>,
+}
+
+impl From<Failure> for ToolFailure {
+    fn from(failure: Failure) -> Self {
+        Self {
+            failure,
+            receipt: None,
+        }
+    }
+}
+
+/// Resolve this computer and its caller once, after admission.
+pub async fn call_from(
+    fleet: &pb_mapper_computer_fleet::Fleet,
+    computer: &str,
+    caller: Option<Caller>,
+    name: &str,
+    arguments: Value,
+) -> Result<Reply, ToolFailure> {
     if name == "computer_session_state" {
         return Ok(state_reply(&fleet.session_state(computer)?));
     }
-    let driver = fleet.driver(computer)?;
-    call(&driver, name, arguments).await
+    if !crate::is_tool(name) {
+        return Err(Failure::invalid("no such tool").into());
+    }
+    let driver = if name == "action_result" {
+        fleet
+            .active_driver(computer)?
+            .ok_or_else(|| Failure::not_found("no action history for this computer"))?
+    } else {
+        fleet.driver(computer)?
+    };
+    let scoped = caller.map(|scope| driver.for_caller(scope));
+    invoke(scoped.as_ref().unwrap_or(&driver), name, arguments, true).await
 }
 
-/// The answer of tool `name` on `driver`, with `arguments` as its input
-/// schema has them.
+/// Serve a single driver. Applications using a fleet should assign a
+/// separate [`Caller`] to every session with [`call_from`].
 pub async fn call(driver: &Driver, name: &str, arguments: Value) -> Result<Reply, Failure> {
+    invoke(driver, name, arguments, false)
+        .await
+        .map_err(|e| e.failure)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Verify {
+    focused_window: u64,
+}
+
+#[derive(Deserialize, Default)]
+struct After {
+    #[serde(default)]
+    screenshot: bool,
+    wait_ms: Option<u64>,
+    verify: Option<Verify>,
+}
+
+fn receipt_text(receipt: &ActionReceipt) -> String {
+    format!(
+        "action {} · {}{}",
+        receipt.action_id,
+        receipt.status.as_str(),
+        if receipt.in_progress {
+            " · still pending"
+        } else {
+            ""
+        }
+    )
+}
+
+pub(crate) async fn invoke(
+    driver: &Driver,
+    name: &str,
+    arguments: Value,
+    fleet: bool,
+) -> Result<Reply, ToolFailure> {
+    let id = arguments
+        .get("action_id")
+        .map(|value| {
+            value
+                .as_str()
+                .ok_or_else(|| Failure::invalid("action_id must be a string"))
+        })
+        .transpose()?;
+    if name == "action_result" {
+        let receipt =
+            driver.action_result(id.ok_or_else(|| Failure::invalid("action_id is required"))?)?;
+        return Ok(Reply::new(
+            json!({"receipt": receipt}),
+            receipt_text(&receipt),
+        ));
+    }
+    if !crate::tools::writes(name) || name == "job" && arguments["action"] != "kill" {
+        return Ok(execute(driver, name, arguments).await?);
+    }
+    let mut submission = match driver.begin_action(id)? {
+        Submission::Existing(receipt) => {
+            return Err(ToolFailure {
+                failure: Failure::new(
+                    pb_mapper_computer_proto::FailureKind::Stale,
+                    "this action_id was already submitted; read its receipt without repeating the write",
+                ),
+                receipt: Some(receipt),
+            });
+        }
+        Submission::New(submission) => submission,
+    };
+    let submit = async {
+        if fleet {
+            crate::shared_capture(name, &arguments)?;
+        }
+        let after = if crate::tools::observes(name) {
+            After::deserialize(&arguments)
+                .map_err(|e| Failure::invalid(format!("invalid observation: {e}")))?
+        } else {
+            After::default()
+        };
+        if after.wait_ms.is_some_and(|ms| !(1..=10_000).contains(&ms))
+            || after.verify.as_ref().is_some_and(|v| v.focused_window == 0)
+        {
+            return Err(Failure::invalid(
+                "use a positive window ID and a wait_ms of 1 to 10000",
+            ));
+        }
+        Ok((execute(driver, name, arguments).await?, after))
+    };
+    let (mut reply, after) = match submit.await {
+        Ok(pair) => pair,
+        Err(failure) => {
+            return Err(ToolFailure {
+                receipt: Some(submission.failed(failure.kind)),
+                failure,
+            });
+        }
+    };
+    let tier = if reply.result["tier"] == "desktop" {
+        Tier::Desktop
+    } else {
+        Tier::Native
+    };
+    submission.accepted(tier);
+    let limit = Duration::from_millis(after.wait_ms.unwrap_or(5000));
+    let image = async {
+        if !after.screenshot {
+            return None;
+        }
+        let via = match tier {
+            Tier::Native => Via::Native,
+            Tier::Desktop => Via::Desktop,
+        };
+        Some(
+            bounded(
+                limit,
+                driver.fresh_screenshot(ScreenshotRequest::default(), via),
+            )
+            .await,
+        )
+    };
+    let verify = async {
+        let condition = after.verify?;
+        Some(
+            bounded(limit, async {
+                loop {
+                    if driver
+                        .windows(WindowsRequest::default())
+                        .await?
+                        .iter()
+                        .any(|w| w.id == condition.focused_window && w.focused)
+                    {
+                        return Ok(());
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await,
+        )
+    };
+    let (image, verified) = tokio::join!(image, verify);
+    if let Some(result) = image {
+        match result {
+            Ok(shot) => {
+                reply.result["screenshot"] = shot_json(&shot);
+                reply.parts.extend(format::shot(&shot));
+            }
+            Err(e) => {
+                reply.result["screenshot_error"] = json_of(&e);
+                reply.parts.push(Part::Text(format!(
+                    "no new picture ({e}); do not repeat the action"
+                )));
+            }
+        }
+    }
+    if let Some(result) = verified {
+        match result {
+            Ok(()) => submission.verified(),
+            Err(e) => {
+                reply.result["verification_error"] = json_of(&e);
+                reply.parts.push(Part::Text(format!(
+                    "target unconfirmed ({e}); observe again without repeating the action"
+                )));
+            }
+        }
+    }
+    let receipt = submission.finish();
+    reply.parts.insert(0, Part::Text(receipt_text(&receipt)));
+    reply.result["receipt"] = json_of(&receipt);
+    Ok(reply)
+}
+
+async fn bounded<T>(
+    limit: Duration,
+    observation: impl Future<Output = Result<T, Failure>>,
+) -> Result<T, Failure> {
+    tokio::time::timeout(limit, observation)
+        .await
+        .map_err(|_| {
+            Failure::new(
+                pb_mapper_computer_proto::FailureKind::Timeout,
+                "observation deadline expired",
+            )
+        })?
+}
+
+async fn execute(driver: &Driver, name: &str, arguments: Value) -> Result<Reply, Failure> {
     match name {
         "computer_session_state" => Ok(state_reply(&driver.session_state())),
+        "report_application" => {
+            use pb_mapper_computer_agent::ApplicationState;
+            let state = match arguments["state"].as_str() {
+                Some("available") => Some(ApplicationState::Available),
+                Some("timeout") => Some(ApplicationState::Timeout),
+                Some("unreachable") => Some(ApplicationState::Unreachable),
+                Some("unknown") => None,
+                _ => return Err(Failure::invalid("give an application availability state")),
+            };
+            driver.report_application(state);
+            Ok(Reply::new(
+                json!({"application":driver.recovery(None).application}),
+                "Recorded the caller's local application status.".to_owned(),
+            ))
+        }
         "computer_status" => {
             let status = driver.status().await;
             let text = serde_json::to_string_pretty(&status).unwrap_or_default();
@@ -288,7 +527,7 @@ pub async fn call(driver: &Driver, name: &str, arguments: Value) -> Result<Reply
             let report = driver
                 .click(target, button(args.button.as_deref())?, count, args.capture)
                 .await?;
-            acted(driver, report, args.screenshot).await
+            Ok(acted(report))
         }
         "move_pointer" => {
             let args: Pointer = parse(arguments)?;
@@ -296,7 +535,7 @@ pub async fn call(driver: &Driver, name: &str, arguments: Value) -> Result<Reply
                 return Err(Failure::invalid("move_pointer needs x and y"));
             };
             let report = driver.gesture(Gesture::Move { x, y }, args.capture).await?;
-            acted(driver, report, args.screenshot).await
+            Ok(acted(report))
         }
         "drag" => {
             let args: DragArgs = parse(arguments)?;
@@ -306,7 +545,7 @@ pub async fn call(driver: &Driver, name: &str, arguments: Value) -> Result<Reply
                 button: button(args.button.as_deref())?,
             };
             let report = driver.gesture(gesture, args.capture).await?;
-            acted(driver, report, args.screenshot).await
+            Ok(acted(report))
         }
         "scroll" => {
             let args: ScrollArgs = parse(arguments)?;
@@ -324,21 +563,32 @@ pub async fn call(driver: &Driver, name: &str, arguments: Value) -> Result<Reply
                     args.capture,
                 )
                 .await?;
-            acted(driver, report, args.screenshot).await
+            Ok(acted(report))
         }
         "type_text" => {
             let args: TypeArgs = parse(arguments)?;
             let report = driver.type_text(args.text, args.element).await?;
-            acted(driver, report, args.screenshot).await
+            Ok(acted(report))
         }
         "press_keys" => {
             let args: KeysArgs = parse(arguments)?;
             let mut report = None;
             for _ in 0..args.repeat.unwrap_or(1).clamp(1, 50) {
-                report = Some(driver.keys(args.keys.clone()).await?);
+                report = Some(driver.keys(args.keys.clone()).await.map_err(|error| {
+                    if report.is_some()
+                        && error.kind != pb_mapper_computer_proto::FailureKind::Revoked
+                    {
+                        Failure::new(
+                            pb_mapper_computer_proto::FailureKind::Partial,
+                            "some key presses were submitted; inspect the screen",
+                        )
+                    } else {
+                        error
+                    }
+                })?);
             }
             let report = report.ok_or_else(|| Failure::invalid("nothing pressed"))?;
-            acted(driver, report, args.screenshot).await
+            Ok(acted(report))
         }
         "ui_tree" => {
             let args: TreeArgs = parse(arguments)?;
@@ -363,7 +613,7 @@ pub async fn call(driver: &Driver, name: &str, arguments: Value) -> Result<Reply
                     value: args.value,
                 })
                 .await?;
-            acted(driver, report, args.screenshot).await
+            Ok(acted(report))
         }
         "find_text" => {
             let args: TextArgs = parse(arguments)?;
@@ -561,25 +811,6 @@ pub async fn call(driver: &Driver, name: &str, arguments: Value) -> Result<Reply
     }
 }
 
-/// The report of an action, with a screenshot after it when asked.
-async fn acted(driver: &Driver, report: ActionReport, screenshot: bool) -> Result<Reply, Failure> {
-    let mut result = json_of(&report);
-    let mut parts = vec![Part::Text(format::report(&report))];
-    if screenshot {
-        tokio::time::sleep(Duration::from_millis(350)).await;
-        let via = match report.tier {
-            Tier::Native => Via::Auto,
-            Tier::Desktop => Via::Desktop,
-        };
-        let shot = driver.screenshot(ScreenshotRequest::default(), via).await?;
-        if let Some(result) = result.as_object_mut() {
-            result.insert("screenshot".into(), shot_json(&shot));
-        }
-        parts.extend(format::shot(&shot));
-    }
-    Ok(Reply {
-        result,
-        parts,
-        data: None,
-    })
+fn acted(report: ActionReport) -> Reply {
+    Reply::new(json_of(&report), format::report(&report))
 }

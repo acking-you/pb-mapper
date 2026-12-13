@@ -110,12 +110,12 @@ pub mod computer {
     pub use pb_mapper_computer_sessions as sessions;
 
     pub use agent::{
-        ActionReceipt, ActionReport, ActionStatus, Caller, Driver, Gesture, Shot, Target, Tier,
-        Via, actions,
+        ActionReceipt, ActionReport, ActionStatus, Caller, Driver, Gesture, Shot, Submitted,
+        Target, Tier, Via, actions,
     };
     pub use fleet::{Fleet, Reach, computer_from_desktop};
     pub use host::{ComputerBackend, ComputerHost, ComputerOptions};
-    pub use sessions::{SessionState, Sessions};
+    pub use sessions::{ApplicationState, PictureState, Recovery, SessionState, Sessions};
 
     #[cfg(feature = "computer-gateway")]
     #[cfg_attr(docsrs, doc(cfg(feature = "computer-gateway")))]

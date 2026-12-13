@@ -171,9 +171,20 @@ async fn passive_observations_keep_the_human_and_agent_separate() {
         .screenshot(Default::default(), Via::Desktop)
         .await
         .unwrap();
+    // A caller reporting a slow application never invalidates an
+    // established transport, triggers a probe or refreshes a picture.
+    use pb_mapper_computer_sessions::{ApplicationState, PictureState};
+    driver.report_application(Some(ApplicationState::Timeout));
     let before = host.metrics().sessions;
     let state = fleet.session_state("watch").unwrap();
     assert_eq!(state.participants.len(), 2);
+    let recovery = fleet.inventory().remove(0).recovery.unwrap();
+    assert_eq!(
+        recovery.application.unwrap().state,
+        ApplicationState::Timeout
+    );
+    assert_eq!(recovery.picture, PictureState::Recent);
+    assert_eq!(state.state, "connected");
     let human = state.participants[0].path.unwrap();
     let agent = state.participants[1].path.unwrap();
     assert_eq!(human.path, Some("relay"));
@@ -208,7 +219,9 @@ async fn passive_observations_keep_the_human_and_agent_separate() {
     assert_eq!(host.status().viewers.len(), 2);
     assert!(viewer.status().controlling);
     fleet.release_idle(Duration::ZERO).await;
-    assert_eq!(fleet.session_state("watch").unwrap().participants.len(), 1);
+    let idle = fleet.session_state("watch").unwrap();
+    assert_eq!(idle.participants.len(), 1);
+    assert_eq!(idle.recovery.unwrap().picture, PictureState::LastPicture);
     viewer.stop().await.unwrap();
     stop.store(true, Ordering::Release);
     renderer.join().unwrap();

@@ -157,7 +157,8 @@ impl Ledger {
         let action_id = match id {
             None => format!("{:032x}", rand::random::<u128>()),
             Some(id)
-                if (1..=64).contains(&id.len())
+                if !matches!(id, "." | "..")
+                    && (1..=64).contains(&id.len())
                     && id
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')) =>
@@ -246,8 +247,10 @@ impl Pending<'_> {
     }
 
     pub fn failed(mut self, kind: FailureKind) -> ActionReceipt {
-        self.receipt.status = ActionStatus::from_failure(kind);
-        self.receipt.failure_kind = Some(kind);
+        if self.receipt.status == ActionStatus::Unknown {
+            self.receipt.status = ActionStatus::from_failure(kind);
+            self.receipt.failure_kind = Some(kind);
+        }
         self.finish()
     }
 

@@ -409,18 +409,23 @@ asked.
   Claude Code's `claude mcp add` for every project of the user
   (`--scope user`), an `mcpServers` entry for Cursor and other clients that
   take a server by its URL, and curl (bash and zsh) for the REST routes
-  (`/v1/computers`, `/v1/computers/{id}/tools/{tool}`), the click naming
-  the capture its pixels belong to: the token masked on screen unless
+  (`/v1/sessions`, `/v1/computers`, `/v1/computers/{id}/tools/{tool}`).
+  The example keeps the session header and comments out the click until
+  the user checks the capture. Keep the token masked on screen unless
   shown, whole on the clipboard.
 - **Computers agents can use** (`agent_computers_card.dart`): this computer
   while agents may use it, in blue as everything that is this computer, the
   remote desktops the vault remembers, and those added here. Each says where
   it comes from, the way agents have to it (native, with its remote desktop
   as the fallback, or through its remote desktop) and whether an agent is
-  connected. Test tries each way and says which works and why the other does
+  connected. Refresh reads only the local records. These distinguish
+  idle timers, the last picture, a protected desktop and the application
+  state last reported by a caller. Active test and Watch once disclose
+  their temporary room use upfront and timestamp the observation.
+  Active test tries each way and says which works and why the other does
   not, under the row, where it stays (a refusal in Rust's own words: a
   revoked invitation, a missing permission and a lock screen all refuse);
-  Preview shows a small screenshot as an agent gets it, decoded no larger
+  Watch once shows a small screenshot as an agent gets it, decoded no larger
   than the panel. What was added here is renamed and removed here. Add takes
   an agent invitation (`pbc1`) or a remote desktop's (`pbd1`, read first
   for its service and fingerprint), masked once recognised; a name refuses
