@@ -443,14 +443,12 @@ impl DesktopLink {
         }) {
             return Err(changed());
         }
-        let (width, height) = (
-            f64::from(shown.width.max(1)),
-            f64::from(shown.height.max(1)),
-        );
-        if !(0.0..width).contains(&x) || !(0.0..height).contains(&y) {
+        if !(0.0..f64::from(shown.width)).contains(&x)
+            || !(0.0..f64::from(shown.height)).contains(&y)
+        {
             return Err(Failure::invalid("the point is outside the picture"));
         }
-        view.display_point((x / width) as f32, (y / height) as f32)
+        view.display_pixel(x, y, shown.width, shown.height)
             .ok_or_else(|| Failure::failed("the remote desktop has not described its display"))
     }
 

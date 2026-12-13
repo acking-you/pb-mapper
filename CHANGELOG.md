@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Map agent input directly from screenshot pixels to display pixels. This keeps clicks and pointer markers on the selected pixel at original size and on scaled stills.
+
 - Keep separate roles when moving a share to another relay or switching from the Windows service to the app. Issue new invitations after the move. Ordinary links still grant viewing only.
 
 - Install the standalone local gateway with `cargo install pb-mapper-computer-cli --locked` and run `pb-mapper-computer gateway`.
