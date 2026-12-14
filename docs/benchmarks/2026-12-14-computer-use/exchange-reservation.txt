@@ -1,0 +1,70 @@
+before
+case=host_list runs=1000 allocs_per_run=34.0 bytes_per_run=17747.2 us_per_run=1.1
+case=remote_unchanged runs=256 allocs_per_run=10.0 bytes_per_run=1135.0 us_per_run=144.4
+case=host_file runs=8 allocs_per_run=87.2 bytes_per_run=10497121.0 us_per_run=8363.8
+case=remote_file runs=8 allocs_per_run=2538.1 bytes_per_run=95482473.0 us_per_run=33288.8
+after
+case=host_list runs=1000 allocs_per_run=34.0 bytes_per_run=17707.0 us_per_run=0.7
+case=remote_unchanged runs=256 allocs_per_run=10.0 bytes_per_run=1135.0 us_per_run=152.0
+case=host_file runs=8 allocs_per_run=87.2 bytes_per_run=10497121.0 us_per_run=8653.4
+case=remote_file runs=8 allocs_per_run=2538.9 bytes_per_run=95482491.0 us_per_run=32900.0
+after
+case=host_list runs=1000 allocs_per_run=34.0 bytes_per_run=17707.0 us_per_run=0.7
+case=remote_unchanged runs=256 allocs_per_run=10.0 bytes_per_run=1135.0 us_per_run=133.0
+case=host_file runs=8 allocs_per_run=87.2 bytes_per_run=10497121.0 us_per_run=8156.0
+case=remote_file runs=8 allocs_per_run=2538.1 bytes_per_run=95482473.0 us_per_run=32194.8
+before
+case=host_list runs=1000 allocs_per_run=34.0 bytes_per_run=17710.5 us_per_run=0.9
+case=remote_unchanged runs=256 allocs_per_run=10.0 bytes_per_run=1135.0 us_per_run=137.4
+case=host_file runs=8 allocs_per_run=87.2 bytes_per_run=10497121.0 us_per_run=8104.8
+case=remote_file runs=8 allocs_per_run=2556.6 bytes_per_run=96007199.0 us_per_run=30474.6
+before
+case=host_list runs=1000 allocs_per_run=34.0 bytes_per_run=17710.5 us_per_run=0.8
+case=remote_unchanged runs=256 allocs_per_run=10.0 bytes_per_run=1135.0 us_per_run=107.9
+case=host_file runs=8 allocs_per_run=87.2 bytes_per_run=10497121.0 us_per_run=8328.2
+case=remote_file runs=8 allocs_per_run=2538.1 bytes_per_run=95482473.0 us_per_run=31517.8
+after
+case=host_list runs=1000 allocs_per_run=34.0 bytes_per_run=17707.0 us_per_run=0.7
+case=remote_unchanged runs=256 allocs_per_run=10.0 bytes_per_run=1135.0 us_per_run=128.0
+case=host_file runs=8 allocs_per_run=87.2 bytes_per_run=10497121.0 us_per_run=8120.3
+case=remote_file runs=8 allocs_per_run=2539.9 bytes_per_run=96006797.0 us_per_run=32729.5
+after
+case=host_list runs=1000 allocs_per_run=34.0 bytes_per_run=17707.0 us_per_run=0.7
+case=remote_unchanged runs=256 allocs_per_run=10.0 bytes_per_run=1135.0 us_per_run=137.1
+case=host_file runs=8 allocs_per_run=87.2 bytes_per_run=10497121.0 us_per_run=8076.6
+case=remote_file runs=8 allocs_per_run=2539.1 bytes_per_run=95482497.0 us_per_run=29371.3
+before
+case=host_list runs=1000 allocs_per_run=34.0 bytes_per_run=17710.5 us_per_run=0.7
+case=remote_unchanged runs=256 allocs_per_run=10.0 bytes_per_run=1135.0 us_per_run=131.6
+case=host_file runs=8 allocs_per_run=87.2 bytes_per_run=10497121.0 us_per_run=8065.3
+case=remote_file runs=8 allocs_per_run=2538.1 bytes_per_run=95482473.0 us_per_run=32703.3
+before
+case=host_list runs=1000 allocs_per_run=34.0 bytes_per_run=17710.5 us_per_run=0.7
+case=remote_unchanged runs=256 allocs_per_run=10.0 bytes_per_run=1135.0 us_per_run=135.5
+case=host_file runs=8 allocs_per_run=87.2 bytes_per_run=10497121.0 us_per_run=8069.1
+case=remote_file runs=8 allocs_per_run=2538.9 bytes_per_run=95482498.6 us_per_run=32810.4
+after
+case=host_list runs=1000 allocs_per_run=34.0 bytes_per_run=17707.0 us_per_run=0.7
+case=remote_unchanged runs=256 allocs_per_run=10.0 bytes_per_run=1135.0 us_per_run=133.0
+case=host_file runs=8 allocs_per_run=87.2 bytes_per_run=10497121.0 us_per_run=8069.2
+case=remote_file runs=8 allocs_per_run=2539.6 bytes_per_run=95482509.0 us_per_run=30474.5
+after
+case=host_list runs=1000 allocs_per_run=34.0 bytes_per_run=17707.0 us_per_run=0.7
+case=remote_unchanged runs=256 allocs_per_run=10.0 bytes_per_run=1135.0 us_per_run=120.6
+case=host_file runs=8 allocs_per_run=87.2 bytes_per_run=10497121.0 us_per_run=8081.8
+case=remote_file runs=8 allocs_per_run=2538.1 bytes_per_run=95482473.0 us_per_run=32669.6
+before
+case=host_list runs=1000 allocs_per_run=34.0 bytes_per_run=17710.5 us_per_run=0.8
+case=remote_unchanged runs=256 allocs_per_run=10.0 bytes_per_run=1135.0 us_per_run=137.7
+case=host_file runs=8 allocs_per_run=87.2 bytes_per_run=10497121.0 us_per_run=8053.3
+case=remote_file runs=8 allocs_per_run=2538.4 bytes_per_run=95482479.0 us_per_run=31738.5
+before
+case=host_list runs=1000 allocs_per_run=34.0 bytes_per_run=17710.5 us_per_run=0.7
+case=remote_unchanged runs=256 allocs_per_run=10.0 bytes_per_run=1135.0 us_per_run=112.5
+case=host_file runs=8 allocs_per_run=87.2 bytes_per_run=10497121.0 us_per_run=8137.3
+case=remote_file runs=8 allocs_per_run=2539.9 bytes_per_run=96006797.0 us_per_run=32024.3
+after
+case=host_list runs=1000 allocs_per_run=34.0 bytes_per_run=17707.0 us_per_run=0.7
+case=remote_unchanged runs=256 allocs_per_run=10.0 bytes_per_run=1135.0 us_per_run=129.3
+case=host_file runs=8 allocs_per_run=87.2 bytes_per_run=10497121.0 us_per_run=8115.3
+case=remote_file runs=8 allocs_per_run=2538.1 bytes_per_run=95482473.0 us_per_run=33536.3

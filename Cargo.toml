@@ -144,6 +144,7 @@ portmapper = { package = "portmapper-plus", path = "deps/portmapper/portmapper",
 rand = "0.10"
 ring = "0.17.14"
 rolling-file = "0.2.0"
+scopeguard = "1.2.0"
 # Pinned forks, published by `release-sdk.yml` as quinn-plus (with
 # quinn-proto-plus and quinn-udp-plus) and rcgen-plus, under the crate names
 # the code imports. Bump a fork's version whenever its pinned source changes:

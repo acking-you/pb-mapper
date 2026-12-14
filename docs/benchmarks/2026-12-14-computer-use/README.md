@@ -104,6 +104,15 @@ The host returns a typed snapshot. Network calls reuse the header buffer
 and borrow request strings. The bytes allocated during remote file transfers
 remained similar. The loopback measurements do not predict internet throughput.
 
+The [first-write rollback comparison](exchange-reservation.txt) uses the
+same setup, with the two builds taking turns going first in seven pairs.
+The baseline used the exchange code from `c3ebed94`. The revised build
+releases the reservation if the first write fails or is cancelled. The
+median host file round trip took 8.105 ms before and 8.115 ms after, with
+87.2 allocations in both builds. The remote median was 32.024 ms before
+and 32.670 ms after. Remote times ranged from 30.475 to 33.289 ms before
+and 29.371 to 33.536 ms after. These runs show overlapping timings.
+
 ## JavaScript upload memory, 2026-12-15
 
 On the same Apple M6 and macOS 27.0, a fresh client process sends a

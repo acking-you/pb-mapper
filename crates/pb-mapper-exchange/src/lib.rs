@@ -162,7 +162,7 @@ impl<C: Connector> Endpoint<C> {
 
     pub async fn snapshot(&self, since: Option<u64>) -> Result<Option<Snapshot>> {
         if let Self::Host(room) = self {
-            return room.snapshot(since).await;
+            return room.snapshot(since);
         }
         let (reply, data) = self.call(Request::List { since }, &[]).await?;
         match reply {

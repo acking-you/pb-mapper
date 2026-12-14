@@ -3828,6 +3828,7 @@ dependencies = [
  "pb-mapper-desktop-transport",
  "pb-mapper-exchange-proto",
  "ring",
+ "scopeguard",
  "serde",
  "serde_json",
  "tokio",

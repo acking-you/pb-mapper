@@ -92,7 +92,7 @@ impl Admission<'_> {
 
 pub struct Room {
     session: String,
-    state: Mutex<State>,
+    state: parking_lot::Mutex<State>,
     directory: PathBuf,
     cancel: CancellationToken,
     capacity: Semaphore,
@@ -109,7 +109,7 @@ impl Room {
         }
         Ok(Arc::new(Self {
             session: security::secret()?,
-            state: Mutex::default(),
+            state: parking_lot::Mutex::default(),
             directory: directory.to_owned(),
             capacity: Semaphore::new(4),
             cancel: CancellationToken::new(),
@@ -125,7 +125,7 @@ impl Room {
     }
     pub fn close(&self) {
         self.cancel.cancel();
-        if let Ok(mut state) = self.state.try_lock() {
+        if let Some(mut state) = self.state.try_lock() {
             *state = State::default();
         }
     }
@@ -133,8 +133,8 @@ impl Room {
         self.cancel.cancelled().await;
     }
 
-    pub(super) async fn snapshot(&self, since: Option<u64>) -> Result<Option<Snapshot>> {
-        let mut state = self.state.lock().await;
+    pub(super) fn snapshot(&self, since: Option<u64>) -> Result<Option<Snapshot>> {
+        let mut state = self.state.lock();
         if !self.active() {
             return Err(Refusal::Disabled.into());
         }
@@ -157,13 +157,12 @@ impl Room {
         }))
     }
 
-    async fn store<S: AsRef<str> + Into<String>>(
+    fn reserve<S: AsRef<str> + Into<String>>(
         &self,
+        state: &mut State,
         sender: Sender,
         upload: Upload<S>,
-        bytes: &[u8],
-    ) -> Result<Response> {
-        let mut state = self.state.lock().await;
+    ) -> Result<Arc<Blob>> {
         state.prune();
         let entry = match upload.id {
             Some(id) => state
@@ -225,22 +224,46 @@ impl Room {
                 state.entries.last_mut().ok_or(Error::Protocol)?
             }
         };
-        // Reserve only this upload. Metadata, chat and clipboard operations
-        // should never wait for the actual disk write.
-        let id = entry.file.id.clone();
-        let blob = entry.blob.clone();
-        let mut out = blob.handle.try_lock().map_err(|_| Refusal::Busy)?;
-        drop(state);
-        out.seek(io::SeekFrom::Start(upload.offset)).await?;
+        Ok(entry.blob.clone())
+    }
+
+    async fn store<S: AsRef<str> + Into<String>>(
+        &self,
+        sender: Sender,
+        upload: Upload<S>,
+        bytes: &[u8],
+    ) -> Result<Response> {
+        let first = upload.id.is_none();
+        let offset = upload.offset;
+        let blob;
+        let mut out = {
+            // Check the offset and claim the writer together. Only the file
+            // stays locked across I/O, so chat and other files can progress.
+            let mut state = self.state.lock();
+            blob = self.reserve(&mut state, sender, upload)?;
+            blob.handle.try_lock().map_err(|_| Refusal::Busy)?
+        };
+        // Until the first write succeeds the sender has no ID to abort.
+        // Roll back on error or cancellation, keeping later chunks resumable.
+        let rollback = scopeguard::guard((), |()| {
+            if first {
+                self.state
+                    .lock()
+                    .entries
+                    .retain(|e| !Arc::ptr_eq(&e.blob, &blob));
+            }
+        });
+        out.seek(io::SeekFrom::Start(offset)).await?;
         out.write_all(bytes).await?;
         out.flush().await?;
 
-        let mut state = self.state.lock().await;
+        let mut state = self.state.lock();
         let entry = state
             .entries
             .iter_mut()
-            .find(|e| e.file.id == id)
+            .find(|e| Arc::ptr_eq(&e.blob, &blob))
             .ok_or(Refusal::Conflict)?;
+        let id = entry.file.id.clone();
         let digest = entry.writing.as_mut().ok_or(Error::Protocol)?;
         digest.update(bytes);
         entry.offset += bytes.len() as u64;
@@ -254,12 +277,13 @@ impl Room {
         } else {
             None
         };
+        scopeguard::ScopeGuard::into_inner(rollback);
         Ok(Response::Stored { id, next, file })
     }
 
     async fn chunk(&self, id: &str, offset: u64, limit: u32) -> Result<(Response, Bytes)> {
         let (file, blob) = {
-            let state = self.state.lock().await;
+            let state = self.state.lock();
             let entry = state
                 .entries
                 .iter()
@@ -300,7 +324,7 @@ impl Room {
     ) -> Result<(Response, Bytes)> {
         let response = match request {
             Request::List { since } => {
-                let Some(snapshot) = self.snapshot(since).await? else {
+                let Some(snapshot) = self.snapshot(since)? else {
                     return Ok((Response::Unchanged, Bytes::new()));
                 };
                 let data = serde_json::to_vec(&snapshot).map_err(|_| Error::Protocol)?;
@@ -316,7 +340,7 @@ impl Room {
                 let text = std::str::from_utf8(bytes)
                     .map_err(|_| Refusal::Invalid)?
                     .to_owned();
-                let mut state = self.state.lock().await;
+                let mut state = self.state.lock();
                 state.revision += 1;
                 let seq = state.revision;
                 let message = Text { sender, text, seq };
@@ -330,7 +354,7 @@ impl Room {
             Request::Put(upload) => self.store(sender, upload, bytes).await?,
             Request::Abort { id } => {
                 // The continuation ID is never listed before completion.
-                let mut state = self.state.lock().await;
+                let mut state = self.state.lock();
                 state.entries.retain(|e| {
                     e.file.id != id.as_ref() || e.file.sender != sender || e.writing.is_none()
                 });

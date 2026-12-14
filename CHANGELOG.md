@@ -7,7 +7,7 @@ All notable changes to this project will be documented in this file.
 - On Android, switching from a smaller video stream to a full-screen screenshot now fills the picture instead of leaving black bands along the right and bottom edges.
 - On Android, pick multiple files with their original names, save a verified file directly to a folder or share it with another app. Each selected document is staged separately.
 - Android can receive clipboard text while you use another app. With sync on, send a copy back from the screen sharing notification or the Quick Settings tile. Your keyboard stays selected.
-- Local scripts can upload and download whole files with a single HTTP request in each direction. The gateway streams the bytes and checks SHA-256. Each upload has one action receipt.
+- Local scripts can upload and download whole files with a single HTTP request in each direction. The gateway streams the bytes and checks SHA-256. Each upload has one action receipt. A failed or cancelled first write releases its upload quota immediately.
 - Scrolling with an explicit screenshot ID stays on that screenshot's connection, including when using the current pointer. Provide both coordinates or omit both.
 - Agents can run short, ordered input sequences with one REST or MCP call, use directional swipes and Android navigation, and apply desktop shortcuts. Optional final screenshots and session-scoped receipts help check the outcome.
 - The app's Workbench lets you compose actions on a screenshot, run the same tools as an agent, follow live progress and stop a sequence. The REST example targets a device you select.
