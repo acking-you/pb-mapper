@@ -21,6 +21,9 @@
 //! the last, so it lands anywhere in the host's pointer cadence; the times
 //! include the 100 µs this thread polls the view at.
 //!
+//! Pass `--input-state` to compare reading the control state with polling the
+//! full status on a live viewer. The counts include concurrent video work.
+//!
 //! ```text
 //! cargo run --release -p pb-mapper-desktop --example host_send_bench
 //! ```
@@ -266,6 +269,23 @@ impl Tally {
     }
 }
 
+fn measure_read<T>(name: &str, mut read: impl FnMut() -> T) {
+    use std::hint::black_box;
+    const READS: u64 = 200_000;
+    let allocations = ALLOCATIONS.load(Ordering::Relaxed);
+    let bytes = ALLOCATED.load(Ordering::Relaxed);
+    let start = Instant::now();
+    for _ in 0..READS {
+        black_box(read());
+    }
+    let ns = start.elapsed().as_nanos() as f64 / READS as f64;
+    let allocations = ALLOCATIONS.load(Ordering::Relaxed) - allocations;
+    let bytes = ALLOCATED.load(Ordering::Relaxed) - bytes;
+    println!(
+        "case={name} reads={READS} ns_per_read={ns:.1} allocations={allocations} bytes={bytes}"
+    );
+}
+
 #[tokio::main(flavor = "multi_thread", worker_threads = 4)]
 async fn main() {
     let relay = Relay::start("host-send-bench").await;
@@ -325,6 +345,24 @@ async fn main() {
     // and the pace are in their steady state.
     tokio::time::sleep(Duration::from_secs(2)).await;
 
+    if std::env::args().any(|arg| arg == "--input-state") {
+        for n in 0..7 {
+            let full = || measure_read("status", || viewer.status());
+            let input = || measure_read("input_state", || viewer.input_state());
+            if n % 2 == 0 {
+                full();
+                input();
+            } else {
+                input();
+                full();
+            }
+        }
+        stop.store(true, Ordering::Release);
+        viewer.stop().await.unwrap();
+        renderer.join().unwrap();
+        host.stop().await.unwrap();
+        return;
+    }
     let start = Tally::now(&presented, &inputs);
     tokio::time::sleep(WINDOW).await;
     let end = Tally::now(&presented, &inputs);

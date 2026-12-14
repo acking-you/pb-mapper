@@ -4,6 +4,7 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- The Rust SDK offers `Viewer::input_state` for a quick check of control and frame freshness. Agent input uses the same checks without collecting playback statistics for each step.
 - On Android, switching from a smaller video stream to a full-screen screenshot now fills the picture instead of leaving black bands along the right and bottom edges.
 - On Android, pick multiple files with their original names, save a verified file directly to a folder or share it with another app. Each selected document is staged separately.
 - Android can receive clipboard text while you use another app. With sync on, send a copy back from the screen sharing notification or the Quick Settings tile. Your keyboard stays selected.

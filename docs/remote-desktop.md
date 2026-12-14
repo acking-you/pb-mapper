@@ -1564,6 +1564,12 @@ does not require Flutter or a POCOX runtime.
   Permission revisions, desktop transitions and capture failures invalidate old
   input. Transport receipts, probes, cursor traffic and network heartbeats never
   grant or renew it.
+- `Viewer::input_state` reads control, access, generation, frame freshness
+  and keyboard support without collecting video statistics. To check a
+  screenshot's target, call `Viewer::matches_target` with its display,
+  desktop kind and access revision. Check the generation separately.
+  Both reads are local observations. The viewer and host still validate
+  each input when it is submitted.
 - `Viewer::status` returns a `ViewerStatus` (state and reason, control,
   freshness, video, decoder and the statistics below), and `Viewer::view` an
   allocation-free per-frame snapshot (generation, presented frame, cursor,

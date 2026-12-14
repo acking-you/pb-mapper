@@ -116,7 +116,7 @@ impl Driver {
             Source::Desktop { link, .. } => Ok(self
                 .live_desktop(&link)?
                 .viewer
-                .status()
+                .input_state()
                 .host_os
                 .map(|os| os.capability().trim_start_matches("os_").to_owned())),
             Source::Native { session, .. } => {

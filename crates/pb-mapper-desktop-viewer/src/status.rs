@@ -96,6 +96,23 @@ impl From<StopReason> for ViewerReason {
     }
 }
 
+/// Local input readiness. Reading this never collects video statistics or
+/// copies display names, notices, capabilities or the operator roster.
+/// A snapshot cannot grant control. The viewer validates each submission.
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub struct ViewerInputState {
+    pub state: ViewerState,
+    pub reason: Option<ViewerReason>,
+    pub generation: u64,
+    pub access: Option<pb_mapper_desktop_proto::access::Access>,
+    pub controlling: bool,
+    pub control_allowed: bool,
+    pub fresh: bool,
+    pub host_os: Option<HostOs>,
+    pub physical_keys: bool,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct ViewerStatus {
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -506,7 +506,8 @@ impl Driver {
     fn check_grant(&self) -> Result<(), Failure> {
         if !self.inner.revoked.load(Ordering::Acquire)
             && self.state().link.as_ref().is_some_and(|link| {
-                link.viewer.status().reason == Some(pb_mapper_desktop_viewer::ViewerReason::Revoked)
+                link.viewer.input_state().reason
+                    == Some(pb_mapper_desktop_viewer::ViewerReason::Revoked)
             })
         {
             self.revoke();
@@ -678,9 +679,9 @@ impl Driver {
     fn phone_screen_only(&self) -> bool {
         self.implied
             && self.state().link.as_ref().is_some_and(|link| {
-                link.alive()
-                    && link.viewer.status().host_os
-                        == Some(pb_mapper_desktop_proto::protocol::HostOs::Android)
+                let input = link.viewer.input_state();
+                input.state != pb_mapper_desktop_viewer::ViewerState::Stopped
+                    && input.host_os == Some(pb_mapper_desktop_proto::protocol::HostOs::Android)
             })
     }
 

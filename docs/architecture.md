@@ -835,6 +835,10 @@ Nothing in the SDK crates knows it exists.
       row; a 5 s stall; one H.265 → H.264 fallback) and `Supervisor`, which
       connects, waits on each viewer and keeps the control choice and preset.
       The app keeps its own Dart policy; this serves SDK integrators
+    - `Viewer::input_state` gives the agent a copy of the control state
+      and the current presentation's freshness. The full `ViewerStatus`
+      uses the same fields. `Viewer::matches_target` compares the display,
+      desktop and access revision while the state is locked.
     - `mapping.rs`: `DesktopView::display_point`, `Input::text_chunks`
   - **`pb-mapper-desktop/`**: Every item of the host, the viewer and the
     protocol at the path it always had, the `pb-mapper-desktop-helper` binary

@@ -191,7 +191,7 @@ impl DesktopLink {
         while started.elapsed() < Duration::from_secs(5)
             && lock(&link.latest).is_none()
             && matches!(
-                link.viewer.status().state,
+                link.viewer.input_state().state,
                 ViewerState::Connecting | ViewerState::Streaming
             )
         {
@@ -201,7 +201,7 @@ impl DesktopLink {
     }
 
     pub fn alive(&self) -> bool {
-        self.viewer.status().state != ViewerState::Stopped
+        self.viewer.input_state().state != ViewerState::Stopped
     }
 
     /// What the session says of itself, for status.
@@ -311,10 +311,9 @@ impl DesktopLink {
 
     /// Whether the screen still shows what `shown` did.
     fn showing(&self, shown: &Shown) -> Result<(), Failure> {
-        let status = self.viewer.status();
-        if status.display == shown.display
-            && status.desktop == shown.desktop
-            && status.access.map(|a| a.revision) == shown.revision
+        if self
+            .viewer
+            .matches_target(shown.display.as_ref(), shown.desktop, shown.revision)
         {
             Ok(())
         } else {
@@ -323,7 +322,7 @@ impl DesktopLink {
     }
 
     async fn control(&self) -> Result<(), Failure> {
-        let status = self.viewer.status();
+        let status = self.viewer.input_state();
         if status
             .access
             .is_some_and(|a| a.collaboration.is_some() && !a.controls())
@@ -348,7 +347,7 @@ impl DesktopLink {
             .map_err(|e| Failure::failed(format!("cannot ask for control: {e}")))?;
         let asked = Instant::now();
         while asked.elapsed() < Duration::from_secs(5) {
-            let status = self.viewer.status();
+            let status = self.viewer.input_state();
             if status.controlling {
                 return Ok(());
             }
@@ -377,7 +376,7 @@ impl DesktopLink {
         make: impl FnOnce(&DesktopView) -> Result<Vec<Input>, Failure>,
     ) -> Result<(), Failure> {
         let mut transition = self.transition.lock().await;
-        let before = self.viewer.status();
+        let before = self.viewer.input_state();
         if !before.controlling {
             *transition = None;
         }
@@ -391,7 +390,7 @@ impl DesktopLink {
         }
         let revision = before.access.map(|a| a.revision);
         self.control().await?;
-        let granted = self.viewer.status();
+        let granted = self.viewer.input_state();
         let generation = granted.generation;
         if generation != before.generation
             && (before.controlling || generation != before.generation.wrapping_add(1))
@@ -406,7 +405,7 @@ impl DesktopLink {
         }
         let view = self.viewer.view();
         if view.generation != generation
-            || self.viewer.status().access.map(|a| a.revision) != revision
+            || self.viewer.input_state().access.map(|a| a.revision) != revision
         {
             return Err(changed());
         }
@@ -415,7 +414,7 @@ impl DesktopLink {
         }
         let inputs = make(&view)?;
         for (index, batch) in inputs.chunks(BATCH).enumerate() {
-            let status = self.viewer.status();
+            let status = self.viewer.input_state();
             let result = if status.generation != generation
                 || status.access.map(|a| a.revision) != revision
             {
@@ -554,7 +553,7 @@ impl DesktopLink {
     }
 
     pub(crate) async fn chord(&self, shown: Option<&Shown>, chord: &str) -> Result<(), Failure> {
-        let status = self.viewer.status();
+        let status = self.viewer.input_state();
         let mac = status.host_os == Some(HostOs::Macos);
         // Match the host's Android key bindings on both input paths.
         let chord = match (status.host_os, chord) {
@@ -564,8 +563,7 @@ impl DesktopLink {
             _ => chord,
         };
         let chord = Chord::parse(chord, mac).map_err(|e| Failure::invalid(e.to_string()))?;
-        let physical = status.capabilities.iter().any(|c| c == "physical_keys");
-        let inputs = if physical {
+        let inputs = if status.physical_keys {
             press_all(&physical_keys(chord), |usage, down| Input::PhysicalKey {
                 usage,
                 down,

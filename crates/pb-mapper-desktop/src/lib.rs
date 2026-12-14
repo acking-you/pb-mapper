@@ -37,6 +37,7 @@ pub use pb_mapper_desktop_viewer::{
     AttachError, ConnectError, ConnectStage, DecoderInfo, DecoderState, Decoders, DesktopConnector,
     DesktopExchange, DesktopView, DisplaySwitchError, InputError, IntervalStats, NoticeInfo,
     PresentedInfo, Pull, UnlockError, VideoConsumer, VideoInfo, VideoSink, VideoUnit, Viewer,
-    ViewerConfig, ViewerLink, ViewerReason, ViewerState, ViewerStats, ViewerStatus, supervisor,
+    ViewerConfig, ViewerInputState, ViewerLink, ViewerReason, ViewerState, ViewerStats,
+    ViewerStatus, supervisor,
 };
 pub use pb_mapper_exchange as exchange;

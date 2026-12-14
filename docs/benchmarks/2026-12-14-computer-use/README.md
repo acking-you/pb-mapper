@@ -215,3 +215,34 @@ The four-entry ring stores its slots inline, including the controller's
 cached element bounds. This increases idle storage. Screenshot history
 keeps its growable backing store because six empty capture slots alone
 would reserve another 1,248 bytes per controller on this target.
+
+## Viewer input checks, 2026-12-15
+
+Apple M6, arm64 macOS 27.0, Rust 1.99.1 in release mode. The synthetic
+H.264 desktop described above runs through a loopback relay. After a
+presentation under control, wait two seconds for the video to settle and
+alternate the order of the two reads over seven pairs.
+
+```sh
+cargo run --release --locked -p pb-mapper-desktop --example host_send_bench -- --input-state
+```
+
+[Raw measurements](input-state.txt) report process-wide allocation counts
+and mean read times with the counting allocator enabled. Background video
+and relay allocations can fall in either window. Each row below gives the
+median of seven windows of 200,000 reads each.
+
+| Call | ns/read | Allocations per window |
+| --- | ---: | ---: |
+| `Viewer::status` | 489.2 | 3,000,112 |
+| `Viewer::input_state` | 23.4 | 0 |
+
+For the controller measurement, use the first desktop capture from
+`a_secure_desktop_falls_back_to_the_remote_desktop` in the computer-agent
+integration suite. Warm up `Driver::capture_size` 100 times and time 100,000
+calls with the same ID, passing the ID and result to `black_box`. A fresh
+process starts the synthetic session for each run. Across seven alternating
+pairs with the default allocator, the median cost fell from 697 ns on
+[0cec2211](https://github.com/acking-you/pb-mapper/commit/0cec221170021cabf9bf27f2d3cd2a1c29ff11b0)
+to 159 ns with the lightweight revocation check. These are local reads.
+They exclude capturing the screen and transmitting an input.
