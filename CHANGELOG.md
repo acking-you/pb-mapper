@@ -2,6 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+- Keep the message field and Send button above the phone keyboard, including in landscape. Tap the down arrow to return to files and clipboard controls without losing your draft.
+
 ## [0.21.0] - 2026-12-15
 
 - Use the app's Workbench to compose actions on a screenshot, run the same tools as an agent, follow progress and stop a sequence. Copy a REST example for the selected device.
