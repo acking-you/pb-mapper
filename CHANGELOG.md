@@ -2,13 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
-
-- On macOS, a command timeout or cancelled job can now finish cleanly while the system reaps an exited process. A permission error alone never confirms cleanup.
-
 ## [0.21.1] - 2026-12-15
 
 - Keep the message field and Send button above the phone keyboard, including in landscape. Tap the down arrow to return to files and clipboard controls without losing your draft.
+- On macOS, avoid reporting a cleanup failure when a timed-out command or cancelled job has exited and the system is still reaping its processes. A permission error alone never confirms cleanup.
+- Agent commands now drain input and output in the same task. Large output drops excess bytes before growing the buffer and preserves the original truncation markers and read offsets.
+
+[Remote control guide](https://github.com/acking-you/pb-mapper/blob/v0.21.1/docs/agent-remote-control.md) · [中文指南](https://github.com/acking-you/pb-mapper/blob/v0.21.1/docs/agent-remote-control.zh-CN.md)
 
 ## [0.21.0] - 2026-12-15
 

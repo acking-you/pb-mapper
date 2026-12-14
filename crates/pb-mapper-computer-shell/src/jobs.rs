@@ -3,7 +3,7 @@
 //! addressed by absolute offsets, so a reader that falls behind learns what
 //! it missed instead of reading it twice.
 
-use crate::exec::{Stop, Tree, command, on_exit, spawn_failure, supervise};
+use crate::exec::{Stop, Tree, command, keep_tail, on_exit, spawn_failure, supervise};
 use parking_lot::Mutex;
 use pb_mapper_computer_proto::{
     Failure, FailureKind, JobInfo, JobOutputReply, JobOutputRequest, SpawnReply, SpawnRequest,
@@ -62,12 +62,7 @@ impl Ring {
         self.start + self.data.len() as u64
     }
     pub fn push(&mut self, bytes: &[u8]) {
-        self.data.extend(bytes);
-        let excess = self.data.len().saturating_sub(self.capacity);
-        if excess > 0 {
-            self.data.drain(..excess);
-            self.start += excess as u64;
-        }
+        self.start += keep_tail(&mut self.data, bytes, self.capacity);
     }
     /// Up to `max` bytes from `offset`, or from the oldest kept, cut at a
     /// character boundary: where they start, and them.
@@ -237,7 +232,8 @@ impl Jobs {
             job: request.job,
             offset,
             next: offset + bytes.len() as u64,
-            data: String::from_utf8_lossy(&bytes).into_owned(),
+            data: String::from_utf8(bytes)
+                .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()),
             running: shared.running,
             exit_code: shared.exit_code,
         })

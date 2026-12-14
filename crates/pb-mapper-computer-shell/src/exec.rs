@@ -11,6 +11,7 @@ use pb_mapper_computer_proto::{
     MAX_EXEC_TIMEOUT_MS, MAX_OUTPUT, Shell,
 };
 use std::collections::{BTreeMap, VecDeque};
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -129,8 +130,19 @@ fn cmd(_: &str) -> Result<Command, Failure> {
     ))
 }
 
+/// Discard bytes before extending the queue so a full output buffer
+/// never grows just to accommodate the next read.
+pub(crate) fn keep_tail(queue: &mut VecDeque<u8>, bytes: &[u8], limit: usize) -> u64 {
+    let skip = bytes.len().saturating_sub(limit);
+    let bytes = &bytes[skip..];
+    let evict = queue.len().saturating_sub(limit - bytes.len());
+    queue.drain(..evict);
+    queue.extend(bytes);
+    (skip + evict) as u64
+}
+
 /// The start and the end of a stream, at most `limit` bytes in all.
-pub(crate) struct Capture {
+struct Capture {
     head_limit: usize,
     tail_limit: usize,
     head: Vec<u8>,
@@ -157,12 +169,7 @@ impl Capture {
             self.head.extend_from_slice(first);
             bytes = rest;
         }
-        self.tail.extend(bytes);
-        let excess = self.tail.len().saturating_sub(self.tail_limit);
-        if excess > 0 {
-            self.tail.drain(..excess);
-            self.dropped += excess as u64;
-        }
+        self.dropped += keep_tail(&mut self.tail, bytes, self.tail_limit);
     }
 
     /// The text kept, with a marker where the middle went, and how many
@@ -170,45 +177,45 @@ impl Capture {
     /// decode as one; otherwise each end keeps whole characters. Control
     /// characters but tab and line breaks show as U+FFFD, which no encoding
     /// of the reply widens past three bytes.
-    pub fn finish(self) -> (String, u64) {
-        let (front, back) = self.tail.as_slices();
-        if self.dropped == 0 {
-            let whole = [self.head.as_slice(), front, back].concat();
-            return (printable(&whole), 0);
-        }
+    pub fn finish(mut self) -> (String, u64) {
         let mut head = self.head;
+        let tail = self.tail.make_contiguous();
+        let mut text = String::new();
+        if self.dropped == 0 {
+            head.extend_from_slice(tail);
+            append_printable(&mut text, &head);
+            return (text, 0);
+        }
         if let Err(error) = std::str::from_utf8(&head)
             && error.error_len().is_none()
         {
             head.truncate(error.valid_up_to());
         }
-        let tail = [front, back].concat();
         // Continuation bytes of a character the cut began.
         let skip = tail
             .iter()
             .take(3)
             .take_while(|&&b| b & 0xc0 == 0x80)
             .count();
-        let mut text = printable(&head);
-        text.push_str(&format!("\n…[{} bytes omitted]…\n", self.dropped));
-        text.push_str(&printable(tail.get(skip..).unwrap_or_default()));
+        append_printable(&mut text, &head);
+        let _ = write!(text, "\n…[{} bytes omitted]…\n", self.dropped);
+        append_printable(&mut text, &tail[skip..]);
         (text, self.dropped)
     }
 }
 
 /// `bytes` as text a reply can carry: invalid UTF-8 and control characters
 /// but tab and line breaks become U+FFFD.
-fn printable(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes)
-        .chars()
-        .map(|c| {
-            if c.is_control() && !matches!(c, '\n' | '\r' | '\t') {
-                '\u{fffd}'
-            } else {
-                c
-            }
-        })
-        .collect()
+fn append_printable(text: &mut String, bytes: &[u8]) {
+    let clean = String::from_utf8_lossy(bytes);
+    text.reserve(clean.len());
+    text.extend(clean.chars().map(|c| {
+        if c.is_control() && !matches!(c, '\n' | '\r' | '\t') {
+            '\u{fffd}'
+        } else {
+            c
+        }
+    }));
 }
 
 pub(crate) enum Stop {
