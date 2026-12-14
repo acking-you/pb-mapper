@@ -103,7 +103,7 @@ printf '%s  %s\n' "$(printf '%s' "$sent" | jq -er '.result.file.sha256')" "$dest
 printf '%s\n' "$dest"
 ```
 
-- 上传用 `PUT /v1/computers/{id}/files/{name}`，文件名按一个 URL 路径段编码。`curl` 读取本地文件并提供必要的 `Content-Length`。无需 Base64，每个文件只有一条操作回执。可带 `Pb-Mapper-Action-Id` 和已建立的 `Pb-Mapper-Session-Id` 供后续查询。
+- 上传用 `PUT /v1/computers/{id}/files/{name}`，文件名按一个 URL 路径段编码。`curl` 会为本地文件提供 `Content-Length`。使用 HTTP 分块上传时，通过 `Pb-Mapper-File-Size` 声明准确字节数。网关核对长度后才会共享文件。无需 Base64，每个文件只有一条操作回执。可带 `Pb-Mapper-Action-Id` 和已建立的 `Pb-Mapper-Session-Id` 供后续查询。
 - 下载用 `GET /v1/computers/{id}/files/{file_id}`。文件编号也可由 `exchange_status` 获取。成功响应是原始字节，包含 `Content-Length`、`Pb-Mapper-Sha256` 和 `Pb-Mapper-File`（Base64 编码的 JSON 元数据）。下载失败时丢弃不完整文件。
 - 两个方向都可用 `Pb-Mapper-Exchange-Session` 固定 `snapshot.session`。网关按块读取，沿用本次共享的总配额。`max_body` 限制缓冲的 JSON 请求。MCP 继续使用下方的分块工具。
 

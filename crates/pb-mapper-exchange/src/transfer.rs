@@ -173,7 +173,7 @@ impl Endpoint {
             .await
     }
 
-    /// Stream exactly the declared size from the caller. Only one file
+    /// Stream a finite source of exactly the declared size. Only one file
     /// block is buffered. Cancelling aborts any acknowledged partial upload.
     pub async fn send_reader(
         &self,
@@ -201,6 +201,11 @@ impl Endpoint {
             let length = (size - upload.offset).min(data.len() as u64) as usize;
             let bytes = &mut data[..length];
             source.read_exact(bytes).await?;
+            // A chunked HTTP stream has no transport-level length check.
+            // Confirm EOF before the host can publish even an empty file.
+            if upload.offset + length as u64 == size && source.read(&mut [0]).await? != 0 {
+                return Err(Refusal::Invalid.into());
+            }
             context.update(bytes);
             let (id, next, file) = self.put(upload.clone(), bytes).await?;
             if file.is_none() && partial.id.is_none() {

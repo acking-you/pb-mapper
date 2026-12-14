@@ -31,13 +31,14 @@ function segment(value) {
   return encodeURIComponent(value);
 }
 
-// Write callbacks provide backpressure and protect the reused buffer.
+// Use a separate buffer for each write. Bun's node:http can retain a
+// view of the chunk beyond the write callback.
 // Progress refreshes the inactivity deadline, even for multi-gigabyte files.
 async function writeUpload(request, { source, digest, size }, deadline) {
-  const buffer = Buffer.alloc(Math.min(size, chunk));
   let offset = 0;
   while (offset < size && !request.destroyed) {
-    const { bytesRead } = await source.read(buffer, 0, Math.min(buffer.length, size - offset), offset);
+    const buffer = Buffer.allocUnsafe(Math.min(chunk, size - offset));
+    const { bytesRead } = await source.read(buffer, 0, buffer.length, offset);
     if (!bytesRead) throw new ComputerError("changed", "The file changed during upload");
     const data = buffer.subarray(0, bytesRead);
     digest.update(data);
@@ -273,7 +274,10 @@ class ComputerClient {
       headers["pb-mapper-exchange-session"] = transfer.session;
     }
     if (transfer?.source) {
+      // Some Bun versions replace Content-Length with chunked framing
+      // when streaming through node:http. Retain the exact file size.
       headers["content-length"] = transfer.size;
+      headers["pb-mapper-file-size"] = transfer.size;
       headers["content-type"] = "application/octet-stream";
       headers["pb-mapper-action-id"] = transfer.action;
     }

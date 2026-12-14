@@ -93,9 +93,20 @@ async fn handle(
         .for_caller(transfer.caller);
     let session = header(&request, EXCHANGE)?.map(str::to_owned);
     if request.method() == Method::PUT {
-        let size = header(&request, CONTENT_LENGTH.as_str())?
+        // A streaming HTTP client may switch to chunked transfer even
+        // when it knows the file size. Either way the quota is fixed
+        // before reserving an action or consuming any bytes.
+        let length = header(&request, CONTENT_LENGTH.as_str())?;
+        let declared = header(&request, "pb-mapper-file-size")?;
+        if let (Some(length), Some(declared)) = (length, declared)
+            && length != declared
+        {
+            return Err(Failure::invalid("conflicting file sizes"));
+        }
+        let size = length
+            .or(declared)
             .and_then(|s| s.parse::<u64>().ok())
-            .ok_or_else(|| Failure::invalid("supply a Content-Length for the file"))?;
+            .ok_or_else(|| Failure::invalid("supply Content-Length or Pb-Mapper-File-Size"))?;
         if size > pb_mapper_exchange::MAX_TOTAL {
             return Ok(refusal(
                 StatusCode::PAYLOAD_TOO_LARGE,
@@ -125,7 +136,8 @@ async fn handle(
                 }
             }
         });
-        let reader = StreamReader::new(Box::pin(frames));
+        tokio::pin!(frames);
+        let reader = StreamReader::new(frames);
         return Ok(tool_response(
             send_stream(
                 &driver,

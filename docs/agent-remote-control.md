@@ -103,7 +103,7 @@ printf '%s  %s\n' "$(printf '%s' "$sent" | jq -er '.result.file.sha256')" "$dest
 printf '%s\n' "$dest"
 ```
 
-- Upload with `PUT /v1/computers/{id}/files/{name}`. Percent-encode the filename as one URL segment. `curl` reads a local file and supplies the required `Content-Length`. A file takes one action receipt and no Base64 conversion. Supply `Pb-Mapper-Action-Id` and an existing `Pb-Mapper-Session-Id` to query the receipt later.
+- Upload with `PUT /v1/computers/{id}/files/{name}`. Percent-encode the filename as one URL segment. `curl` supplies `Content-Length` for a local file. For chunked HTTP uploads, send the exact byte count in `Pb-Mapper-File-Size`. The gateway checks the length before publishing the file. A file takes one action receipt and no Base64 conversion. Supply `Pb-Mapper-Action-Id` and an existing `Pb-Mapper-Session-Id` to query the receipt later.
 - Download with `GET /v1/computers/{id}/files/{file_id}`. File IDs are also listed by `exchange_status`. Success returns the raw file with `Content-Length`, `Pb-Mapper-Sha256` and `Pb-Mapper-File` (Base64-encoded JSON metadata). Discard a partial file on failure.
 - Pin either request to `snapshot.session` with `Pb-Mapper-Exchange-Session`. The gateway streams bounded blocks under the exchange quota. `max_body` limits buffered JSON requests. MCP uses the chunk tools below.
 
