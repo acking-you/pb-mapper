@@ -3,7 +3,10 @@
 use super::CtlError;
 use crate::handle::PbMapperHandle;
 use parking_lot::Mutex;
-use pb_mapper::desktop::exchange::{Endpoint, Error, Refusal};
+use pb_mapper::desktop::{
+    DesktopExchange,
+    exchange::{Connector, Endpoint, Error, Refusal},
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
@@ -86,49 +89,28 @@ fn failure(e: Error) -> CtlError {
     }
 }
 
-async fn endpoint(
-    handle: &PbMapperHandle,
-    host: bool,
-    computer: Option<&str>,
-    session: Option<&str>,
-) -> Result<Endpoint, CtlError> {
-    let state = &handle.desktop;
-    let endpoint = if let Some(id) = computer {
-        if host || id.is_empty() {
-            return Err(CtlError::invalid_argument("choose one exchange target"));
-        }
-        #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
-        {
-            Some(crate::computer_use::sharing_endpoint(handle, id, session.is_none()).await?)
-        }
-        #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
-        return Err(CtlError::unsupported(
-            "the agent workbench runs on a computer",
-        ));
-    } else if host {
-        state
-            .host
-            .lock()
-            .await
-            .host
-            .as_ref()
-            .and_then(|host| host.exchange())
-            .map(Endpoint::Host)
-    } else {
-        state.viewer().and_then(|viewer| viewer.exchange())
-    }
-    .ok_or_else(|| CtlError::not_found("sharing is not active"))?;
-    match session {
-        Some(id) => endpoint.in_session(id).map_err(failure),
-        None => Ok(endpoint),
-    }
+/// Resolve the selected device once. The same operations then run with
+/// the concrete desktop or agent connector, including across chunks.
+enum Action {
+    Snapshot(Option<u64>),
+    Publish {
+        clipboard: bool,
+        text: String,
+    },
+    Ssh,
+    Transfer {
+        transfer: String,
+        path: PathBuf,
+        name: Option<String>,
+        id: Option<String>,
+    },
 }
 
 pub(super) async fn call(handle: &PbMapperHandle, request: Value) -> Result<Value, CtlError> {
     let state = &handle.desktop;
     let request: Request = serde_json::from_value(request)
         .map_err(|_| CtlError::invalid_argument("invalid sharing request"))?;
-    match request {
+    let (host, computer, session, action) = match request {
         Request::Enable { directory, ssh } => {
             let room = {
                 let slot = state.host.lock().await;
@@ -138,8 +120,11 @@ pub(super) async fn call(handle: &PbMapperHandle, request: Value) -> Result<Valu
                     .ok_or_else(|| CtlError::not_found("start this app's desktop host first"))?;
                 host.enable_exchange(&directory, ssh).map_err(failure)?
             };
-            let snapshot = Endpoint::Host(room).snapshot(None).await.map_err(failure)?;
-            Ok(json!({"snapshot":snapshot}))
+            let snapshot = DesktopExchange::Host(room)
+                .snapshot(None)
+                .await
+                .map_err(failure)?;
+            return Ok(json!({"snapshot":snapshot}));
         }
         Request::Disable { session } => {
             let slot = state.host.lock().await;
@@ -148,39 +133,7 @@ pub(super) async fn call(handle: &PbMapperHandle, request: Value) -> Result<Valu
             {
                 host.disable_exchange();
             }
-            Ok(json!({}))
-        }
-        Request::Snapshot {
-            host,
-            computer,
-            session,
-            since,
-        } => {
-            let target = endpoint(handle, host, computer.as_deref(), session.as_deref()).await?;
-            let snapshot = target.snapshot(since).await.map_err(failure)?;
-            Ok(json!({"snapshot":snapshot}))
-        }
-        Request::Publish {
-            host,
-            computer,
-            session,
-            clipboard,
-            text,
-        } => {
-            let seq = endpoint(handle, host, computer.as_deref(), Some(&session))
-                .await?
-                .publish(clipboard, &text)
-                .await
-                .map_err(failure)?;
-            Ok(json!({"seq":seq}))
-        }
-        Request::Ssh { session, computer } => {
-            let tunnel = endpoint(handle, false, computer.as_deref(), Some(&session))
-                .await?
-                .open_ssh()
-                .await
-                .map_err(failure)?;
-            Ok(json!(tunnel))
+            return Ok(json!({}));
         }
         Request::Progress { transfer } => {
             let task = state.transfers.0.lock().get(&transfer).cloned();
@@ -188,14 +141,33 @@ pub(super) async fn call(handle: &PbMapperHandle, request: Value) -> Result<Valu
                 .as_ref()
                 .map(|task| *task.bytes.lock())
                 .unwrap_or_default();
-            Ok(json!({"done":done,"total":total,"active":task.is_some()}))
+            return Ok(json!({"done":done,"total":total,"active":task.is_some()}));
         }
         Request::Cancel { transfer } => {
             if let Some(task) = state.transfers.0.lock().get(&transfer) {
                 task.cancel.cancel();
             }
-            Ok(json!({}))
+            return Ok(json!({}));
         }
+        Request::Snapshot {
+            host,
+            computer,
+            session,
+            since,
+        } => (host, computer, session, Action::Snapshot(since)),
+        Request::Publish {
+            host,
+            computer,
+            session,
+            clipboard,
+            text,
+        } => (
+            host,
+            computer,
+            Some(session),
+            Action::Publish { clipboard, text },
+        ),
+        Request::Ssh { session, computer } => (false, computer, Some(session), Action::Ssh),
         Request::Transfer {
             host,
             computer,
@@ -204,17 +176,87 @@ pub(super) async fn call(handle: &PbMapperHandle, request: Value) -> Result<Valu
             path,
             name,
             id,
+        } => (
+            host,
+            computer,
+            Some(session),
+            Action::Transfer {
+                transfer,
+                path,
+                name,
+                id,
+            },
+        ),
+    };
+    if let Some(id) = computer {
+        if host || id.is_empty() {
+            return Err(CtlError::invalid_argument("choose one exchange target"));
+        }
+        #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+        {
+            let target =
+                crate::computer_use::sharing_endpoint(handle, &id, session.is_none()).await?;
+            return execute(&state.transfers, target, session.as_deref(), action).await;
+        }
+        #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+        return Err(CtlError::unsupported(
+            "the agent workbench runs on a computer",
+        ));
+    }
+    let target = if host {
+        state
+            .host
+            .lock()
+            .await
+            .host
+            .as_ref()
+            .and_then(|host| host.exchange())
+            .map(DesktopExchange::Host)
+    } else {
+        state.viewer().and_then(|viewer| viewer.exchange())
+    }
+    .ok_or_else(|| CtlError::not_found("sharing is not active"))?;
+    execute(&state.transfers, target, session.as_deref(), action).await
+}
+
+async fn execute<C: Connector>(
+    transfers: &Transfers,
+    target: Endpoint<C>,
+    session: Option<&str>,
+    action: Action,
+) -> Result<Value, CtlError> {
+    let target = match session {
+        Some(id) => target.in_session(id).map_err(failure)?,
+        None => target,
+    };
+    match action {
+        Action::Snapshot(since) => {
+            let snapshot = target.snapshot(since).await.map_err(failure)?;
+            Ok(json!({"snapshot":snapshot}))
+        }
+        Action::Publish { clipboard, text } => {
+            let seq = target.publish(clipboard, &text).await.map_err(failure)?;
+            Ok(json!({"seq":seq}))
+        }
+        Action::Ssh => {
+            let tunnel = target.open_ssh().await.map_err(failure)?;
+            Ok(json!(tunnel))
+        }
+        Action::Transfer {
+            transfer,
+            path,
+            name,
+            id,
         } => {
-            let target = endpoint(handle, host, computer.as_deref(), Some(&session)).await?;
             let progress = Arc::new(Progress::default());
             {
-                let mut active = state.transfers.0.lock();
+                let mut active = transfers.0.lock();
                 if active.len() >= 4 || active.contains_key(&transfer) {
                     return Err(CtlError::already_in_progress("file transfer busy"));
                 }
                 active.insert(transfer.clone(), progress.clone());
             }
-            let _running = Running(&state.transfers, transfer);
+            let _running = Running(transfers, transfer);
             let update = |done, total| *progress.bytes.lock() = (done, total);
             let transfer = async {
                 match (name, id) {

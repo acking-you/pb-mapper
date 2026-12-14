@@ -1,6 +1,6 @@
 use super::*;
 use pb_mapper_client::sdk::Connection;
-use std::{future::Future, pin::Pin, time::Instant};
+use std::time::Instant;
 use tokio::{net::TcpStream, sync::Mutex};
 use tokio_rustls::client::TlsStream;
 use tokio_util::sync::CancellationToken;
@@ -9,32 +9,39 @@ pub type Stream = TlsStream<TcpStream>;
 
 /// A pinned, authenticated connection already admitted to the exchange.
 pub struct Pipe {
-    pub stream: TlsStream<TcpStream>,
-    pub tunnel: Arc<Connection>,
+    pub(super) channel: Channel<Stream>,
+    _tunnel: Arc<Connection>,
 }
 
 impl Pipe {
+    pub fn new(stream: Stream, tunnel: Arc<Connection>) -> Self {
+        Self {
+            channel: Channel::new(stream),
+            _tunnel: tunnel,
+        }
+    }
+
     pub(super) async fn request(
         &mut self,
-        request: Request,
+        request: &Request<&str>,
         data: &[u8],
         session: Option<&str>,
     ) -> Result<(Response, Bytes)> {
-        let stream = &mut self.stream;
         let max = match request {
             Request::List { .. } => MAX_SNAPSHOT,
-            Request::Get { limit, .. } => limit as usize,
+            Request::Get { limit, .. } => *limit as usize,
             _ => 0,
         };
-        write_for(stream, request, data, session).await?;
-        let Record { header, bytes, .. } =
-            wire::read_header::<_, Record<Response>>(stream, Duration::from_secs(20))
-                .await?
-                .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
+        self.channel.write(request, data, session).await?;
+        let Record { header, bytes, .. } = self
+            .channel
+            .read::<Response>(Duration::from_secs(20))
+            .await?
+            .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
         if bytes as usize > max {
             return Err(Error::Protocol);
         }
-        let data = payload(stream, bytes).await?;
+        let data = self.channel.payload(bytes).await?;
         if let Response::Refused { reason } = header {
             return Err(reason.into());
         }
@@ -42,25 +49,25 @@ impl Pipe {
     }
 }
 
-type Connect = dyn Fn() -> Pin<Box<dyn Future<Output = Result<Pipe>> + Send>> + Send + Sync;
+/// The caller supplies the authenticated upgrade for its protocol.
+/// The future can borrow the invitation and is never boxed.
+pub trait Connector: Send + Sync + 'static {
+    fn connect(&self) -> impl Future<Output = Result<Pipe>> + Send;
+}
 
 /// Created lazily. A cancelled call drops its pipe rather than lending a
 /// half-read reply to another caller. Only SSH takes an independent pipe.
-pub struct Peer {
-    connect: Box<Connect>,
+pub struct Peer<C: Connector> {
+    connector: C,
     idle: Mutex<Option<(Pipe, Instant)>>,
     pub(super) cancel: CancellationToken,
     pub(super) ssh: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
-impl Peer {
-    pub fn new<F, Fut>(open: F) -> Arc<Self>
-    where
-        F: Fn() -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Pipe>> + Send + 'static,
-    {
+impl<C: Connector> Peer<C> {
+    pub fn new(connector: C) -> Arc<Self> {
         Arc::new(Self {
-            connect: Box::new(move || Box::pin(open())),
+            connector,
             idle: Mutex::new(None),
             cancel: CancellationToken::new(),
             ssh: parking_lot::Mutex::new(None),
@@ -81,14 +88,14 @@ impl Peer {
         tokio::select! {
             biased;
             () = self.cancel.cancelled() => Err(Refusal::Disabled.into()),
-            result = tokio::time::timeout(Duration::from_secs(30), (self.connect)()) =>
+            result = tokio::time::timeout(Duration::from_secs(30), self.connector.connect()) =>
                 result.map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?,
         }
     }
 
     pub(super) async fn call(
         &self,
-        request: Request,
+        request: &Request<&str>,
         data: &[u8],
         session: Option<&str>,
     ) -> Result<(Response, Bytes)> {
@@ -101,7 +108,7 @@ impl Peer {
 
     async fn send(
         &self,
-        request: Request,
+        request: &Request<&str>,
         data: &[u8],
         session: Option<&str>,
     ) -> Result<(Response, Bytes)> {
@@ -113,11 +120,8 @@ impl Peer {
         let read = matches!(request, Request::List { .. } | Request::Get { .. });
         // The host may have retired an idle pipe. Only reads on an old
         // connection can be repeated, keeping the original session pin.
-        let retry = (reused && read).then(|| request.clone());
         let mut result = pipe.request(request, data, session).await;
-        if let Some(request) = retry
-            && matches!(result, Err(Error::Io(_)))
-        {
+        if reused && read && matches!(result, Err(Error::Io(_))) {
             drop(pipe);
             pipe = self.open().await?;
             result = pipe.request(request, data, session).await;
@@ -132,7 +136,7 @@ impl Peer {
         result
     }
 }
-impl Drop for Peer {
+impl<C: Connector> Drop for Peer<C> {
     fn drop(&mut self) {
         self.close();
     }

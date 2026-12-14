@@ -75,3 +75,31 @@ Median peer cursor latency was 160 µs before and 163 µs after. The
 four workloads sustained the target frame rate in both runs. Active file
 transfer throughput and performance over a wide area network were outside
 this measurement.
+
+## Active exchange, 2026-12-15
+
+Measured on Apple M6, arm64 macOS 27.0 with Rust 1.99.1 in release mode.
+The benchmark warms each case once, then counts allocations and reallocations
+across the entire process. The remote path includes the loopback relay,
+authenticated TLS connection, temporary files and both endpoints. Video
+stays off. Each local snapshot contains 32 messages of 512 bytes each.
+Each file case uploads and downloads 8 MiB with SHA-256 verification.
+
+```sh
+cargo run --release --locked -p pb-mapper-desktop --example exchange_bench
+```
+
+The same harness ran three times in alternating order on the initial
+[PR implementation](exchange-before.txt) and [the revised implementation](exchange-after.txt).
+The table reports the median of the three per-run means.
+
+| Workload | Iterations per run | Allocations per operation before | After |
+| --- | ---: | ---: | ---: |
+| Host snapshot | 1,000 | 79.0 | 34.0 |
+| Unchanged remote snapshot | 256 | 21.0 | 10.0 |
+| Host file round trip | 8 | 126.2 | 87.2 |
+| Remote file round trip | 8 | 2,813.9 | 2,538.4 |
+
+The host returns a typed snapshot. Network calls reuse the header buffer
+and borrow request strings. The bytes allocated during remote file transfers
+remained similar. The loopback measurements do not predict internet throughput.

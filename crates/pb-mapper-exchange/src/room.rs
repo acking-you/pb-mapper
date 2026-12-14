@@ -133,13 +133,16 @@ impl Room {
         self.cancel.cancelled().await;
     }
 
-    async fn snapshot(&self, since: Option<u64>) -> Result<(Response, Bytes)> {
+    pub(super) async fn snapshot(&self, since: Option<u64>) -> Result<Option<Snapshot>> {
         let mut state = self.state.lock().await;
+        if !self.active() {
+            return Err(Refusal::Disabled.into());
+        }
         state.prune();
         if Some(state.revision) == since {
-            return Ok((Response::Unchanged, Bytes::new()));
+            return Ok(None);
         }
-        let snapshot = Snapshot {
+        Ok(Some(Snapshot {
             session: self.session.clone(),
             revision: state.revision,
             messages: state.messages.iter().cloned().collect(),
@@ -151,16 +154,15 @@ impl Room {
                 .collect(),
             clipboard: state.clipboard.clone(),
             ssh: self.ssh,
-        };
-        drop(state);
-        let data = serde_json::to_vec(&snapshot).map_err(|_| Error::Protocol)?;
-        if data.len() > MAX_SNAPSHOT {
-            return Err(Error::Protocol);
-        }
-        Ok((Response::Snapshot, data.into()))
+        }))
     }
 
-    async fn store(&self, sender: Sender, upload: Upload, bytes: &[u8]) -> Result<Response> {
+    async fn store<S: AsRef<str> + Into<String>>(
+        &self,
+        sender: Sender,
+        upload: Upload<S>,
+        bytes: &[u8],
+    ) -> Result<Response> {
         let mut state = self.state.lock().await;
         state.prune();
         let entry = match upload.id {
@@ -168,9 +170,9 @@ impl Room {
                 .entries
                 .iter_mut()
                 .find(|entry| {
-                    entry.file.id == id
+                    entry.file.id == id.as_ref()
                         && entry.file.sender == sender
-                        && entry.file.name == upload.name
+                        && entry.file.name == upload.name.as_ref()
                         && entry.file.size == upload.size
                         && entry.offset == upload.offset
                         && entry.writing.is_some()
@@ -189,7 +191,7 @@ impl Room {
                     .join(security::secret().map_err(|_| Refusal::Storage)?);
                 let file = File {
                     id,
-                    name: upload.name,
+                    name: upload.name.into(),
                     size: upload.size,
                     sender,
                     sha256: String::new(),
@@ -255,7 +257,7 @@ impl Room {
         Ok(Response::Stored { id, next, file })
     }
 
-    async fn chunk(&self, id: String, offset: u64, limit: u32) -> Result<(Response, Bytes)> {
+    async fn chunk(&self, id: &str, offset: u64, limit: u32) -> Result<(Response, Bytes)> {
         let (file, blob) = {
             let state = self.state.lock().await;
             let entry = state
@@ -277,15 +279,12 @@ impl Room {
         Ok((Response::Chunk { file, offset }, bytes.into()))
     }
 
-    pub(super) async fn handle(
+    pub(super) async fn handle<S: AsRef<str> + Into<String>>(
         &self,
         sender: Sender,
-        request: Request,
+        request: Request<S>,
         bytes: &[u8],
     ) -> Result<(Response, Bytes)> {
-        if !request.valid(bytes.len()) {
-            return Err(Refusal::Invalid.into());
-        }
         tokio::select! {
             biased;
             () = self.cancelled() => Err(Refusal::Disabled.into()),
@@ -293,15 +292,26 @@ impl Room {
         }
     }
 
-    async fn process(
+    async fn process<S: AsRef<str> + Into<String>>(
         &self,
         sender: Sender,
-        request: Request,
+        request: Request<S>,
         bytes: &[u8],
     ) -> Result<(Response, Bytes)> {
         let response = match request {
-            Request::List { since } => return self.snapshot(since).await,
-            Request::Get { id, offset, limit } => return self.chunk(id, offset, limit).await,
+            Request::List { since } => {
+                let Some(snapshot) = self.snapshot(since).await? else {
+                    return Ok((Response::Unchanged, Bytes::new()));
+                };
+                let data = serde_json::to_vec(&snapshot).map_err(|_| Error::Protocol)?;
+                if data.len() > MAX_SNAPSHOT {
+                    return Err(Error::Protocol);
+                }
+                return Ok((Response::Snapshot, data.into()));
+            }
+            Request::Get { id, offset, limit } => {
+                return self.chunk(id.as_ref(), offset, limit).await;
+            }
             Request::Message | Request::Clipboard => {
                 let text = std::str::from_utf8(bytes)
                     .map_err(|_| Refusal::Invalid)?
@@ -324,9 +334,9 @@ impl Room {
             Request::Abort { id } => {
                 // The continuation ID is never listed before completion.
                 let mut state = self.state.lock().await;
-                state
-                    .entries
-                    .retain(|e| e.file.id != id || e.file.sender != sender || e.writing.is_none());
+                state.entries.retain(|e| {
+                    e.file.id != id.as_ref() || e.file.sender != sender || e.writing.is_none()
+                });
                 Response::Aborted
             }
             Request::Ssh => return Err(Refusal::Invalid.into()),
@@ -349,29 +359,31 @@ impl Room {
         stream: &mut S,
         sender: Sender,
     ) -> Result<()> {
+        let mut channel = Channel::new(stream);
         while let Some(Record {
             header,
             bytes,
             session,
-        }) = wire::read_header::<_, Record<Request>>(stream, Duration::from_secs(75)).await?
+        }) = channel.read::<Request>(Duration::from_secs(75)).await?
         {
             if !header.valid(bytes as usize) {
                 return Err(Refusal::Invalid.into());
             }
-            let data = payload(stream, bytes).await?;
+            let data = channel.payload(bytes).await?;
             if session.is_some_and(|id| id != self.session) {
-                write(
-                    stream,
-                    Response::Refused {
-                        reason: Refusal::Conflict,
-                    },
-                    &[],
-                )
-                .await?;
+                channel
+                    .write(
+                        Response::Refused {
+                            reason: Refusal::Conflict,
+                        },
+                        &[],
+                        None,
+                    )
+                    .await?;
                 continue;
             }
             if matches!(header, Request::Ssh) {
-                return ssh::bridge(stream, self.ssh).await;
+                return ssh::bridge(&mut channel, self.ssh).await;
             }
             let (reply, data) = match self.handle(sender, header, &data).await {
                 Ok(answer) => answer,
@@ -383,7 +395,7 @@ impl Room {
                     (Response::Refused { reason }, Bytes::new())
                 }
             };
-            write(stream, reply, &data).await?;
+            channel.write(reply, &data, None).await?;
         }
         Ok(())
     }

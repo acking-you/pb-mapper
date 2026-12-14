@@ -6,7 +6,7 @@ mod ssh;
 mod transfer;
 
 pub use pb_mapper_exchange_proto::*;
-pub use peer::{Peer, Pipe, Stream};
+pub use peer::{Connector, Peer, Pipe, Stream};
 pub use room::{Admission, Room, Slot};
 pub use ssh::Tunnel;
 pub use transfer::Download;
@@ -66,50 +66,75 @@ impl From<Refusal> for Error {
 }
 pub type Result<T> = std::result::Result<T, Error>;
 
-async fn write<S: AsyncWrite + Unpin, H: serde::Serialize>(
-    stream: &mut S,
-    header: H,
-    data: &[u8],
-) -> Result<()> {
-    write_for(stream, header, data, None).await
+/// One scratch buffer per admitted stream. Header reads and writes are
+/// strictly alternating. File data stays outside this buffer.
+struct Channel<S> {
+    stream: S,
+    header: Vec<u8>,
 }
 
-async fn write_for<S: AsyncWrite + Unpin, H: serde::Serialize>(
-    stream: &mut S,
-    header: H,
-    data: &[u8],
-    session: Option<&str>,
-) -> Result<()> {
-    let bytes = u32::try_from(data.len()).map_err(|_| Error::Protocol)?;
-    wire::write_message(
-        stream,
-        &Record {
-            header,
-            bytes,
-            session: session.map(String::from),
-        },
-        (!data.is_empty()).then_some(data),
-    )
-    .await?;
-    Ok(())
-}
+impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
+    fn new(stream: S) -> Self {
+        Self {
+            stream,
+            header: Vec::new(),
+        }
+    }
 
-async fn payload<S: AsyncRead + Unpin>(stream: &mut S, bytes: u32) -> Result<Bytes> {
-    if bytes == 0 {
-        Ok(Bytes::new())
-    } else {
-        Ok(wire::read_payload_of(stream, bytes as usize).await?)
+    async fn read<H: serde::de::DeserializeOwned>(
+        &mut self,
+        wait: Duration,
+    ) -> Result<Option<Record<H>>> {
+        Ok(wire::read_header_with(&mut self.stream, &mut self.header, wait).await?)
+    }
+
+    async fn write<H: serde::Serialize>(
+        &mut self,
+        header: H,
+        data: &[u8],
+        session: Option<&str>,
+    ) -> Result<()> {
+        let bytes = u32::try_from(data.len()).map_err(|_| Error::Protocol)?;
+        wire::write_message_with(
+            &mut self.stream,
+            &mut self.header,
+            &Record {
+                header,
+                bytes,
+                session,
+            },
+            (!data.is_empty()).then_some(data),
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn payload(&mut self, bytes: u32) -> Result<Bytes> {
+        if bytes == 0 {
+            Ok(Bytes::new())
+        } else {
+            Ok(wire::read_payload_of(&mut self.stream, bytes as usize).await?)
+        }
     }
 }
 
-#[derive(Clone)]
-pub enum Endpoint {
+pub enum Endpoint<C: Connector> {
     Host(Arc<Room>),
-    Remote(Arc<Peer>),
-    Scoped(Arc<Peer>, String),
+    Remote(Arc<Peer<C>>),
+    Scoped(Arc<Peer<C>>, Arc<str>),
 }
 
-impl Endpoint {
+impl<C: Connector> Clone for Endpoint<C> {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Host(room) => Self::Host(room.clone()),
+            Self::Remote(peer) => Self::Remote(peer.clone()),
+            Self::Scoped(peer, id) => Self::Scoped(peer.clone(), id.clone()),
+        }
+    }
+}
+
+impl<C: Connector> Endpoint<C> {
     /// Pin subsequent work (notably automatic clipboard updates) to
     /// the same exchange, even if the network connection is replaced.
     pub fn in_session(self, id: &str) -> Result<Self> {
@@ -119,23 +144,26 @@ impl Endpoint {
         match self {
             Self::Host(ref room) if room.id() == id => Ok(self),
             Self::Remote(peer) => Ok(Self::Scoped(peer, id.into())),
-            Self::Scoped(_, ref current) if current == id => Ok(self),
+            Self::Scoped(_, ref current) if current.as_ref() == id => Ok(self),
             _ => Err(Refusal::Conflict.into()),
         }
     }
 
-    pub async fn call(&self, request: Request, data: &[u8]) -> Result<(Response, Bytes)> {
+    async fn call(&self, request: Request<&str>, data: &[u8]) -> Result<(Response, Bytes)> {
         if !request.valid(data.len()) || matches!(request, Request::Ssh) {
             return Err(Refusal::Invalid.into());
         }
         match self {
             Self::Host(room) => room.handle(Sender::Host, request, data).await,
-            Self::Remote(peer) => peer.call(request, data, None).await,
-            Self::Scoped(peer, id) => peer.call(request, data, Some(id)).await,
+            Self::Remote(peer) => peer.call(&request, data, None).await,
+            Self::Scoped(peer, id) => peer.call(&request, data, Some(id)).await,
         }
     }
 
     pub async fn snapshot(&self, since: Option<u64>) -> Result<Option<Snapshot>> {
+        if let Self::Host(room) = self {
+            return room.snapshot(since).await;
+        }
         let (reply, data) = self.call(Request::List { since }, &[]).await?;
         match reply {
             Response::Unchanged if since.is_some() => Ok(None),

@@ -246,11 +246,47 @@ pub struct Driver {
     implied: bool,
 }
 
+/// Reuse the driver's existing authenticated client. A peer never keeps
+/// the driver alive or owns a second connection pool.
+pub struct AgentConnector {
+    machine: std::sync::Weak<Machine>,
+    tier: Tier,
+}
+
+impl pb_mapper_exchange::Connector for AgentConnector {
+    async fn connect(&self) -> pb_mapper_exchange::Result<pb_mapper_exchange::Pipe> {
+        use pb_mapper_exchange::Refusal;
+        let machine = self.machine.upgrade().ok_or(Refusal::Disabled)?;
+        if machine.closed.load(Ordering::Acquire) || machine.revoked.load(Ordering::Acquire) {
+            return Err(Refusal::NoControl.into());
+        }
+        if self.tier == Tier::Native {
+            return machine
+                .remote
+                .as_ref()
+                .ok_or(Refusal::Disabled)?
+                .open_exchange()
+                .await;
+        }
+        pb_mapper_desktop_viewer::Viewer::open_exchange(
+            &machine.client,
+            machine
+                .desktop_invitation
+                .as_ref()
+                .ok_or(Refusal::Disabled)?,
+            machine.connect,
+        )
+        .await
+    }
+}
+
+pub type AgentExchange = pb_mapper_exchange::Endpoint<AgentConnector>;
+
 struct Machine {
     activity: crate::actions::ActivityLog,
     scripts: tokio::sync::RwLock<()>,
     stop_steps: tokio::sync::watch::Sender<u64>,
-    exchange: std::sync::OnceLock<Arc<pb_mapper_exchange::Peer>>,
+    exchange: std::sync::OnceLock<Arc<pb_mapper_exchange::Peer<AgentConnector>>>,
     reading: std::sync::atomic::AtomicUsize,
     ledger: Ledger,
     sessions: pb_mapper_computer_sessions::Sessions,
@@ -274,6 +310,16 @@ fn joined(native: &str, desktop: Failure) -> Failure {
             desktop.message
         ),
     )
+}
+
+impl Drop for Machine {
+    fn drop(&mut self) {
+        // A retained endpoint must not outlive the last driver, even if
+        // it has a warm pipe and would not call the connector again.
+        if let Some(peer) = self.exchange.get() {
+            peer.close();
+        }
+    }
 }
 
 impl Driver {

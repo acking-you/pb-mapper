@@ -100,6 +100,9 @@ pb-mapper/
 │   ├── pb-mapper-computer-host/     # The served machine: service, GUI thread
 │   ├── pb-mapper-computer-ocr/      # Text recognition (Vision on macOS)
 │   ├── pb-mapper-computer-actions/  # Caller-scoped action receipts
+│   ├── pb-mapper-exchange-proto/    # Shared files, text and SSH messages
+│   ├── pb-mapper-exchange/          # Temporary storage and authenticated streams
+│   ├── pb-mapper-computer-steps/    # Input sequences on one observed display
 │   ├── pb-mapper-computer-agent/    # The controller: the fallback chain
 │   ├── pb-mapper-computer-sessions/ # Local path observations shared by the viewer and agents
 │   ├── pb-mapper-computer-fleet/    # The computers agents may use, each
@@ -167,6 +170,8 @@ pb-mapper-desktop-platform ─▶ pb-mapper-desktop-proto, pb-mapper-core
 pb-mapper-desktop-viewer ─▶ pb-mapper-desktop-{qos,transport}, pb-mapper-client
 pb-mapper-desktop-{codec,qos,transport} ─▶ pb-mapper-desktop-proto
 pb-mapper-desktop-transport ─▶ pb-mapper-desktop-{access,activity}
+pb-mapper-desktop-{host,viewer} ─▶ pb-mapper-exchange
+pb-mapper-exchange ─▶ pb-mapper-exchange-proto, pb-mapper-desktop-transport, pb-mapper-client
 pb-mapper-desktop-codec ─▶ pb-mapper-desktop-sps ─▶ pb-mapper-desktop-proto
 ```
 
@@ -218,6 +223,8 @@ pb-mapper-ffi ─▶ pb-mapper-computer-{gateway,proto} (macOS, Windows, Linux),
                  pb-mapper-computer-host (macOS, Windows, Android),
                  pb-mapper-computer-android (Android)
 pb-mapper-computer-gateway ─▶ pb-mapper-computer-{mcp,fleet,proto}
+pb-mapper-computer-{gateway,mcp,host,agent} ─▶ pb-mapper-exchange
+pb-mapper-computer-mcp ─▶ pb-mapper-computer-steps ─▶ pb-mapper-computer-{agent,proto}
 pb-mapper-computer-host ─▶ pb-mapper-computer-{backend,shell}, pb-mapper-computer-{mac,win,android} (per OS),
                            pb-mapper-desktop-transport, pb-mapper-client
 pb-mapper-computer-{mac,win,android} ─▶ pb-mapper-computer-backend ─▶ pb-mapper-computer-proto
@@ -924,6 +931,20 @@ Nothing in the SDK crates knows it exists.
 - **`pb-mapper-computer-actions/`** owns a bounded in-memory receipt ledger
   per driver. A caller and opaque action ID reserve a single submission.
   The record survives a cancelled wait and contains no input or image data.
+- **`pb-mapper-exchange-proto/`** defines the bounded headers and limits for
+  the [shared workspace](agent-remote-control.md). An outgoing request can
+  borrow a filename, file ID and session ID. The receiver owns its strings.
+- **`pb-mapper-exchange/`** serves one host-selected `Room`. The desktop
+  and computer hosts check control and reserve capacity before accepting an
+  upgrade. The room holds temporary files, chat and explicitly shared text.
+  Closing it cancels its streams, including an SSH connection to the
+  computer's existing loopback service. `Endpoint<C>` uses the viewer's or
+  driver's `Connector` for the authenticated handshake. `Channel<S>` keeps
+  one reusable header buffer per stream. Only reads on a stale pooled
+  connection can be repeated. File transfers check size and SHA-256.
+- **`pb-mapper-computer-steps/`** validates a complete script before sending
+  input. A script holds the driver's input turn and reports progress to a
+  caller-provided callback. The app and gateway share the same interpreter.
 - **`pb-mapper-computer-agent/`**: The controller
   - `remote.rs`: `Remote`, the pinned connections (one for the GUI, up to
     four for work), resend only what changes nothing; `desktop.rs`:

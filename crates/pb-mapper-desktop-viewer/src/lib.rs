@@ -67,6 +67,7 @@ pub use video::{
 use pb_mapper_desktop_proto::{input, invite, modes, protocol, video};
 use pb_mapper_desktop_qos as qos;
 use pb_mapper_desktop_transport::{security, wire};
+use pb_mapper_exchange::{Connector, Endpoint, Peer, Pipe};
 // The host that the tests connect to, at the paths they name it by.
 #[cfg(test)]
 use pb_mapper_desktop_host::*;
@@ -112,6 +113,22 @@ const _: () = {
     shared::<crate::VideoConsumer>();
 };
 
+/// Parameters for an exchange opened without joining a video room.
+#[derive(Clone)]
+pub struct DesktopConnector {
+    client: Client,
+    invitation: Invitation,
+    options: ConnectOptions,
+}
+
+impl Connector for DesktopConnector {
+    async fn connect(&self) -> pb_mapper_exchange::Result<Pipe> {
+        Viewer::open_exchange(&self.client, &self.invitation, self.options).await
+    }
+}
+
+pub type DesktopExchange = Endpoint<DesktopConnector>;
+
 pub struct Viewer {
     shared: Arc<ViewerShared>,
     sink: Arc<VideoSink>,
@@ -119,7 +136,8 @@ pub struct Viewer {
     /// takes the session; `None` only for sessions over a test stream.
     connection: ConnectionSlot,
     cancel: CancellationToken,
-    exchange: Option<Arc<pb_mapper_exchange::Peer>>,
+    sharing: Option<DesktopConnector>,
+    exchange: std::sync::OnceLock<Arc<Peer<DesktopConnector>>>,
     join: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
@@ -379,44 +397,51 @@ impl Viewer {
         client: Client,
         invitation: Invitation,
         options: ConnectOptions,
-    ) -> Arc<pb_mapper_exchange::Peer> {
-        use pb_mapper_exchange::{Error, Peer, Pipe, Refusal};
-        Peer::new(move || {
-            let client = client.clone();
-            let invitation = invitation.clone();
-            async move {
-                let (stream, connection) = Self::control_channel(
-                    &client,
-                    &invitation,
-                    options,
-                    vec![protocol::CAPABILITY_EXCHANGE.into()],
-                )
-                .await
-                .map_err(|e| match e {
-                    ConnectError::Denied | ConnectError::VersionMismatch => {
-                        Error::Refused(Refusal::Disabled)
-                    }
-                    ConnectError::Busy => Error::Refused(Refusal::Busy),
-                    ConnectError::Transport(e) => Error::Io(e),
-                    ConnectError::IdentityChanged => Error::Refused(Refusal::IdentityChanged),
-                    _ => Error::Protocol,
-                })?;
-                Ok(Pipe {
-                    stream,
-                    tunnel: Arc::new(connection),
-                })
-            }
+    ) -> Arc<Peer<DesktopConnector>> {
+        Peer::new(DesktopConnector {
+            client,
+            invitation,
+            options,
         })
     }
 
-    /// Shares this viewer's lifetime. Opening the viewer alone sends no
-    /// exchange messages, including to hosts that predate the extension.
-    pub fn exchange(&self) -> Option<pb_mapper_exchange::Endpoint> {
-        self.exchange
-            .as_ref()
-            .filter(|_| !self.cancel.is_cancelled())
-            .cloned()
-            .map(pb_mapper_exchange::Endpoint::Remote)
+    /// The authenticated upgrade is shared by viewers and agents using
+    /// a desktop invitation. A rejected extension never sends a request.
+    pub async fn open_exchange(
+        client: &Client,
+        invitation: &Invitation,
+        options: ConnectOptions,
+    ) -> pb_mapper_exchange::Result<Pipe> {
+        use pb_mapper_exchange::{Error, Refusal};
+        let (stream, connection) = Self::control_channel(
+            client,
+            invitation,
+            options,
+            vec![protocol::CAPABILITY_EXCHANGE.into()],
+        )
+        .await
+        .map_err(|e| match e {
+            ConnectError::Denied | ConnectError::VersionMismatch => {
+                Error::Refused(Refusal::Disabled)
+            }
+            ConnectError::Busy => Error::Refused(Refusal::Busy),
+            ConnectError::Transport(e) => Error::Io(e),
+            ConnectError::IdentityChanged => Error::Refused(Refusal::IdentityChanged),
+            _ => Error::Protocol,
+        })?;
+        Ok(Pipe::new(stream, Arc::new(connection)))
+    }
+
+    /// Shares this viewer's lifetime. Allocate the peer and its pipe
+    /// cache only when the user opens sharing, never for video alone.
+    pub fn exchange(&self) -> Option<DesktopExchange> {
+        let sharing = self.sharing.as_ref()?;
+        let peer = self.exchange.get_or_init(|| Peer::new(sharing.clone()));
+        if self.cancel.is_cancelled() {
+            peer.close();
+            return None;
+        }
+        Some(Endpoint::Remote(peer.clone()))
     }
 
     async fn connect_with(
@@ -436,11 +461,11 @@ impl Viewer {
             base,
         )
         .await?;
-        viewer.exchange = Some(Self::exchange_peer(
-            client.clone(),
-            invitation.clone(),
+        viewer.sharing = Some(DesktopConnector {
+            client: client.clone(),
+            invitation: invitation.clone(),
             options,
-        ));
+        });
         Ok(viewer)
     }
 
@@ -553,7 +578,8 @@ impl Viewer {
             sink,
             connection,
             cancel,
-            exchange: None,
+            sharing: None,
+            exchange: Default::default(),
             join: tokio::sync::Mutex::new(Some(join)),
         })
     }
@@ -604,10 +630,10 @@ impl Viewer {
 
 impl Drop for Viewer {
     fn drop(&mut self) {
-        if let Some(peer) = &self.exchange {
+        self.cancel.cancel();
+        if let Some(peer) = self.exchange.get() {
             peer.close();
         }
-        self.cancel.cancel();
     }
 }
 

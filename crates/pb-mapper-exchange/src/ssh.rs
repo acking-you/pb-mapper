@@ -15,7 +15,7 @@ pub struct Tunnel {
     pub connect_within_secs: u64,
 }
 
-impl Peer {
+impl<C: Connector> Peer<C> {
     pub(super) async fn open_ssh(&self, session: Option<&str>) -> Result<Tunnel> {
         if self
             .ssh
@@ -26,7 +26,7 @@ impl Peer {
             return Err(Refusal::Busy.into());
         }
         let mut pipe = self.open().await?;
-        let (Response::Ssh, _) = pipe.request(Request::Ssh, &[], session).await? else {
+        let (Response::Ssh, _) = pipe.request(&Request::Ssh, &[], session).await? else {
             return Err(Error::Protocol);
         };
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
@@ -39,8 +39,9 @@ impl Peer {
             return Err(Refusal::Busy.into());
         }
         *current = Some(tokio::spawn(async move {
-            let _tunnel = pipe.tunnel;
-            let remote = &mut pipe.stream;
+            // Move the whole pipe into the task to keep the tunnel alive.
+            let mut connection = pipe;
+            let remote = &mut connection.channel.stream;
             // Buffer the banner first. A closed host will also retire a
             // listener that has not yet accepted a local SSH client.
             let mut banner = Vec::with_capacity(256);
@@ -87,38 +88,41 @@ async fn server(port: u16) -> io::Result<TcpStream> {
 }
 
 pub(super) async fn bridge<S: AsyncRead + AsyncWrite + Unpin>(
-    stream: &mut S,
+    channel: &mut Channel<S>,
     enabled: bool,
 ) -> Result<()> {
-    bridge_to(stream, enabled, 22).await
+    bridge_to(channel, enabled, 22).await
 }
 
 async fn bridge_to<S: AsyncRead + AsyncWrite + Unpin>(
-    stream: &mut S,
+    channel: &mut Channel<S>,
     enabled: bool,
     port: u16,
 ) -> Result<()> {
     if !enabled {
-        return write(
-            stream,
-            Response::Refused {
-                reason: Refusal::Disabled,
-            },
-            &[],
-        )
-        .await;
+        return channel
+            .write(
+                Response::Refused {
+                    reason: Refusal::Disabled,
+                },
+                &[],
+                None,
+            )
+            .await;
     }
     let Ok(Ok(mut ssh)) = tokio::time::timeout(Duration::from_secs(3), server(port)).await else {
-        return write(
-            stream,
-            Response::Refused {
-                reason: Refusal::SshUnavailable,
-            },
-            &[],
-        )
-        .await;
+        return channel
+            .write(
+                Response::Refused {
+                    reason: Refusal::SshUnavailable,
+                },
+                &[],
+                None,
+            )
+            .await;
     };
-    write(stream, Response::Ssh, &[]).await?;
+    channel.write(Response::Ssh, &[], None).await?;
+    let stream = &mut channel.stream;
     stream.write_all(b"SSH-2.0-").await?;
     stream.flush().await?;
     copy_bidirectional(stream, &mut ssh).await?;
@@ -136,7 +140,8 @@ mod tests {
             .await
             .unwrap();
         let port = ssh.local_addr().unwrap().port();
-        let (mut client, mut host) = tokio::io::duplex(2048);
+        let (mut client, host) = tokio::io::duplex(2048);
+        let mut host = Channel::new(host);
         let backend = async {
             let (mut connection, _) = ssh.accept().await.unwrap();
             connection.write_all(b"SSH-2.0-test\r\n").await.unwrap();

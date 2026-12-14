@@ -6,8 +6,8 @@ use super::*;
 async fn exchange_crosses_both_authenticated_channels_until_control_is_revoked() {
     use base64::engine::general_purpose::STANDARD;
     use pb_mapper_core::test_support::TempPath;
-    use pb_mapper_desktop_viewer::Viewer;
-    use pb_mapper_exchange::{Endpoint, MAX_CHUNK};
+    use pb_mapper_desktop_viewer::{DesktopExchange as Endpoint, Viewer};
+    use pb_mapper_exchange::MAX_CHUNK;
     let relay =
         Relay::start_with_direct("gateway-share", Some(pb_mapper_testkit::loopback_direct())).await;
     let options = ConnectOptions::default();

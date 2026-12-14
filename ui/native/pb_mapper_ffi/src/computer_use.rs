@@ -38,6 +38,8 @@
 
 use crate::error::CtlError;
 use crate::handle::PbMapperHandle;
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+use pb_mapper::desktop::exchange::{Connector, Endpoint};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -169,7 +171,7 @@ pub(crate) async fn sharing_endpoint(
     handle: &PbMapperHandle,
     id: &str,
     opening: bool,
-) -> Result<pb_mapper::desktop::exchange::Endpoint, CtlError> {
+) -> Result<Endpoint<impl Connector + use<>>, CtlError> {
     let fleet = &handle.computer_use.fleet;
     let driver = if opening {
         computers::sync_relay(handle).await;

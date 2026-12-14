@@ -30,19 +30,19 @@ impl Drop for Pending {
 
 /// After the first acknowledgement we can reclaim an interrupted upload
 /// promptly. The host also expires unacknowledged or disconnected uploads.
-struct PartialUpload<'a> {
-    endpoint: &'a Endpoint,
+struct PartialUpload<'a, C: Connector> {
+    endpoint: &'a Endpoint<C>,
     id: Option<String>,
 }
 
-impl Drop for PartialUpload<'_> {
+impl<C: Connector> Drop for PartialUpload<'_, C> {
     fn drop(&mut self) {
         if let Some(id) = self.id.take()
             && let Ok(runtime) = tokio::runtime::Handle::try_current()
         {
             let endpoint = self.endpoint.clone();
             runtime.spawn(async move {
-                let _ = endpoint.call(Request::Abort { id }, &[]).await;
+                let _ = endpoint.call(Request::Abort { id: &id }, &[]).await;
             });
         }
     }
@@ -50,27 +50,29 @@ impl Drop for PartialUpload<'_> {
 
 /// The first block carries the metadata. Only release the final block
 /// after checking the digest over all bytes and the original length.
-pub struct Download {
-    endpoint: Endpoint,
+pub struct Download<C: Connector> {
+    endpoint: Endpoint<C>,
     file: File,
     first: Option<Bytes>,
     context: Option<Context>,
+    verified: bool,
     offset: u64,
 }
 
-impl Download {
+impl<C: Connector> Download<C> {
     pub fn file(&self) -> &File {
         &self.file
     }
 
     pub fn complete(&self) -> bool {
-        self.context.is_none()
+        self.verified
     }
 
     pub async fn next_chunk(&mut self) -> Result<Option<Bytes>> {
-        let Some(context) = &mut self.context else {
+        if self.verified {
             return Ok(None);
-        };
+        }
+        let context = self.context.as_mut().ok_or(Error::Protocol)?;
         let data = if let Some(first) = self.first.take() {
             first
         } else {
@@ -90,36 +92,38 @@ impl Download {
             if hash(digest) != self.file.sha256 {
                 return Err(Error::Protocol);
             }
+            self.verified = true;
         }
         Ok(Some(data))
     }
 }
 
-impl Endpoint {
-    pub async fn download(&self, id: &str) -> Result<Download> {
+impl<C: Connector> Endpoint<C> {
+    pub async fn download(&self, id: &str) -> Result<Download<C>> {
         let (file, first) = self.get(id, 0, MAX_CHUNK as u32).await?;
         Ok(Download {
             endpoint: self.clone(),
             file,
             first: Some(first),
             context: Some(Context::new(&SHA256)),
+            verified: false,
             offset: 0,
         })
     }
 
-    pub async fn put(&self, upload: Upload, data: &[u8]) -> Result<(String, u64, Option<File>)> {
-        if !upload.valid(data.len()) {
-            return Err(Refusal::Invalid.into());
-        }
-        let expected = upload.offset + data.len() as u64;
+    pub async fn put(
+        &self,
+        upload: Upload<&str>,
+        data: &[u8],
+    ) -> Result<(String, u64, Option<File>)> {
         let (Response::Stored { id, next, file }, _) =
-            self.call(Request::Put(upload.clone()), data).await?
+            self.call(Request::Put(upload), data).await?
         else {
             return Err(Error::Protocol);
         };
         if !valid_id(&id)
             || upload.id.is_some_and(|prev| prev != id)
-            || next != expected
+            || next != upload.offset + data.len() as u64
             || file.is_some() != (next == upload.size)
             || file.as_ref().is_some_and(|f| {
                 !f.valid() || f.id != id || f.name != upload.name || f.size != upload.size
@@ -131,16 +135,8 @@ impl Endpoint {
     }
 
     pub async fn get(&self, id: &str, offset: u64, limit: u32) -> Result<(File, Bytes)> {
-        let (Response::Chunk { file, offset: at }, data) = self
-            .call(
-                Request::Get {
-                    id: id.into(),
-                    offset,
-                    limit,
-                },
-                &[],
-            )
-            .await?
+        let (Response::Chunk { file, offset: at }, data) =
+            self.call(Request::Get { id, offset, limit }, &[]).await?
         else {
             return Err(Error::Protocol);
         };
@@ -191,26 +187,25 @@ impl Endpoint {
             endpoint: self,
             id: None,
         };
-        let mut upload = Upload {
-            id: None,
-            name: name.into(),
-            size,
-            offset: 0,
-        };
+        let mut offset = 0;
         loop {
-            let length = (size - upload.offset).min(data.len() as u64) as usize;
+            let length = (size - offset).min(data.len() as u64) as usize;
             let bytes = &mut data[..length];
             source.read_exact(bytes).await?;
             // A chunked HTTP stream has no transport-level length check.
             // Confirm EOF before the host can publish even an empty file.
-            if upload.offset + length as u64 == size && source.read(&mut [0]).await? != 0 {
+            if offset + length as u64 == size && source.read(&mut [0]).await? != 0 {
                 return Err(Refusal::Invalid.into());
             }
             context.update(bytes);
-            let (id, next, file) = self.put(upload.clone(), bytes).await?;
-            if file.is_none() && partial.id.is_none() {
-                partial.id = Some(id.clone());
-            }
+            let upload = Upload {
+                id: partial.id.as_deref(),
+                name,
+                size,
+                offset,
+            };
+            let (id, next, file) = self.put(upload, bytes).await?;
+            partial.id = Some(id);
             progress(next, size);
             if let Some(file) = file {
                 partial.id = None;
@@ -219,8 +214,7 @@ impl Endpoint {
                 }
                 return Ok(file);
             }
-            upload.id = Some(id);
-            upload.offset = next;
+            offset = next;
         }
     }
 

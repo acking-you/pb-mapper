@@ -2,7 +2,7 @@
 //! opens when it needs the fallback, kept while calls use it, let go of
 //! when none has for a while, and closed for good with the driver.
 
-use super::{Driver, Tier};
+use super::{AgentConnector, AgentExchange, Driver, Tier};
 use crate::desktop::DesktopLink;
 use crate::remote::{Remote, let_go};
 use pb_mapper_computer_proto::{Failure, FailureKind};
@@ -66,27 +66,17 @@ impl Driver {
 
     /// A saved desktop is sufficient. Use the independent agent channel
     /// when explicitly configured, never a merely inferred native identity.
-    pub fn exchange(&self) -> Result<pb_mapper_exchange::Endpoint, Failure> {
+    pub fn exchange(&self) -> Result<AgentExchange, Failure> {
         if self.closed() {
             return Err(let_go());
         }
         self.check_grant()?;
-        let peer = if let Some(remote) = &self.inner.remote
-            && self.exchange_tier() == Tier::Native
-        {
-            self.inner.exchange.get_or_init(|| remote.exchange_peer())
-        } else {
-            let Some(invitation) = &self.inner.desktop_invitation else {
-                return Err(Failure::unsupported("no exchange invitation"));
-            };
-            self.inner.exchange.get_or_init(|| {
-                pb_mapper_desktop_viewer::Viewer::exchange_peer(
-                    self.inner.client.clone(),
-                    invitation.clone(),
-                    self.inner.connect,
-                )
+        let peer = self.inner.exchange.get_or_init(|| {
+            pb_mapper_exchange::Peer::new(AgentConnector {
+                machine: Arc::downgrade(&self.inner),
+                tier: self.exchange_tier(),
             })
-        };
+        });
         if self.closed() || self.inner.revoked.load(Ordering::Acquire) {
             peer.close();
             return Err(let_go());

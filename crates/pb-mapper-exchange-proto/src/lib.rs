@@ -96,18 +96,19 @@ impl File {
 
 /// The first chunk has no ID. The reply gives the uploader an opaque
 /// continuation ID, never listed until all bytes have arrived.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Writers borrow names and IDs. Readers own the decoded strings.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Upload {
-    pub id: Option<String>,
-    pub name: String,
+pub struct Upload<S = String> {
+    pub id: Option<S>,
+    pub name: S,
     pub offset: u64,
     pub size: u64,
 }
 
-impl Upload {
+impl<S: AsRef<str>> Upload<S> {
     pub fn valid(&self, bytes: usize) -> bool {
-        valid_name(&self.name)
+        valid_name(self.name.as_ref())
             && self.size <= MAX_TOTAL
             && self
                 .offset
@@ -117,42 +118,42 @@ impl Upload {
             && bytes <= MAX_CHUNK
             && match &self.id {
                 None => self.offset == 0,
-                Some(id) => self.offset > 0 && valid_id(id),
+                Some(id) => self.offset > 0 && valid_id(id.as_ref()),
             }
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Request {
+pub enum Request<S = String> {
     List {
         since: Option<u64>,
     },
     Message,
     Clipboard,
-    Put(Upload),
+    Put(Upload<S>),
     /// Release a partial upload. Completed files are never removed by a sender.
     Abort {
-        id: String,
+        id: S,
     },
     Get {
-        id: String,
+        id: S,
         offset: u64,
         limit: u32,
     },
     Ssh,
 }
 
-impl Request {
+impl<S: AsRef<str>> Request<S> {
     pub fn valid(&self, len: usize) -> bool {
         match self {
             Self::List { .. } | Self::Ssh => len == 0,
             Self::Message => (1..=MAX_MESSAGE).contains(&len),
             Self::Clipboard => len <= MAX_CLIPBOARD,
             Self::Put(upload) => upload.valid(len),
-            Self::Abort { id } => len == 0 && valid_id(id),
+            Self::Abort { id } => len == 0 && valid_id(id.as_ref()),
             Self::Get { id, limit, .. } => {
-                len == 0 && valid_id(id) && (1..=MAX_CHUNK).contains(&(*limit as usize))
+                len == 0 && valid_id(id.as_ref()) && (1..=MAX_CHUNK).contains(&(*limit as usize))
             }
         }
     }
@@ -199,9 +200,9 @@ pub enum Response {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Record<T> {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session: Option<String>,
+pub struct Record<T, S = String> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<S>,
     pub header: T,
     pub bytes: u32,
 }

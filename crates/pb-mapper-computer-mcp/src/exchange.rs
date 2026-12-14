@@ -100,9 +100,9 @@ pub(super) async fn call(driver: &Driver, name: &str, arguments: Value) -> Resul
                 .decode(base64)
                 .map_err(|_| Failure::invalid("invalid base64"))?;
             let upload = Upload {
-                name,
+                name: name.as_str(),
                 size: size.unwrap_or(bytes.len() as u64),
-                id,
+                id: id.as_deref(),
                 offset,
             };
             let (id, next, file) = endpoint.put(upload, &bytes).await.map_err(failure)?;

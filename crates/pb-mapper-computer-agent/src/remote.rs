@@ -445,48 +445,36 @@ impl Remote {
             .await
     }
 
-    pub(crate) fn exchange_peer(&self) -> Arc<pb_mapper_exchange::Peer> {
-        use pb_mapper_exchange::{Error, Peer, Pipe, Refusal};
-        let remote = Arc::new(Self::new(
-            self.client.clone(),
-            self.invitation.clone(),
-            self.options,
-        ));
-        Peer::new(move || {
-            let remote = remote.clone();
-            async move {
-                let forwarded =
-                    remote
-                        .upgrade(Request::Exchange)
-                        .await
-                        .map_err(|error| match error {
-                            CallError::IdentityChanged => Error::Refused(Refusal::IdentityChanged),
-                            CallError::Transport { error, .. } => Error::Io(error),
-                            CallError::Denied(DenyReason::Busy) => Error::Refused(Refusal::Busy),
-                            CallError::Remote(failure) if failure.kind == FailureKind::Busy => {
-                                Error::Refused(Refusal::Busy)
-                            }
-                            CallError::Remote(failure)
-                                if matches!(
-                                    failure.kind,
-                                    FailureKind::PermissionDenied
-                                        | FailureKind::ControlDenied
-                                        | FailureKind::Revoked
-                                ) =>
-                            {
-                                Error::Refused(Refusal::NoControl)
-                            }
-                            CallError::Denied(DenyReason::Token | DenyReason::Revoked) => {
-                                Error::Refused(Refusal::NoControl)
-                            }
-                            _ => Error::Refused(Refusal::Disabled),
-                        })?;
-                Ok(Pipe {
-                    stream: forwarded.stream,
-                    tunnel: forwarded.tunnel,
-                })
-            }
-        })
+    pub(crate) async fn open_exchange(
+        &self,
+    ) -> pb_mapper_exchange::Result<pb_mapper_exchange::Pipe> {
+        use pb_mapper_exchange::{Error, Pipe, Refusal};
+        let forwarded = self
+            .upgrade(Request::Exchange)
+            .await
+            .map_err(|error| match error {
+                CallError::IdentityChanged => Error::Refused(Refusal::IdentityChanged),
+                CallError::Transport { error, .. } => Error::Io(error),
+                CallError::Denied(DenyReason::Busy) => Error::Refused(Refusal::Busy),
+                CallError::Remote(failure) if failure.kind == FailureKind::Busy => {
+                    Error::Refused(Refusal::Busy)
+                }
+                CallError::Remote(failure)
+                    if matches!(
+                        failure.kind,
+                        FailureKind::PermissionDenied
+                            | FailureKind::ControlDenied
+                            | FailureKind::Revoked
+                    ) =>
+                {
+                    Error::Refused(Refusal::NoControl)
+                }
+                CallError::Denied(DenyReason::Token | DenyReason::Revoked) => {
+                    Error::Refused(Refusal::NoControl)
+                }
+                _ => Error::Refused(Refusal::Disabled),
+            })?;
+        Ok(Pipe::new(forwarded.stream, forwarded.tunnel))
     }
 
     async fn upgrade(&self, request: Request) -> Result<Forwarded, CallError> {
