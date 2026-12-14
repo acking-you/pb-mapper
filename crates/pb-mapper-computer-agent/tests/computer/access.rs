@@ -439,6 +439,34 @@ async fn shared_input_requires_a_new_turn_and_a_new_picture() {
                 .await
                 .unwrap(),
         );
+        // Sharing is unavailable to a supervised agent. Even when it
+        // is the first native call, refusing it must leave the approved
+        // turn intact for the screenshot and input below.
+        assert!(matches!(
+            driver.exchange().unwrap().snapshot(None).await,
+            Err(pb_mapper_exchange::Error::Refused(
+                pb_mapper_exchange::Refusal::NoControl
+            ))
+        ));
+        let status = Viewer::manage(
+            &client,
+            &owner,
+            relay_only(),
+            Command {
+                action: Manage::SharedStatus,
+                expected: 0,
+                request: 0,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(status.access.revision, shared);
+        assert!(
+            status
+                .access
+                .collaboration
+                .is_some_and(|turn| turn.paused.is_none())
+        );
         let before = driver
             .screenshot(Default::default(), Via::Native)
             .await

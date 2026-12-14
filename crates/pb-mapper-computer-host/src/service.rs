@@ -426,6 +426,14 @@ fn authorize(permit: Option<&Permit>, request: &Request) -> Result<Option<Permit
         match request {
             Request::InputAt { input, .. } if !input.actions.iter().any(needs_confirmation) => {}
             Request::UiTree(_) => {}
+            // Match the desktop upgrade. A sharing poll does not inject
+            // input or ask the owner to confirm a change of turn.
+            Request::Exchange => {
+                return Err(Failure::new(
+                    FailureKind::ControlDenied,
+                    "sharing is unavailable during supervised control",
+                ));
+            }
             _ => {
                 permit.pause(PauseReason::Confirmation);
                 return Err(paused());
@@ -496,7 +504,10 @@ async fn serve(
     .map_err(|e| e.to_string())?;
     tracing::info!("a computer controller connected");
     let permit = permit.as_ref();
-    let _presence = permit.map(Permit::presence);
+    // An exchange opens its own connection with the same hello. Wait
+    // for a native request before counting this as an operator, or an
+    // exchange-only disconnect could pause a supervised turn.
+    let mut presence = None;
     // A capture is valid on precisely this authenticated GUI stream.
     let mut session = state.gui.session(permit);
     loop {
@@ -521,6 +532,9 @@ async fn serve(
         let admitted = serde_json::from_slice::<Request>(json)
             .map_err(|error| Failure::invalid(format!("unreadable request: {error}")))
             .and_then(|request| {
+                if presence.is_none() && !matches!(request, Request::Exchange) {
+                    presence = permit.map(Permit::presence);
+                }
                 let authorized = authorize(permit, &request)?;
                 // This stream can only access the explicitly enabled room.
                 // Its own capacity bounds transfers. It never injects GUI
