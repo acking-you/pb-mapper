@@ -68,6 +68,7 @@ pub(crate) const VIDEO_CONGESTION: CongestionControl = CongestionControl::Cubic;
 
 /// What a host's status reads, shared with its acceptor.
 struct Shared {
+    exchange: Arc<pb_mapper_exchange::Slot>,
     policy: Arc<Policy>,
     /// What sessions list when their backend did not describe itself.
     fallback: Vec<String>,
@@ -207,6 +208,7 @@ impl Host {
             )));
         }
         let shared = Arc::new(Shared {
+            exchange: Default::default(),
             policy: Arc::new(Policy::new(
                 options.allow_control,
                 identity.activity().clone(),
@@ -480,6 +482,7 @@ impl Host {
     /// again with the same invitation.
     pub fn end_session(&self) {
         let _update = self.policy_update.lock();
+        self.shared.exchange.replace(None);
         self.identity.activity().clear();
         if let Some(access) = self.identity.access() {
             access.set_enabled(false);
@@ -508,6 +511,40 @@ impl Host {
         self.shared.restore.notify_one();
         true
     }
+    /// Opt in for this run. An embedding with its own input admission must
+    /// also implement exchange admission before it can offer sharing.
+    pub fn enable_exchange(
+        &self,
+        directory: &std::path::Path,
+        ssh: bool,
+    ) -> pb_mapper_exchange::Result<Arc<pb_mapper_exchange::Room>> {
+        let _update = self.policy_update.lock();
+        if self.cancel.is_cancelled() || !self.shared.policy.allowed() || self.admission.is_some() {
+            return Err(pb_mapper_exchange::Refusal::Disabled.into());
+        }
+        if let Some(room) = self.shared.exchange.get() {
+            return Ok(room);
+        }
+        let room = pb_mapper_exchange::Room::create(directory, ssh)?;
+        self.shared.exchange.replace(Some(room.clone()));
+        Ok(room)
+    }
+
+    /// A native agent service alongside this desktop can follow the same
+    /// switch without keeping the desktop or its files alive.
+    pub fn exchange_source(&self) -> std::sync::Weak<pb_mapper_exchange::Slot> {
+        Arc::downgrade(&self.shared.exchange)
+    }
+
+    pub fn exchange(&self) -> Option<Arc<pb_mapper_exchange::Room>> {
+        self.shared.exchange.get()
+    }
+
+    pub fn disable_exchange(&self) {
+        let _update = self.policy_update.lock();
+        self.shared.exchange.replace(None);
+    }
+
     /// "Make view-only" and back. Revocation gates every later input at the
     /// edge, and the worker releases held input within one backend step. It
     /// also puts the display's own mode back, which a grant does not.
@@ -516,6 +553,9 @@ impl Host {
         let allowed = allowed && !self.cancel.is_cancelled();
         if let Some(access) = self.identity.access() {
             access.set_enabled(allowed);
+        }
+        if !allowed {
+            self.shared.exchange.replace(None);
         }
         self.shared.policy.set(allowed);
         if let Some(room) = self.shared.room.lock().clone() {
@@ -536,6 +576,7 @@ impl Host {
             if let Some(access) = self.identity.access() {
                 access.set_enabled(false);
             }
+            self.shared.exchange.replace(None);
             self.shared.policy.set(false);
             if let Some(room) = self.shared.room.lock().clone() {
                 room.end_all(reason);
@@ -562,6 +603,7 @@ impl Drop for Host {
         if let Some(access) = self.identity.access() {
             access.set_enabled(false);
         }
+        self.shared.exchange.replace(None);
         self.shared.policy.set(false);
         self.cancel.cancel();
         // A replay already running finishes on its own blocking thread; the

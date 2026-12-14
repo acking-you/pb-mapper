@@ -86,6 +86,52 @@ final fakePreviewPng = base64Decode(
 /// otherwise says why not. Every op is logged through [logComputerUse], so
 /// the desktop fake's `failNext` scripts its refusals too.
 mixin FakeComputerUse implements ComputerUseApi {
+  @override
+  Future<List<Map<String, dynamic>>> computerUseTools() async => [
+    {
+      'name': 'computer_status',
+      'description': 'Status',
+      'inputSchema': {'properties': <String, dynamic>{}},
+    },
+  ];
+  @override
+  Future<Map<String, dynamic>> computerUseTool(
+    String id,
+    String name,
+    Map<String, Object?> arguments,
+  ) async {
+    logComputerUse('computer_use_tool', {
+      'id': id,
+      'name': name,
+      'arguments': arguments,
+    });
+    if (name == 'screenshot') {
+      return {
+        'ok': true,
+        'result': <String, dynamic>{
+          'capture': 42,
+          'width': 100,
+          'height': 50,
+          'tier': 'desktop',
+        },
+        'images': [
+          {'data': base64Encode(fakePreviewPng)},
+        ],
+      };
+    }
+    return {
+      'ok': true,
+      'result': <String, dynamic>{
+        'completed': (arguments['steps'] as List?)?.length,
+      },
+    };
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> computerUseActivity(String id) async => [];
+  @override
+  Future<void> computerUseStopSteps(String id) async {}
+
   final computerUse = FakeComputerUseState();
 
   /// Logs [op] as every other call of the desktop fake, throwing what was

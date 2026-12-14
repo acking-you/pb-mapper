@@ -418,6 +418,9 @@ impl Viewer {
 
     /// End the session and its tunnel. Safe to call more than once.
     pub async fn stop(&self) -> Result<()> {
+        if let Some(peer) = &self.exchange {
+            peer.close();
+        }
         self.cancel.cancel();
         let mut join = self.join.lock().await;
         if let Some(task) = join.as_mut() {

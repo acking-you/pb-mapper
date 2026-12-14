@@ -65,6 +65,8 @@ impl HostSlot {
     )
 )]
 pub(crate) struct LocalShare {
+    #[cfg(any(target_os = "macos", windows, target_os = "android"))]
+    pub(crate) exchange: std::sync::Weak<desktop::exchange::Slot>,
     pub(crate) identity: desktop::HostIdentity,
     pub(crate) invitation: desktop::Invitation,
     pub(crate) control_allowed: bool,
@@ -135,6 +137,8 @@ impl HostSlot {
     fn share(&self, background: bool) -> DesktopShare {
         match (self.host.as_ref(), self.identity.as_ref()) {
             (Some(host), Some(_local)) => DesktopShare::Local(Box::new(LocalShare {
+                #[cfg(any(target_os = "macos", windows, target_os = "android"))]
+                exchange: host.exchange_source(),
                 identity: host.identity().clone(),
                 invitation: host.invitation().clone(),
                 control_allowed: host.status().control_allowed,

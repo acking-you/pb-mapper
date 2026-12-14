@@ -106,7 +106,10 @@ impl std::error::Error for StartError {
     }
 }
 
+type ExchangeSource = Arc<std::sync::Mutex<std::sync::Weak<pb_mapper_exchange::Slot>>>;
+
 struct State {
+    exchange: ExchangeSource,
     identity: HostIdentity,
     acceptor: tokio_rustls::TlsAcceptor,
     gui: GuiLane,
@@ -117,6 +120,7 @@ struct State {
 /// A running computer service. Dropping it without `stop` ends the accept
 /// loop and every connection, and kills the jobs it started.
 pub struct ComputerHost {
+    exchange: ExchangeSource,
     identity: HostIdentity,
     invitation: ComputerInvitation,
     registration: Option<Registration>,
@@ -193,7 +197,9 @@ impl ComputerHost {
             token,
             desktop: None,
         };
+        let exchange = ExchangeSource::default();
         let state = Arc::new(State {
+            exchange: exchange.clone(),
             identity: identity.clone(),
             acceptor,
             gui,
@@ -203,6 +209,7 @@ impl ComputerHost {
         let cancel = CancellationToken::new();
         let accept = tokio::spawn(accept_loop(listener, state, cancel.clone()));
         Ok(Self {
+            exchange,
             identity: identity.clone(),
             invitation,
             registration: Some(registration),
@@ -219,6 +226,15 @@ impl ComputerHost {
     /// `with_desktop` when this screen is also shared for the fallback.
     pub fn invitation(&self) -> &ComputerInvitation {
         &self.invitation
+    }
+
+    /// Explicit opt-in. Dropping the source closes the exchange even when
+    /// the native service continues to run on its own.
+    pub fn follow_exchange(&self, source: std::sync::Weak<pb_mapper_exchange::Slot>) {
+        *self
+            .exchange
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = source;
     }
 
     pub fn with_desktop(&mut self, desktop_invitation: String) {
@@ -506,6 +522,9 @@ async fn serve(
             .map_err(|error| Failure::invalid(format!("unreadable request: {error}")))
             .and_then(|request| {
                 let authorized = authorize(permit, &request)?;
+                // This stream can only access the explicitly enabled room.
+                // Its own capacity bounds transfers. It never injects GUI
+                // input or runs jobs, so it needs no second GUI seat.
                 if !matches!(
                     request,
                     Request::Info
@@ -517,6 +536,7 @@ async fn serve(
                         | Request::JobOutput(_)
                         | Request::ReadFile(_)
                         | Request::ListDir(_)
+                        | Request::Exchange
                         | Request::Unknown
                 ) {
                     session.reserve(state.identity.operators())?;
@@ -527,6 +547,32 @@ async fn serve(
             Err(failure) => Reply::error(&failure),
             Ok((authorized, request)) => {
                 let permit = authorized.as_ref();
+                if matches!(request, Request::Exchange) {
+                    check(permit).map_err(|e| e.to_string())?;
+                    let room = state
+                        .exchange
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .upgrade()
+                        .and_then(|slot| slot.get());
+                    let Some(room) = room else {
+                        let failure =
+                            Failure::new(FailureKind::Disabled, "exchange is disabled on the host");
+                        return send(&mut stream, id, Reply::error(&failure)).await;
+                    };
+                    return tokio::select! {
+                        biased;
+                        () = revoked(permit) => Ok(()),
+                        () = room.cancelled() => Ok(()),
+                        result = async {
+                            let ready = Reply::ok(&Empty {}).map_err(|e| e.to_string())?;
+                            send(&mut stream, id, ready).await?;
+                            room.serve(&mut stream, pb_mapper_exchange::Sender::Agent)
+                                .await
+                                .map_err(|e| e.to_string())
+                        } => result,
+                    };
+                }
                 if let Request::Forward(forward) = request {
                     check(permit).map_err(|e| e.to_string())?;
                     return tokio::select! {
@@ -765,7 +811,9 @@ async fn dispatch(
             allowed(options.files, "file access")?;
             Reply::ok(&files::list(&request).await?)
         }
-        Request::Forward(_) => Err(Failure::invalid("forward is answered before dispatch")),
+        Request::Forward(_) | Request::Exchange => Err(Failure::invalid(
+            "stream upgrades are answered before dispatch",
+        )),
         Request::Unknown => Err(Failure::unsupported(
             "this host does not know that request; update pb-mapper on it",
         )),

@@ -101,7 +101,7 @@ impl DesktopState {
             .map(|live| (live.connected.clone(), live.viewer.clone()))
     }
 
-    fn viewer(&self) -> Option<Arc<Viewer>> {
+    pub(super) fn viewer(&self) -> Option<Arc<Viewer>> {
         self.viewer.read().as_ref().map(|live| live.viewer.clone())
     }
 

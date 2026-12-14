@@ -582,6 +582,11 @@ class DesktopViewerStatus {
 /// The desktop's ops, and computer use's ([ComputerUseApi]), which go through
 /// the same lifecycle export.
 abstract interface class DesktopApiClient implements ComputerUseApi {
+  Future<Map<String, dynamic>> exchangeCall(
+    String action,
+    Map<String, Object?> arguments,
+  );
+
   // ---- lifecycle export: async, on the service's worker isolate
   Future<DesktopCapabilities> capabilities();
 
@@ -739,6 +744,12 @@ abstract interface class DesktopApiClient implements ComputerUseApi {
 }
 
 class DesktopApi with ComputerUseCalls implements DesktopApiClient {
+  @override
+  Future<Map<String, dynamic>> exchangeCall(
+    String action,
+    Map<String, Object?> arguments,
+  ) => _call('exchange_$action', arguments);
+
   @override
   Future<Map<String, dynamic>> computerUseCall(
     String op, [

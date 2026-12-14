@@ -12,6 +12,7 @@ documentation = "https://docs.rs/pb-mapper-desktop-viewer"
 publish = ["crates-io"]
 
 [dependencies]
+pb-mapper-exchange.workspace = true
 pb-mapper-client = { workspace = true, features = ["p2p"] }
 pb-mapper-core.workspace = true
 pb-mapper-desktop-proto.workspace = true

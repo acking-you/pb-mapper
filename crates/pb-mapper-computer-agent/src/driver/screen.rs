@@ -97,6 +97,75 @@ impl Driver {
         }
     }
 
+    /// Resolve only a live capture owned by this caller, without reusing
+    /// its image bytes or creating a new target for a stale observation.
+    pub fn capture_size(&self, id: u32) -> Result<(u32, u32), Failure> {
+        let meta = self.capture(Some(id))?.1.meta;
+        Ok((meta.width, meta.height))
+    }
+
+    /// Identify the platform on the same connection as a capture. An old
+    /// desktop without an OS capability cannot receive platform shortcuts.
+    pub async fn capture_os(&self, id: u32) -> Result<Option<String>, Failure> {
+        match self.capture(Some(id))?.1.source {
+            Source::Desktop { link, .. } => Ok(self
+                .live_desktop(&link)?
+                .viewer
+                .status()
+                .host_os
+                .map(|os| os.capability().trim_start_matches("os_").to_owned())),
+            Source::Native { session, .. } => {
+                let (info, _, _) = self
+                    .native_on::<pb_mapper_computer_proto::HostInfo>(
+                        Request::Info,
+                        &[],
+                        GUI_WAIT,
+                        Some(&session),
+                    )
+                    .await
+                    .map_err(|e| self.failure(e))?;
+                Ok(Some(info.os))
+            }
+        }
+    }
+
+    /// Keep keyboard input in a sequence on its own capture, even if the
+    /// caller has another observation in flight. Never retry on a new link.
+    pub async fn keyboard_at(&self, id: u32, action: Action) -> Result<ActionReport, Failure> {
+        if !matches!(action, Action::Keys { .. } | Action::Type { .. }) {
+            return Err(Failure::invalid("expected keyboard input"));
+        }
+        action.validate()?;
+        match self.capture(Some(id))?.1.source {
+            Source::Desktop { shown, link } => {
+                let link = self.live_desktop(&link)?;
+                match action {
+                    Action::Keys { chord } => link.chord(Some(&shown), &chord).await?,
+                    Action::Type { text } => link.text(Some(&shown), &text).await?,
+                    _ => return Err(Failure::invalid("expected keyboard input")),
+                }
+                Ok(ActionReport::new(
+                    Tier::Desktop,
+                    "remote desktop keyboard",
+                    None,
+                ))
+            }
+            Source::Native {
+                target, session, ..
+            } => {
+                self.native_on::<InputReply>(
+                    input_for(action, target),
+                    &[],
+                    GUI_WAIT,
+                    Some(&session),
+                )
+                .await
+                .map_err(|e| self.failure(e))?;
+                Ok(ActionReport::new(Tier::Native, "keyboard", None))
+            }
+        }
+    }
+
     // ---- screen ----
 
     /// A new native host retains up to six targets for at most 30 s.

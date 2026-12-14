@@ -6,6 +6,7 @@ import 'package:pb_mapper_ui/src/common/l10n_extension.dart';
 import 'package:pb_mapper_ui/src/pages/remote/computer_list.dart';
 import 'package:pb_mapper_ui/src/pages/remote/computer_list_compact.dart';
 import 'package:pb_mapper_ui/src/pages/remote/device_orbit.dart';
+import 'package:pb_mapper_ui/src/pages/remote/exchange_panel.dart';
 import 'package:pb_mapper_ui/src/pages/remote/remote_format.dart';
 import 'package:pb_mapper_ui/src/shell/app_scope.dart';
 import 'package:pb_mapper_ui/src/shell/page_frame.dart';
@@ -108,6 +109,14 @@ class _RemotePageState extends State<RemotePage> {
     return PageFrame(
       title: wide ? l10n.navRemoteDesktop : l10n.navRemote,
       actions: [
+        for (final exchange in [
+          store.desktop.hostExchange,
+          store.desktop.agentExchange,
+        ])
+          ExchangeIndicator(
+            store: exchange,
+            open: () => unawaited(showExchange(context, exchange)),
+          ),
         if (wide && _hasComputers)
           IconButton(
             key: const Key('remote-refresh'),

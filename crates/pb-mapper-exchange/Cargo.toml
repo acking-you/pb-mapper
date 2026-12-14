@@ -1,0 +1,26 @@
+[package]
+name = "pb-mapper-exchange"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "A temporary exchange for pb-mapper controllers and agents"
+publish = ["crates-io"]
+
+[dependencies]
+pb-mapper-exchange-proto.workspace = true
+pb-mapper-desktop-transport.workspace = true
+pb-mapper-client = { workspace = true, features = ["p2p"] }
+tokio.workspace = true
+tokio-util.workspace = true
+tokio-rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+bytes.workspace = true
+ring.workspace = true
+parking_lot.workspace = true
+
+[lints]
+workspace = true

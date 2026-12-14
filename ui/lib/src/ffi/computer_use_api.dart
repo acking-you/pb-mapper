@@ -460,6 +460,15 @@ class ComputerUsePreview {
 /// [ComputerUseStatus] it left. A refusal is a `DesktopCallException` with
 /// the FFI's code, `UNSUPPORTED` where this computer cannot do that.
 abstract interface class ComputerUseApi {
+  Future<List<Map<String, dynamic>>> computerUseTools();
+  Future<Map<String, dynamic>> computerUseTool(
+    String id,
+    String name,
+    Map<String, Object?> arguments,
+  );
+  Future<List<Map<String, dynamic>>> computerUseActivity(String id);
+  Future<void> computerUseStopSteps(String id);
+
   Future<ComputerUseStatus> computerUseStatus();
 
   /// Starts what the saved settings say: once, at start-up.
@@ -512,6 +521,32 @@ mixin ComputerUseCalls implements ComputerUseApi {
     String op, [
     Map<String, Object?> args = const {},
   ]);
+
+  @override
+  Future<List<Map<String, dynamic>>> computerUseTools() async =>
+      ((await computerUseCall('computer_use_tools'))['tools'] as List)
+          .map(_map)
+          .toList();
+  @override
+  Future<Map<String, dynamic>> computerUseTool(
+    String id,
+    String name,
+    Map<String, Object?> arguments,
+  ) => computerUseCall('computer_use_tool', {
+    'id': id,
+    'name': name,
+    'arguments': arguments,
+  });
+  @override
+  Future<List<Map<String, dynamic>>> computerUseActivity(String id) async =>
+      ((await computerUseCall('computer_use_activity', {'id': id}))['events']
+              as List)
+          .map(_map)
+          .toList();
+  @override
+  Future<void> computerUseStopSteps(String id) async {
+    await computerUseCall('computer_use_stop_steps', {'id': id});
+  }
 
   Future<ComputerUseStatus> _status(
     String op, [

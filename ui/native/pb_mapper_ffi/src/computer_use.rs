@@ -141,12 +141,51 @@ enum Request {
     Check { id: String },
     #[serde(rename = "computer_use_legacy_video")]
     LegacyVideo { id: String },
+    #[serde(rename = "computer_use_tools")]
+    Tools {},
+    #[serde(rename = "computer_use_tool")]
+    Tool {
+        id: String,
+        name: String,
+        arguments: Value,
+    },
+    #[serde(rename = "computer_use_activity")]
+    Activity { id: String },
+    #[serde(rename = "computer_use_stop_steps")]
+    StopSteps { id: String },
     #[serde(rename = "computer_use_preview")]
     Preview {
         id: String,
         #[serde(default)]
         max_size: Option<u32>,
     },
+}
+
+/// Open the same peer an agent tool uses, with the local workbench's
+/// identity. Keep picker paths inside the desktop API. A standing transfer
+/// never discovers a replacement driver when its device disappears.
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+pub(crate) async fn sharing_endpoint(
+    handle: &PbMapperHandle,
+    id: &str,
+    opening: bool,
+) -> Result<pb_mapper::desktop::exchange::Endpoint, CtlError> {
+    let fleet = &handle.computer_use.fleet;
+    let driver = if opening {
+        computers::sync_relay(handle).await;
+        computers::refresh(handle).await;
+        fleet
+            .driver(id)
+            .map_err(|e| CtlError::not_found(e.to_string()))?
+    } else {
+        fleet
+            .active_driver(id)
+            .map_err(|e| CtlError::not_found(e.to_string()))?
+            .ok_or_else(|| CtlError::not_found("the device disconnected"))?
+    };
+    driver
+        .exchange()
+        .map_err(|e| CtlError::unsupported(e.to_string()))
 }
 
 /// The `computer_use_*` ops.

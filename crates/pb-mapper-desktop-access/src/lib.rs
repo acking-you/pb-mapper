@@ -40,6 +40,7 @@ pub enum Channel {
     Standby,
     StillStandby,
     Native,
+    Exchange,
     Management,
 }
 
@@ -673,6 +674,7 @@ impl Authority {
         };
         let allowed = match channel {
             Channel::Management => grant.role == Role::Owner,
+            Channel::Exchange => grant.role != Role::Observer,
             Channel::Native => grant.role == Role::Agent,
             Channel::Still | Channel::StillStandby => grant.role != Role::Owner,
             Channel::Viewer | Channel::Standby => grant.role != Role::Agent,

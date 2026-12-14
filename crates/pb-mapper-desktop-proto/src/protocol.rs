@@ -140,6 +140,8 @@ pub const CAPABILITY_UNLOCK: &str = "unlock";
 /// `NoticeCode::DisplaySwitchFailed`, and may the viewer write
 /// `ViewerMessage::SelectDisplay`.
 pub const CAPABILITY_DISPLAY_SWITCH: &str = "display_switch";
+/// A separate, non-video connection with an exchange v1 handshake.
+pub const CAPABILITY_EXCHANGE: &str = "exchange_v1";
 pub const MAX_CAPABILITIES: usize = 16;
 pub const UNLOCK_PASSWORD_MAX: usize = 256;
 /// Displays a `StateRecord::displays` lists at most.
@@ -362,8 +364,8 @@ pub enum ViewerMessage {
         /// The 43-character base64url form of the invitation's 32-byte token.
         token: String,
         /// One or two codecs, in the viewer's preference order; never
-        /// `h265`, which is the capability of that name. Empty only
-        /// for `jpeg_stills`, which subscribes to no video stream.
+        /// `h265`, which is the capability of that name. Empty for
+        /// stills, management and exchange, all separate from video.
         codecs: Vec<VideoCodec>,
         /// Constant for the session.
         limits: VideoLimits,

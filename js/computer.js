@@ -3,9 +3,14 @@
 // This entry point works without loading the native tunnel addon. The gateway
 // owns transport, TLS pinning, permissions and the lifetime of each driver.
 const http = require("node:http");
-const { randomInt, randomUUID } = require("node:crypto");
+const { createHash, randomInt, randomUUID } = require("node:crypto");
 
+const { open, unlink } = require("node:fs/promises");
+const { basename } = require("node:path");
+const chunk = 1024 * 1024;
 const writes = new Set([
+  "run_steps", "tap", "swipe", "nav", "shortcut",
+  "send_file", "send_message", "share_clipboard", "open_ssh",
   "click", "drag", "move_pointer", "scroll", "press_keys", "type_text",
   "ui_action", "focus_window", "launch", "run_command", "start_job", "write_file",
 ]);
@@ -24,6 +29,45 @@ function segment(value) {
     throw new TypeError("Expected a computer id, name or tool name");
   }
   return encodeURIComponent(value);
+}
+
+// Write callbacks provide backpressure and protect the reused buffer.
+// Progress refreshes the inactivity deadline, even for multi-gigabyte files.
+async function writeUpload(request, { source, digest, size }, deadline) {
+  const buffer = Buffer.alloc(Math.min(size, chunk));
+  let offset = 0;
+  while (offset < size && !request.destroyed) {
+    const { bytesRead } = await source.read(buffer, 0, Math.min(buffer.length, size - offset), offset);
+    if (!bytesRead) throw new ComputerError("changed", "The file changed during upload");
+    const data = buffer.subarray(0, bytesRead);
+    digest.update(data);
+    await new Promise((resolve, reject) =>
+      request.write(data, (error) => error ? reject(error) : resolve()));
+    deadline.refresh();
+    offset += bytesRead;
+  }
+  request.end();
+}
+
+async function readDownload(response, { output, id }, deadline) {
+  const file = JSON.parse(Buffer.from(response.headers["pb-mapper-file"], "base64").toString("utf8"));
+  if (file.id !== id || !Number.isSafeInteger(file.size) || file.size < 0 ||
+      Number(response.headers["content-length"]) !== file.size) {
+    throw new ComputerError("invalid_response", "Unexpected file metadata");
+  }
+  let received = 0;
+  const digest = createHash("sha256");
+  for await (const data of response) {
+    deadline.refresh();
+    received += data.length;
+    if (received > file.size) throw new ComputerError("invalid_response", "Unexpected file size");
+    digest.update(data);
+    await output.writeFile(data);
+  }
+  if (received !== file.size || digest.digest("hex") !== file.sha256) {
+    throw new ComputerError("checksum", "Download hash mismatch");
+  }
+  return file;
 }
 
 class ComputerClient {
@@ -110,6 +154,68 @@ class ComputerClient {
     return this.#request("/computers/" + segment(computer) + "/check", {});
   }
 
+  runSteps(computer, steps, options = {}) {
+    return this.call(computer, "run_steps", { ...options, steps });
+  }
+
+  /** Pass a returned snapshot as the optional exchange to pin later calls. */
+  async exchange(computer, { session } = {}) {
+    return (await this.call(computer, "exchange_status", { exchange_session: session })).result.snapshot;
+  }
+
+  sendMessage(computer, text, { session } = {}) {
+    return this.call(computer, "send_message", { text, exchange_session: session });
+  }
+
+  shareClipboard(computer, text, { session } = {}) {
+    return this.call(computer, "share_clipboard", { text, exchange_session: session });
+  }
+
+  async openSsh(computer, { session } = {}) {
+    return (await this.call(computer, "open_ssh", { exchange_session: session })).result.tunnel;
+  }
+
+  /** One action per file. Never replay an uncertain upload. */
+  async sendFile(computer, path, name = basename(path), { session } = {}) {
+    const route = "/computers/" + segment(computer) + "/files/" + segment(name);
+    const source = await open(path, "r");
+    const action = randomUUID();
+    try {
+      const stat = await source.stat();
+      if (!stat.isFile()) throw new TypeError("Select a regular file");
+      await this.#open();
+      const digest = createHash("sha256");
+      const { result } = await this.#request(route, undefined, "PUT", {
+        action, session, source, size: stat.size, digest,
+      });
+      if (result.file?.size !== stat.size || result.file.sha256 !== digest.digest("hex")) {
+        throw new ComputerError("checksum", "Upload hash mismatch");
+      }
+      return result.file;
+    } catch (error) {
+      if (error instanceof ComputerError) error.actionId = action;
+      throw error;
+    } finally {
+      await source.close();
+    }
+  }
+
+  /** An explicit, new local destination. Never derive it from received metadata. */
+  async receiveFile(computer, id, path, { session } = {}) {
+    const route = "/computers/" + segment(computer) + "/files/" + segment(id);
+    await this.#open();
+    const output = await open(path, "wx", 0o600);
+    let complete = false;
+    try {
+      const file = await this.#request(route, undefined, "GET", { session, output, id });
+      complete = true;
+      return file;
+    } finally {
+      await output.close();
+      if (!complete) await unlink(path);
+    }
+  }
+
   async call(computer, tool, args = {}) {
     if (!args || typeof args !== "object" || Array.isArray(args)) {
       throw new TypeError("Tool arguments must be an object");
@@ -155,7 +261,7 @@ class ComputerClient {
 
   // No configurable origin, redirect following or request retries. A lost
   // response to a write leaves its outcome unknown.
-  #request(path, args, method = args === undefined ? "GET" : "POST") {
+  #request(path, args, method = args === undefined ? "GET" : "POST", transfer) {
     const body = args === undefined ? undefined : Buffer.from(JSON.stringify(args));
     if (body && body.length > 16 << 20) {
       throw new RangeError("Gateway request exceeds 16 MiB");
@@ -163,6 +269,14 @@ class ComputerClient {
     const headers = { authorization: "Bearer " + this.#token };
     const session = this.#session;
     if (session) headers["pb-mapper-session-id"] = session;
+    if (transfer?.session !== undefined) {
+      headers["pb-mapper-exchange-session"] = transfer.session;
+    }
+    if (transfer?.source) {
+      headers["content-length"] = transfer.size;
+      headers["content-type"] = "application/octet-stream";
+      headers["pb-mapper-action-id"] = transfer.action;
+    }
     if (body) {
       headers["content-type"] = "application/json";
       headers["content-length"] = body.length;
@@ -185,6 +299,10 @@ class ComputerClient {
       request.once("error", failed);
       request.once("response", async (response) => {
         try {
+          if (transfer?.output && response.statusCode === 200) {
+            resolve(await readDownload(response, transfer, deadline));
+            return;
+          }
           let length = 0;
           const parts = [];
           for await (const chunk of response) {
@@ -224,7 +342,14 @@ class ComputerClient {
           clearTimeout(deadline);
         }
       });
-      request.end(body);
+      if (transfer?.source) {
+        writeUpload(request, transfer, deadline).catch((error) => {
+          reject(error);
+          request.destroy();
+        });
+      } else {
+        request.end(body);
+      }
     });
   }
 }

@@ -55,3 +55,23 @@ observer and paused the agent on owner input. The additional roster
 costs processing. Across the entire two-controller harness, allocations
 rose from 166.73 to 194.65 per video unit. These are single runs on
 one machine. Small differences in throughput are within run-to-run noise.
+
+## Optional file, chat and clipboard sharing
+
+On the same Apple M6, arm64 macOS 27.0 and Rust 1.99.1, we ran the
+release command above at `1c8f00e1` and again with sharing implemented
+but switched off. Each cell gives the baseline followed by the new
+measurement. The [full second run](exchange-disabled.txt) includes the
+other workloads. These are single runs of the synthetic desktop path.
+
+| Workload | Video units/s | Allocations/unit | Allocated bytes/unit |
+| --- | ---: | ---: | ---: |
+| Video | 60.0 → 60.0 | 18.89 → 18.88 | 40,256 → 40,256 |
+| Video and pointer | 60.0 → 60.0 | 69.00 → 68.79 | 50,307 → 50,306 |
+| Requested stills | 60.0 → 60.0 | 105.74 → 105.81 | 60,186 → 60,187 |
+| Two controllers | 60.0 → 60.0 | 195.09 → 194.98 | 111,429 → 111,421 |
+
+Median peer cursor latency was 160 µs before and 163 µs after. The
+four workloads sustained the target frame rate in both runs. Active file
+transfer throughput and performance over a wide area network were outside
+this measurement.

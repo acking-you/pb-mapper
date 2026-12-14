@@ -1,10 +1,129 @@
+import 'dart:ui' show AppLifecycleState;
+
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pb_mapper_ui/src/ffi/android_clipboard.dart';
 import 'package:pb_mapper_ui/src/ffi/desktop_api.dart';
 import 'package:pb_mapper_ui/src/state/desktop_store.dart';
+import 'package:pb_mapper_ui/src/state/exchange_store.dart';
 
 import 'fake_desktop_api.dart';
 
 void main() {
+  testWidgets(
+    'Android receives in the background without reading and only sends from the current shortcut',
+    (tester) async {
+      final api = _ClipboardHost();
+      final sharing = ExchangeStore(
+        api,
+        host: true,
+        android: AndroidClipboard(),
+      )..others = [];
+      final messenger = tester.binding.defaultBinaryMessenger;
+      const channel = AndroidClipboard.channel;
+      var binding = 0;
+      var text = 'already on phone';
+      var reads = 0;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.getData') {
+          reads++;
+          return {'text': text};
+        }
+        return null;
+      });
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'bind') {
+          binding = (call.arguments as Map)['binding'] as int;
+        } else if (call.method == 'write') {
+          text = (call.arguments as Map)['text'] as String;
+        }
+        return null;
+      });
+      Future<void> send(int id) => messenger.handlePlatformMessage(
+        channel.name,
+        channel.codec.encodeMethodCall(
+          MethodCall('send', {'binding': id, 'text': text}),
+        ),
+        (_) {},
+      );
+      try {
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await sharing.enter();
+        await sharing.startAuto();
+        final first = binding;
+        final before = reads;
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        api.publish('sent by computer');
+        await sharing.refresh();
+        expect(text, 'sent by computer');
+        text = ' 003901\n';
+        await sharing.refresh();
+        expect(api.sent, isEmpty);
+        await send(first);
+        expect(reads, before);
+        expect(api.sent, [' 003901\n']);
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await sharing.refresh();
+        sharing.reset();
+        await sharing.enter();
+        await sharing.startAuto();
+        text = 'copied after reconnect';
+        await send(first);
+        expect(api.sent, hasLength(1));
+      } finally {
+        sharing.dispose();
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+        messenger.setMockMethodCallHandler(channel, null);
+      }
+    },
+  );
+
+  testWidgets(
+    'automatic clipboard sharing transfers new text unchanged in both directions and stops with the exchange',
+    (tester) async {
+      final api = _ClipboardHost();
+      final store = DesktopStore(api);
+      final sharing = store.viewerExchange;
+      final messenger = tester.binding.defaultBinaryMessenger;
+      var clipboard = 'previous text';
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.getData') return {'text': clipboard};
+        if (call.method == 'Clipboard.setData') {
+          clipboard = (call.arguments as Map)['text'] as String;
+        }
+        return null;
+      });
+      try {
+        await sharing.enter();
+        await sharing.startAuto();
+        await sharing.refresh();
+        expect(api.sent, isEmpty);
+        clipboard = ' 004260 ';
+        await sharing.refresh();
+        expect(api.sent, [' 004260 ']);
+        api.publish('from the other end');
+        await sharing.refresh();
+        expect(clipboard, 'from the other end');
+        await sharing.refresh();
+        expect(api.sent, hasLength(1));
+        sharing.reset();
+        clipboard = 'after disconnect';
+        await sharing.refresh();
+        expect(api.sent, hasLength(1));
+      } finally {
+        store.dispose();
+        messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+      }
+    },
+  );
+
   testWidgets('a sharing or configured host always has its invitation', (
     tester,
   ) async {
@@ -90,4 +209,38 @@ void main() {
       next.dispose();
     }
   });
+}
+
+class _ClipboardHost extends FakeDesktopApi {
+  final sent = <String>[];
+  int seq = 1;
+  String? current;
+  void publish(String value) {
+    current = value;
+    seq++;
+  }
+
+  @override
+  Future<Map<String, dynamic>> exchangeCall(
+    String action,
+    Map<String, Object?> arguments,
+  ) async {
+    if (action == 'publish') {
+      final value = arguments['text'] as String;
+      sent.add(value);
+      publish(value);
+      return {'seq': seq};
+    }
+    return {
+      'snapshot': arguments['since'] == seq
+          ? null
+          : <String, dynamic>{
+              'session': 'session',
+              'revision': seq,
+              'clipboard': current == null
+                  ? null
+                  : <String, dynamic>{'text': current, 'seq': seq},
+            },
+    };
+  }
 }

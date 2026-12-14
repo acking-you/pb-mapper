@@ -100,8 +100,22 @@ impl ActionStatus {
     }
 }
 
+/// One-based failed step. Completed includes explicit waits. A failed
+/// input may itself have been partially applied.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct StepProgress {
+    pub total: u8,
+    pub completed: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failed_step: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause: Option<FailureKind>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ActionReceipt {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<StepProgress>,
     pub action_id: String,
     pub status: ActionStatus,
     pub in_progress: bool,
@@ -186,6 +200,7 @@ impl Ledger {
             }
         }
         let receipt = ActionReceipt {
+            progress: None,
             action_id,
             status: ActionStatus::Unknown,
             in_progress: true,
@@ -232,6 +247,11 @@ impl Pending<'_> {
         &self.receipt.action_id
     }
 
+    pub fn progress(&mut self, progress: StepProgress) {
+        self.receipt.progress = Some(progress);
+        self.publish();
+    }
+
     pub fn accepted(&mut self, tier: Tier) {
         self.receipt.tier = Some(tier);
         self.receipt.status = ActionStatus::Accepted;
@@ -274,6 +294,85 @@ impl Drop for Pending<'_> {
         if self.receipt.in_progress {
             self.receipt.in_progress = false;
             self.publish();
+        }
+    }
+}
+
+/// The local owner's workbench. Names come only from the tool catalogue.
+/// Retain no arguments, screenshots, response text or caller-supplied IDs.
+#[derive(Default)]
+pub struct ActivityLog(Mutex<std::collections::VecDeque<std::sync::Arc<Mutex<Event>>>>);
+
+struct Event {
+    caller: Caller,
+    at: u64,
+    name: &'static str,
+    outcome: &'static str,
+    completed: Option<usize>,
+}
+
+#[derive(Serialize)]
+pub struct Activity {
+    pub at: u64,
+    pub name: &'static str,
+    pub outcome: &'static str,
+    pub completed: Option<usize>,
+    pub mine: bool,
+}
+
+pub struct InProgress(std::sync::Arc<Mutex<Event>>);
+
+impl ActivityLog {
+    pub fn begin(&self, caller: Caller, name: &'static str) -> InProgress {
+        let event = std::sync::Arc::new(Mutex::new(Event {
+            caller,
+            name,
+            at: millis(),
+            outcome: "running",
+            completed: None,
+        }));
+        let mut log = self.0.lock();
+        log.truncate(63);
+        log.push_front(event.clone());
+        InProgress(event)
+    }
+
+    pub fn recent(&self, caller: Caller) -> Vec<Activity> {
+        let now = millis();
+        let mut log = self.0.lock();
+        log.retain(|event| now.saturating_sub(event.lock().at) <= KEEP.as_millis() as u64);
+        log.iter()
+            .map(|event| {
+                let event = event.lock();
+                Activity {
+                    at: event.at,
+                    name: event.name,
+                    outcome: event.outcome,
+                    completed: event.completed,
+                    mine: event.caller == caller,
+                }
+            })
+            .collect()
+    }
+}
+
+impl InProgress {
+    pub fn progress(&self, completed: usize) {
+        self.0.lock().completed = Some(completed);
+    }
+
+    pub fn finish(self, failure: Option<FailureKind>, completed: Option<usize>) {
+        let mut event = self.0.lock();
+        event.outcome = failure.map_or("ok", FailureKind::as_str);
+        event.completed = completed.or(event.completed);
+    }
+}
+
+impl Drop for InProgress {
+    fn drop(&mut self) {
+        let mut event = self.0.lock();
+        if event.outcome == "running" {
+            event.outcome = "interrupted";
         }
     }
 }

@@ -12,25 +12,24 @@ use pb_mapper_computer_host::{
     BackendInfo, ComputerBackend, ComputerHost, ComputerOptions, Picture,
 };
 use pb_mapper_computer_proto::{
-    CaptureMeta, DisplayInfo, Failure, FocusRequest, ImageFormat, InputRequest, LaunchReply,
-    LaunchRequest, Permissions, Point, Rect, ScreenshotRequest, UiActReply, UiActRequest, UiTree,
-    UiTreeRequest, WindowInfo, WindowsRequest,
+    Action, CaptureMeta, DisplayInfo, Failure, FocusRequest, ImageFormat, InputRequest,
+    LaunchReply, LaunchRequest, Permissions, Point, Rect, ScreenshotRequest, UiActReply,
+    UiActRequest, UiTree, UiTreeRequest, WindowInfo, WindowsRequest,
 };
-use pb_mapper_desktop_host::{Backend, Display, Host, HostIdentity, HostOptions, Input};
+use pb_mapper_desktop_host::{
+    Backend, BackendCaps, Description, Display, Host, HostIdentity, HostOptions, HostOs, Input, Key,
+};
 use pb_mapper_testkit::{Relay, admin_credential};
 use serde_json::{Value, json};
 use std::net::SocketAddr;
-use std::sync::{
-    Arc,
-    atomic::{AtomicU32, Ordering},
-};
+use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const PNG: &[u8] = b"not really a png";
 
 /// A computer of one 2000x1000 display whose screenshots are `PNG`.
 struct Scripted {
-    inputs: Arc<AtomicU32>,
+    inputs: Arc<Mutex<Vec<Action>>>,
     miss_next: bool,
 }
 
@@ -69,7 +68,12 @@ impl ComputerBackend for Scripted {
         })
     }
     fn input(&mut self, request: &InputRequest) -> Result<u32, Failure> {
-        self.miss_next = self.inputs.fetch_add(1, Ordering::Relaxed) == 0;
+        let mut inputs = self.inputs.lock().unwrap();
+        self.miss_next = inputs.is_empty();
+        if matches!(request.actions.first(),Some(Action::Type{text}) if text == "denied") {
+            return Err(Failure::unsupported("no text input here"));
+        }
+        inputs.extend_from_slice(&request.actions);
         Ok(request.actions.len() as u32)
     }
     fn windows(&mut self, _: &WindowsRequest) -> Result<Vec<WindowInfo>, Failure> {
@@ -99,9 +103,20 @@ impl ComputerBackend for Scripted {
 
 /// A desktop of one 1920x1080 display, whose pictures are a JPEG header of
 /// 1600x900, all the agent reads.
-struct Desktop;
+struct Desktop(Option<tokio::sync::mpsc::UnboundedSender<Key>>);
 
 impl Backend for Desktop {
+    fn describe(&mut self, _: bool) -> pb_mapper_desktop_host::Result<Description> {
+        let mut caps = BackendCaps::default();
+        if self.0.is_some() {
+            caps.os = Some(HostOs::Android);
+        }
+        Ok(Description {
+            display: self.display()?,
+            caps,
+        })
+    }
+
     fn display(&mut self) -> pb_mapper_desktop_host::Result<Display> {
         Ok(Display {
             id: 1,
@@ -120,7 +135,12 @@ impl Backend for Desktop {
         jpeg.extend_from_slice(&[0xff, 0xd9]);
         Ok(jpeg)
     }
-    fn input(&mut self, _: &Input) -> pb_mapper_desktop_host::Result<()> {
+    fn input(&mut self, event: &Input) -> pb_mapper_desktop_host::Result<()> {
+        if let Some(tx) = &self.0
+            && let Input::Key { key, down: true } = event
+        {
+            let _ = tx.send(*key);
+        }
         Ok(())
     }
     fn release(&mut self) {}
@@ -133,33 +153,32 @@ fn relay_only() -> ConnectOptions {
     }
 }
 
-/// A machine sharing its desktop as `desktop:<name>` and, with
-/// `computer`, serving computer use as `computer:<name>` under the same
-/// identity.
+/// A desktop and its computer service under the same identity.
 struct Machine {
-    inputs: Arc<AtomicU32>,
+    inputs: Arc<Mutex<Vec<Action>>>,
     desktop: Host,
-    computer: Option<ComputerHost>,
+    computer: ComputerHost,
 }
 
 impl Machine {
-    async fn start(client: &Client, name: &str, computer: bool) -> Self {
+    async fn start(client: &Client, name: &str, connect: ConnectOptions) -> Self {
+        let allow_direct = connect.path == PathPolicy::Auto;
         let identity = HostIdentity::generate().unwrap();
         let mut options = HostOptions::new(format!("desktop:{name}"));
         options.allow_control = true;
-        options.allow_direct = false;
+        options.allow_direct = allow_direct;
         let desktop = Host::builder(options)
             .identity(identity)
-            .backend(|| Ok(Desktop))
+            .backend(|| Ok(Desktop(None)))
             .start(client)
             .await
             .unwrap();
-        let inputs = Arc::new(AtomicU32::new(0));
-        let computer = if computer {
+        let inputs = Arc::new(Mutex::new(Vec::new()));
+        let computer = {
             let mut options = ComputerOptions::new(format!("computer:{name}"));
             options.desktop_service = Some(desktop.invitation().service.clone());
             options.register = RegisterOptions {
-                allow_direct: false,
+                allow_direct,
                 ..Default::default()
             };
             let inputs = inputs.clone();
@@ -172,10 +191,9 @@ impl Machine {
                 })
                 .await
                 .unwrap();
+            host.follow_exchange(desktop.exchange_source());
             host.with_desktop(desktop.invitation().encode());
-            Some(host)
-        } else {
-            None
+            host
         };
         Self {
             desktop,
@@ -185,9 +203,7 @@ impl Machine {
     }
 
     async fn stop(self) {
-        if let Some(computer) = self.computer {
-            computer.stop().await.unwrap();
-        }
+        self.computer.stop().await.unwrap();
         self.desktop.stop().await.unwrap();
     }
 }
@@ -317,9 +333,9 @@ fn image_bytes(image: &Value) -> Vec<u8> {
         .unwrap()
 }
 
-async fn fleet_of(client: Client, computers: Vec<Computer>) -> Arc<Fleet> {
+async fn fleet_of(client: Client, options: ConnectOptions, computers: Vec<Computer>) -> Arc<Fleet> {
     let fleet = Arc::new(Fleet::new());
-    fleet.set_relay(client, relay_only()).await;
+    fleet.set_relay(client, options).await;
     fleet.replace(computers).await;
     fleet
 }
@@ -328,10 +344,11 @@ async fn fleet_of(client: Client, computers: Vec<Computer>) -> Arc<Fleet> {
 async fn agents_holding_the_token_work_computers_over_rest_and_mcp() {
     let relay = Relay::start("gateway-native").await;
     let client = Client::from_credential(relay.addr().to_string(), admin_credential(), true, None);
-    let machine = Machine::start(&client, "gw-native", true).await;
-    let invitation = machine.computer.as_ref().unwrap().invitation().clone();
+    let machine = Machine::start(&client, "gw-native", relay_only()).await;
+    let invitation = machine.computer.invitation().clone();
     let fleet = fleet_of(
         client,
+        relay_only(),
         vec![Computer {
             id: "box".into(),
             name: "Build box".into(),
@@ -478,7 +495,7 @@ async fn agents_holding_the_token_work_computers_over_rest_and_mcp() {
     let duplicate = agent.post(click_path, pixels.clone()).await;
     assert_eq!(duplicate.status, 409);
     assert_eq!(duplicate.json()["receipt"]["status"], "accepted");
-    assert_eq!(machine.inputs.load(Ordering::Relaxed), 1);
+    assert_eq!(machine.inputs.lock().unwrap().len(), 1);
     // Failures say their kind, under a status that matches it. Pixels that
     // name no capture are one: another agent's may be this computer's latest.
     for pixels in [
@@ -629,7 +646,50 @@ async fn agents_holding_the_token_work_computers_over_rest_and_mcp() {
         "stale_capture"
     );
     assert_eq!(agent.get(passive).await.json()["state"], "idle");
-    assert_eq!(machine.inputs.load(Ordering::Relaxed), 2);
+    assert_eq!(machine.inputs.lock().unwrap().len(), 2);
+    // A sequence runs in order, exactly once within a caller's receipt
+    // history. An invalid plan sends nothing. A rejected write stops the rest.
+    let steps = "/v1/computers/box/steps";
+    let plan = json!({"action_id":"scroll-then-copy","screenshot":true,"steps":[
+        {"op":"swipe","direction":"up"},
+        {"op":"tap","x":0.5,"y":0.4},
+        {"op":"shortcut","key":"copy"}
+    ]});
+    let done = agent.post(steps, plan.clone()).await.json();
+    assert_eq!(done["result"]["completed"], 3, "{done}");
+    assert_eq!(done["result"]["receipt"]["progress"]["completed"], 3);
+    assert_eq!(image_bytes(&done["images"][0]), PNG);
+    assert!(
+        !agent.post(steps, plan).await.json()["ok"]
+            .as_bool()
+            .unwrap()
+    );
+    let invalid = agent
+        .post(
+            steps,
+            json!({"steps":[{"op":"keys","chord":"enter"},
+        {"op":"tap","x":2,"y":0.5}]}),
+        )
+        .await
+        .json();
+    assert_eq!(invalid["error"]["kind"], "invalid_request");
+    let partial = agent.mcp(session,json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{
+        "name":"run_steps","arguments":{"computer":"box","steps":[
+            {"op":"keys","chord":"enter"},{"op":"type","text":"denied"},{"op":"keys","chord":"escape"}
+        ]}}})).await.json();
+    assert_eq!(
+        partial["result"]["structuredContent"]["receipt"]["progress"],
+        json!({
+            "completed":1,"failed_step":2,"total":3,"cause":"unsupported"
+        })
+    );
+    assert_eq!(
+        partial["result"]["structuredContent"]["receipt"]["status"], "partial",
+        "{partial}"
+    );
+    assert!(matches!(&machine.inputs.lock().unwrap()[2..],
+        [Action::Drag{from,to,..}, Action::Click{..}, Action::Keys{chord}, Action::Keys{chord:last}]
+        if from.y > to.y && chord == "primary+c" && last == "enter"));
     let unnamed = agent
         .mcp(
             session,
@@ -732,4 +792,63 @@ async fn the_gateway_holds_both_loopback_addresses_at_its_port() {
     .await;
     assert_eq!(listed.status, 200);
     gateway.stop().await;
+}
+
+#[path = "gateway/exchange.rs"]
+mod exchange;
+
+#[tokio::test]
+async fn android_navigation_uses_the_shared_screen_without_a_native_invitation() {
+    let relay = Relay::start("gw-phone").await;
+    let client = Client::from_credential(relay.addr().to_string(), admin_credential(), true, None);
+    let mut options = HostOptions::new("desktop:gw-phone");
+    options.allow_control = true;
+    options.allow_direct = false;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let host = Host::builder(options)
+        .identity(HostIdentity::generate().unwrap())
+        .backend(move || Ok(Desktop(Some(tx.clone()))))
+        .start(&client)
+        .await
+        .unwrap();
+    let fleet = fleet_of(
+        client,
+        relay_only(),
+        vec![Computer {
+            id: "phone".into(),
+            name: "Phone".into(),
+            source: Source::Added,
+            computer: None,
+            desktop: Some(host.invitation().clone()),
+        }],
+    )
+    .await;
+    let token = generate_token().unwrap();
+    let gateway = Gateway::start(fleet.clone(), GatewayOptions::new(0, token.clone()))
+        .await
+        .unwrap();
+    let agent = Agent::new(&gateway, &token);
+    let result = agent
+        .post(
+            "/v1/computers/phone/steps",
+            json!({"steps":[
+                {"op":"nav","key":"back"},
+                {"op":"nav","key":"home"},
+                {"op":"nav","key":"recents"}
+            ],"screenshot":true}),
+        )
+        .await
+        .json();
+    assert_eq!(result["result"]["completed"], 3, "{result}");
+    for expected in [Key::Escape, Key::Meta, Key::H, Key::Alt, Key::Tab] {
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+                .await
+                .unwrap(),
+            Some(expected)
+        );
+    }
+    gateway.stop().await;
+    fleet.close().await;
+    host.stop().await.unwrap();
 }

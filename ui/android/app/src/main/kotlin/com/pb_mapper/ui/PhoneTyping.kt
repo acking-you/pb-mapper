@@ -58,13 +58,6 @@ internal class PhoneTyping(private val service: AccessibilityService, private va
         return recent || SystemClock.uptimeMillis() < deadline + FOCUS_SETTLE_MS
     }
 
-    /** The keyboard connection to the focused field (Android 13 and later). */
-    private fun connection() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        service.inputMethod?.currentInputConnection
-    } else {
-        null
-    }
-
     /**
      * Whether text and keys go as a keyboard's would: Android 13 or later,
      * and Android gave the service its keyboard side.
@@ -111,9 +104,11 @@ internal class PhoneTyping(private val service: AccessibilityService, private va
     fun text(typed: String, wanted: () -> Boolean = { true }): String {
         val recent = awaitFocus()
         if (!wanted()) return "dropped"
-        connection()?.let {
-            it.commitText(typed, 1, null)
-            return "input_method"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            service.inputMethod?.currentInputConnection?.let {
+                it.commitText(typed, 1, null)
+                return "input_method"
+            }
         }
         val field = focusedField(recent)
         setText(field, TextEdit.insert(currentText(field), field.textSelectionStart, field.textSelectionEnd, typed))
@@ -128,21 +123,24 @@ internal class PhoneTyping(private val service: AccessibilityService, private va
     fun key(code: Int, meta: Int, down: Boolean, wanted: () -> Boolean = { true }) {
         awaitFocus()
         if (!wanted()) return
-        val keyboard = connection()
-        if (keyboard != null) {
-            keyboard.sendKeyEvent(event(code, meta, down))
-        } else if (down) {
-            fallback(code, meta)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            service.inputMethod?.currentInputConnection?.let {
+                it.sendKeyEvent(event(code, meta, down))
+                return
+            }
         }
+        if (down) fallback(code, meta)
     }
 
     /** A key pressed and released, as computer use sends a chord; the route taken. */
     fun tap(code: Int, meta: Int): String {
         awaitFocus()
-        connection()?.let {
-            it.sendKeyEvent(event(code, meta, true))
-            it.sendKeyEvent(event(code, meta, false))
-            return "input_method"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            service.inputMethod?.currentInputConnection?.let {
+                it.sendKeyEvent(event(code, meta, true))
+                it.sendKeyEvent(event(code, meta, false))
+                return "input_method"
+            }
         }
         return fallback(code, meta)
     }

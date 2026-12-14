@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+- On Android, switching from a smaller video stream to a full-screen screenshot now fills the picture instead of leaving black bands along the right and bottom edges.
+- On Android, pick multiple files with their original names, save a verified file directly to a folder or share it with another app. Each selected document is staged separately.
+- Android can receive clipboard text while you use another app. With sync on, send a copy back from the screen sharing notification or the Quick Settings tile. Your keyboard stays selected.
+- Local scripts can upload and download whole files with a single HTTP request in each direction. The gateway streams the bytes and checks SHA-256. Each upload has one action receipt.
+- Agents can run short, ordered input sequences with one REST or MCP call, use directional swipes and Android navigation, and apply desktop shortcuts. Optional final screenshots and session-scoped receipts help check the outcome.
+- The app's Workbench lets you compose actions on a screenshot, run the same tools as an agent, follow live progress and stop a sequence. The REST example targets a device you select.
+- Hosts can enable Files & messages for a sharing session. Viewers, the Workbench and agents can exchange messages, arbitrary files with SHA-256 and plain clipboard text. Optional two-way clipboard sync preserves verification codes and whitespace. Computers can offer a one-use path to their existing SSH server.
+- The Rust SDK exposes `computer::steps` and `computer::exchange`. The local Node.js and Bun client adds sequences, shared messages, clipboard text, streamed files and SSH.
+
 ## [0.20.0] - 2026-12-14
 
 - Remote desktop opens in View mode. Up to four viewers can join. Agents can request JPEG pictures alongside live H.264 or H.265 video in either connection order. Connecting to an older host with a legacy video stream requires confirmation in the app.

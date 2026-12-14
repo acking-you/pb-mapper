@@ -217,6 +217,8 @@ jobs:
             crates/pb-mapper-desktop-still \
             crates/pb-mapper-desktop-qos \
             crates/pb-mapper-desktop-transport \
+            crates/pb-mapper-exchange-proto \
+            crates/pb-mapper-exchange \
             crates/pb-mapper-android-bridge \
             crates/pb-mapper-desktop-platform \
             crates/pb-mapper-desktop-mac \
@@ -235,6 +237,7 @@ jobs:
             crates/pb-mapper-computer-sessions \
             crates/pb-mapper-computer-actions \
             crates/pb-mapper-computer-agent \
+            crates/pb-mapper-computer-steps \
             crates/pb-mapper-computer-fleet \
             crates/pb-mapper-computer-mcp \
             crates/pb-mapper-computer-gateway \

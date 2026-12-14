@@ -8,12 +8,14 @@
 //! served concurrently. Only JSON-RPC goes to stdout; logs go to stderr.
 
 mod call;
+mod exchange;
 mod format;
 mod reply;
 mod rpc;
 mod tools;
 
 pub use call::{ToolFailure, call, call_from, call_on};
+pub use exchange::{failure as exchange_failure, send_stream};
 pub use pb_mapper_computer_agent::Caller;
 pub use reply::{Image, Part, Reply, mcp_result};
 pub use rpc::{

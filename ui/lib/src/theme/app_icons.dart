@@ -17,6 +17,13 @@ abstract final class AppIconSize {
 /// chosen at runtime, because a non-const [IconData] defeats the icon font's
 /// tree shaking.
 abstract final class AppIcons {
+  static const IconData exchange = LucideIcons.messagesSquare400;
+  static const IconData send = LucideIcons.send400;
+  static const IconData workbench = LucideIcons.squareTerminal400;
+  static const IconData clipboard = LucideIcons.clipboard400;
+  static const IconData attach = LucideIcons.paperclip400;
+  static const IconData activity = LucideIcons.activity400;
+
   // Destinations.
   static const IconData overview = LucideIcons.orbit400;
   static const IconData tunnels = LucideIcons.route400;

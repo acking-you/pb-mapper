@@ -3098,6 +3098,7 @@ dependencies = [
  "pb-mapper-computer-mcp",
  "pb-mapper-computer-proto",
  "pb-mapper-computer-sessions",
+ "pb-mapper-computer-steps",
  "pb-mapper-desktop",
  "pb-mapper-server",
  "serde_json",
@@ -3216,6 +3217,7 @@ dependencies = [
  "pb-mapper-desktop-proto",
  "pb-mapper-desktop-transport",
  "pb-mapper-desktop-viewer",
+ "pb-mapper-exchange",
  "pb-mapper-testkit",
  "quinn-plus",
  "serde",
@@ -3291,6 +3293,7 @@ version = "0.20.0"
 dependencies = [
  "base64 0.23.1",
  "bytes",
+ "futures-util",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -3299,7 +3302,11 @@ dependencies = [
  "pb-mapper-computer-host",
  "pb-mapper-computer-mcp",
  "pb-mapper-computer-proto",
+ "pb-mapper-core",
  "pb-mapper-desktop-host",
+ "pb-mapper-desktop-viewer",
+ "pb-mapper-exchange",
+ "pb-mapper-server",
  "pb-mapper-testkit",
  "ring",
  "serde",
@@ -3323,6 +3330,7 @@ dependencies = [
  "pb-mapper-computer-win",
  "pb-mapper-desktop-access",
  "pb-mapper-desktop-transport",
+ "pb-mapper-exchange",
  "rand 0.10.2",
  "serde",
  "serde_json",
@@ -3359,6 +3367,8 @@ dependencies = [
  "pb-mapper-computer-agent",
  "pb-mapper-computer-fleet",
  "pb-mapper-computer-proto",
+ "pb-mapper-computer-steps",
+ "pb-mapper-exchange",
  "serde",
  "serde_json",
  "tokio",
@@ -3413,6 +3423,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pb-mapper-computer-steps"
+version = "0.20.0"
+dependencies = [
+ "pb-mapper-computer-agent",
+ "pb-mapper-computer-proto",
+ "serde",
+ "tokio",
+]
+
+[[package]]
 name = "pb-mapper-computer-win"
 version = "0.20.0"
 dependencies = [
@@ -3456,6 +3476,7 @@ dependencies = [
  "pb-mapper-desktop-host",
  "pb-mapper-desktop-proto",
  "pb-mapper-desktop-viewer",
+ "pb-mapper-exchange",
  "pb-mapper-server",
  "pb-mapper-testkit",
  "quinn-plus",
@@ -3542,6 +3563,7 @@ dependencies = [
  "pb-mapper-desktop-still",
  "pb-mapper-desktop-transport",
  "pb-mapper-desktop-viewer",
+ "pb-mapper-exchange",
  "pb-mapper-testkit",
  "quinn-plus",
  "ring",
@@ -3684,6 +3706,7 @@ dependencies = [
  "pb-mapper-desktop-proto",
  "pb-mapper-desktop-qos",
  "pb-mapper-desktop-transport",
+ "pb-mapper-exchange",
  "pb-mapper-testkit",
  "quinn-plus",
  "serde",
@@ -3705,6 +3728,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "pb-mapper-exchange"
+version = "0.20.0"
+dependencies = [
+ "bytes",
+ "parking_lot",
+ "pb-mapper-client",
+ "pb-mapper-desktop-transport",
+ "pb-mapper-exchange-proto",
+ "ring",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+]
+
+[[package]]
+name = "pb-mapper-exchange-proto"
+version = "0.20.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "pb-mapper-ffi"
 version = "0.1.0"
 dependencies = [
@@ -3722,6 +3769,7 @@ dependencies = [
  "pb-mapper-computer-android",
  "pb-mapper-computer-gateway",
  "pb-mapper-computer-host",
+ "pb-mapper-computer-mcp",
  "pb-mapper-computer-proto",
  "pb-mapper-core",
  "pb-mapper-desktop-video-ffi",

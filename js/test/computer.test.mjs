@@ -2,6 +2,9 @@ import { expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { ComputerClient, renderOperatorOverlay } from "pb-mapper/computer";
 
@@ -60,6 +63,32 @@ test.skipIf(!example)(
       expect(session.state).toBe("connected");
       expect(session.recovery.application.state).toBe("timeout");
       expect(session.recovery.desktop_idle_in_ms).toBeGreaterThan(0);
+      // A real desktop fallback performs one script and delivers a file
+      // through the SDK without a native filesystem or shell grant.
+      const script = await sdk.runSteps(id, [
+        { op: "swipe", direction: "up" },
+        { op: "tap", x: 0.5, y: 0.25 },
+      ], { screenshot: true });
+      expect(script.result.completed).toBe(2);
+      expect(script.result.receipt.status).toBe("accepted");
+      const directory = await mkdtemp(join(tmpdir(), "pb-exchange-"));
+      try {
+        const source = join(directory, "source.bin");
+        const saved = join(directory, "saved.bin");
+        const data = randomBytes(1024 * 1024 + 37);
+        await writeFile(source, data);
+        const exchange = await sdk.exchange(id);
+        const file = await sdk.sendFile(id, source, undefined, exchange);
+        await sdk.receiveFile(id, file.id, saved, exchange);
+        expect((await readFile(saved)).equals(data)).toBe(true);
+        await sdk.sendMessage(id, "delivered", exchange);
+        await sdk.shareClipboard(id, " 000123 ", exchange);
+        const shared = await sdk.exchange(id, exchange);
+        expect(shared.messages[0].text).toBe("delivered");
+        expect(shared.clipboard.text).toBe(" 000123 ");
+      } finally {
+        await rm(directory, { recursive: true });
+      }
       // Owner administration is separate from every tool in the fleet.
       const ordinary = sdk.owner(id, ownerKey);
       const admin = sdk.owner(id, managerKey);

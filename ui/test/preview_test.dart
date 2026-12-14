@@ -276,8 +276,8 @@ Future<ViewerPrefs> _sheetSeen() async {
   return prefs;
 }
 
-/// The app's face on Windows, Segoe UI, from this machine's own fonts: no
-/// other machine has it, and there a Windows preview's words are boxes.
+/// Use the real Segoe UI when installed. On other hosts, preview the
+/// layout with the app's bundled face in place of the test box glyphs.
 Future<void> _loadSegoeUi() async {
   final fonts = Directory(
     '${Platform.environment['SystemRoot'] ?? r'C:\Windows'}/Fonts',
@@ -286,8 +286,14 @@ Future<void> _loadSegoeUi() async {
     for (final name in ['segoeui.ttf', 'seguisb.ttf', 'segoeuib.ttf'])
       File('${fonts.path}/$name'),
   ].where((file) => file.existsSync());
-  if (files.isEmpty) return;
   final loader = FontLoader('Segoe UI');
+  if (files.isEmpty) {
+    for (final weight in ['Regular', 'Medium', 'SemiBold', 'Bold']) {
+      loader.addFont(
+        rootBundle.load('assets/fonts/GoogleSansFlex-$weight.ttf'),
+      );
+    }
+  }
   for (final file in files) {
     loader.addFont(Future.value(ByteData.sublistView(file.readAsBytesSync())));
   }
@@ -738,6 +744,9 @@ void main() {
           size: const Size(1440, 1900),
           vault: previewComputers(),
         );
+        await openPlanet(tester, 'agents');
+        await tester.ensureVisible(find.byKey(const Key('agents-test-c2')));
+        await settle(tester);
         await tester.tap(find.byKey(const Key('agents-test-c2')));
         await settle(tester);
         await _capture(tester, 'remote_agents_$name');
@@ -753,6 +762,7 @@ void main() {
         size: const Size(1440, 1100),
         vault: previewComputers(),
       );
+      await openPlanet(tester, 'agents');
       await tester.ensureVisible(find.byKey(const Key('agents-connect')));
       await settle(tester);
       await tester.tap(find.byKey(const Key('agents-connect')));
@@ -769,6 +779,9 @@ void main() {
         size: const Size(1100, 1900),
         vault: previewComputers(),
       );
+      await openPlanet(tester, 'agents');
+      await tester.ensureVisible(find.byKey(const Key('agents-host-more')));
+      await settle(tester);
       await tester.tap(find.byKey(const Key('agents-host-more')));
       await settle(tester);
       await _capture(tester, 'remote_agents_blocked');
@@ -818,6 +831,9 @@ void main() {
             () => Future<void>.delayed(const Duration(milliseconds: 500)),
           );
           await decodePreviewPicture(tester);
+          await openPlanet(tester, 'share');
+          await tester.ensureVisible(find.byKey(const Key('host-qr')));
+          await settle(tester);
           await tester.tap(find.byKey(const Key('host-qr')));
           await settle(tester);
           await _capture(tester, 'remote_sharing_$name');
@@ -835,7 +851,7 @@ void main() {
           size: const Size(1440, 900),
           vault: previewComputers(),
         );
-        await tester.tap(find.byKey(const Key('remote-add')));
+        await openPlanet(tester, 'add');
         await settle(tester);
         await tester.enterText(
           find.byKey(const Key('add-invite')),

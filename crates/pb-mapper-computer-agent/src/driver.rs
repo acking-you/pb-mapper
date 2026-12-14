@@ -247,6 +247,10 @@ pub struct Driver {
 }
 
 struct Machine {
+    activity: crate::actions::ActivityLog,
+    scripts: tokio::sync::RwLock<()>,
+    stop_steps: tokio::sync::watch::Sender<u64>,
+    exchange: std::sync::OnceLock<Arc<pb_mapper_exchange::Peer>>,
     reading: std::sync::atomic::AtomicUsize,
     ledger: Ledger,
     sessions: pb_mapper_computer_sessions::Sessions,
@@ -333,6 +337,10 @@ impl Driver {
             caller: Caller::new(),
             implied: false,
             inner: Arc::new(Machine {
+                activity: Default::default(),
+                scripts: Default::default(),
+                stop_steps: tokio::sync::watch::channel(0).0,
+                exchange: Default::default(),
                 reading: Default::default(),
                 ledger: Ledger::default(),
                 remote: computer.map(|invitation| {
@@ -422,6 +430,12 @@ impl Driver {
         self.inner.desktop_invitation.is_some()
     }
 
+    /// Only a screen invitation was supplied. Desktop computers may
+    /// share that identity with a native host. Phones never do.
+    pub fn screen_invitation_only(&self) -> bool {
+        self.has_desktop() && (self.implied || self.inner.remote.is_none())
+    }
+
     fn closed(&self) -> bool {
         self.inner.closed.load(Ordering::Relaxed)
     }
@@ -433,6 +447,10 @@ impl Driver {
         self.inner.sessions.native_control(None);
         self.inner.sessions.native_activity(None);
         self.inner.sessions.native_operators(None);
+        self.interrupt_steps();
+        if let Some(peer) = self.inner.exchange.get() {
+            peer.close();
+        }
         if let Some(remote) = &self.inner.remote {
             remote.close();
         }
@@ -611,6 +629,18 @@ impl Driver {
         }
     }
 
+    /// A remembered Android screen and the phone's agent host always
+    /// use separate identities. Never probe that second identity again
+    /// while the current desktop has positively identified the phone.
+    fn phone_screen_only(&self) -> bool {
+        self.implied
+            && self.state().link.as_ref().is_some_and(|link| {
+                link.alive()
+                    && link.viewer.status().host_os
+                        == Some(pb_mapper_desktop_proto::protocol::HostOs::Android)
+            })
+    }
+
     /// The native path's answer, or why to use the desktop instead.
     async fn try_native<T: DeserializeOwned>(
         &self,
@@ -629,6 +659,12 @@ impl Driver {
                 Via::Native => Err(Failure::unsupported("no computer service is configured")),
                 _ => Ok(Err("no computer service is configured".into())),
             };
+        }
+        if via == Via::Auto && expected.is_none() && self.phone_screen_only() {
+            return Ok(Err(
+                "Android screen control. Add the phone's AI agents invitation for native tools."
+                    .into(),
+            ));
         }
         let paused = self
             .state()

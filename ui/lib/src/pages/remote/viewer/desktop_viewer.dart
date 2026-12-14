@@ -14,6 +14,7 @@ import 'remote_input.dart';
 import 'remote_viewport.dart';
 import 'touch_gestures.dart';
 import 'viewer_menus.dart';
+import '../exchange_panel.dart';
 import 'viewer_overlays.dart';
 import 'viewer_stage.dart';
 import 'viewer_title_bar.dart';
@@ -263,6 +264,10 @@ class _DesktopViewerState extends State<DesktopViewer> with WindowListener {
     onDisplayMode: (target) =>
         (widget.onDisplayMode ?? _desktop.setDisplayMode)(target),
     onMaxFps: (fps) => (widget.onMaxFps ?? _desktop.setMaxFps)(fps),
+    onExchange: () {
+      _input.releaseAll();
+      unawaited(showExchange(context, _desktop.viewerExchange));
+    },
     onTypeText: () => unawaited(_typeText()),
     onBack: widget.onBack == null ? null : () => widget.onBack?.call(),
     onReconnect: () => (widget.onReconnect ?? _reconnect)(),
@@ -363,6 +368,14 @@ class _DesktopViewerState extends State<DesktopViewer> with WindowListener {
                             stats: _desktop.stats,
                           ),
                         ),
+                ),
+                Positioned(
+                  left: 14,
+                  bottom: 14,
+                  child: ExchangeIndicator(
+                    store: _desktop.viewerExchange,
+                    open: _actions.onExchange,
+                  ),
                 ),
                 Positioned(
                   left: 12,

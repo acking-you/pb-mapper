@@ -8,11 +8,13 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
 import '../common/permission_card.dart';
+import '../ffi/android_clipboard.dart';
 import '../ffi/desktop_api.dart';
 import '../ffi/desktop_video.dart';
 import '../ffi/display_refresh.dart';
 import '../ffi/phone_channel.dart';
 import 'desktop_input.dart';
+import 'exchange_store.dart';
 
 export '../ffi/desktop_api.dart'
     show DesktopCallException, DesktopInvitationFormat, DesktopInvitationInfo;
@@ -306,11 +308,32 @@ class DesktopStore {
        _onRestartReady = onRestartReady,
        _unlockVault = unlockVault,
        _displayRefresh = displayRefresh ?? DisplayRefresh.platform() {
+    final clipboard = Platform.isAndroid ? AndroidClipboard() : null;
+    hostExchange = ExchangeStore(_api, host: true, android: clipboard);
+    viewerExchange = ExchangeStore(_api, host: false, android: clipboard);
+    agentExchange = ExchangeStore(_api, host: false, android: clipboard);
+    hostExchange.others = [viewerExchange, agentExchange];
+    viewerExchange.others = [hostExchange, agentExchange];
+    agentExchange.others = [hostExchange, viewerExchange];
+    _hostView.addListener(() {
+      final v = _hostView.value;
+      if (hostExchange.active &&
+          (!v.sharing || !v.controlAllowed || v.background)) {
+        hostExchange.reset();
+      }
+    });
+    _session.addListener(() {
+      final v = _session.value;
+      if (viewerExchange.active && (!v.connected || !v.controlAllowed)) {
+        viewerExchange.reset();
+      }
+    });
     _geometry.addListener(_publishCursor);
     _hostChanges = _api.hostChanges.listen((_) => _onHostChanged());
   }
 
   final DesktopApiClient _api;
+  late final ExchangeStore hostExchange, viewerExchange, agentExchange;
   final DesktopTextureFactory _textures;
   final DisplayRefresh _displayRefresh;
   final DateTime Function() _now;
@@ -2827,6 +2850,7 @@ class DesktopStore {
   /// writes a thumbnail, bounded to 300 ms; it never blocks on it.
   Future<void> disconnect({String? snapshotPath}) {
     if (_disposed) return Future.value();
+    viewerExchange.reset();
     final fresh = _session.value.fresh;
     final texture = _texture;
     final image = _jpegImage.value;
@@ -3379,6 +3403,9 @@ class DesktopStore {
   void dispose() {
     if (_disposed) return;
     _cancelHostResume();
+    hostExchange.dispose();
+    viewerExchange.dispose();
+    agentExchange.dispose();
     _disposed = true;
     _serial++;
     _target = null;

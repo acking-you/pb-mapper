@@ -1,0 +1,19 @@
+[package]
+name = "pb-mapper-computer-steps"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Bounded, capture-bound sequences for pb-mapper computer use"
+publish = ["crates-io"]
+
+[dependencies]
+pb-mapper-computer-agent.workspace = true
+pb-mapper-computer-proto.workspace = true
+serde.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

@@ -6,7 +6,9 @@
 //! agent (Claude Code, a script) ──HTTP, 127.0.0.1, Bearer token──▶ Gateway
 //!   POST /mcp                         MCP Streamable HTTP; every tool takes `computer`
 //!   GET  /v1/computers, /v1/tools     REST
-//!   POST /v1/computers/{id}/tools/{tool}, /v1/computers/{id}/check
+//!   POST /v1/computers/{id}/tools/{tool}, /v1/computers/{id}/steps, /v1/computers/{id}/check
+//!   PUT  /v1/computers/{id}/files/{name}    stream to the current exchange
+//!   GET  /v1/computers/{id}/files/{id}      stream a published file
 //!                                       │
 //!                                     Fleet ── a Driver per computer, made when first worked
 //!                                       └──relay / LAN / direct──▶ its computer service,

@@ -23,6 +23,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 [dependencies]
 pb-mapper-client.workspace = true
 pb-mapper-desktop = { workspace = true, optional = true }
+pb-mapper-computer-steps = { workspace = true, optional = true }
 pb-mapper-computer-agent = { workspace = true, optional = true }
 pb-mapper-computer-fleet = { workspace = true, optional = true }
 pb-mapper-computer-host = { workspace = true, optional = true }
@@ -34,6 +35,7 @@ pb-mapper-computer-mcp = { workspace = true, optional = true }
 [features]
 computer-use = [
     "desktop", "p2p",
+    "dep:pb-mapper-computer-steps",
     "dep:pb-mapper-computer-agent",
     "dep:pb-mapper-computer-fleet",
     "dep:pb-mapper-computer-host",

@@ -39,3 +39,4 @@ pub use pb_mapper_desktop_viewer::{
     VideoConsumer, VideoInfo, VideoSink, VideoUnit, Viewer, ViewerConfig, ViewerLink, ViewerReason,
     ViewerState, ViewerStats, ViewerStatus, supervisor,
 };
+pub use pb_mapper_exchange as exchange;

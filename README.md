@@ -220,14 +220,21 @@ The app opens in view mode. Set combined, human and agent limits under
 operator's last position, role and number.
 
 Linux, iPhones and iPads cannot host a desktop yet. Sharing a Mac's lock
-screen, desktop audio, clipboard and file transfer are pending. The hosts are
+screen and desktop audio are pending. The hosts are
 the way to every device: each is one backend behind a seam that already
 exists, and [Platforms](docs/remote-desktop.md#platforms) is the guide to
-writing the one for Linux. The Android host has run on an emulator in CI and on no phone yet; its
+writing the one for Linux. CI runs the Android host on an emulator. Full
 [device acceptance](scripts/test/android-host-acceptance.md) is
 outstanding, as is the helper's acceptance for UAC prompts
 under Windows' default secure-desktop policy, and for password entry on a
 locked screen.
+
+**Work with an agent.** Open AI agents, choose a computer and use Workbench to
+build a sequence on a screenshot. People and agents use the same tools. Turn
+on Files & messages on the host to send files, talk, sync plain clipboard
+text or connect to an existing SSH server. On Android, send a copy from the
+screen sharing notification or a Quick Settings tile. See the [walkthrough and REST
+examples](docs/agent-remote-control.md).
 
 ## SDKs
 

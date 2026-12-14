@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="document_error">无法打开或保存文件，请检查剩余空间和文件访问权限。</string>
+    <string name="document_limits">一次最多选择 32 个文件，合计不超过 8 GiB。</string>
     <string name="phone_service_label">pb-mapper 远程控制</string>
     <string name="phone_service_description">让你在 pb-mapper 中邀请的人操作这台手机：获准控制的屏幕观看者，或你允许使用它的 AI 智能体。他们可以点按、滑动、输入、按返回键和主屏幕键，智能体还可以查看屏幕并读取应用显示的内容。它只按对方的请求行动，并且只在你以可控制方式共享屏幕或允许智能体使用这台手机时生效。你可以随时在这里关闭它。</string>
     <string name="screen_share_channel">屏幕共享</string>
@@ -8,4 +10,13 @@
     <string name="screen_share_stop">停止共享</string>
     <string name="screen_share_ended_title">屏幕共享已结束</string>
     <string name="screen_share_ended_text">手机锁屏后，Android 会结束屏幕共享。点按打开 pb-mapper 重新共享。</string>
+    <string name="clipboard_send">发送剪贴板</string>
+    <string name="clipboard_tile">发送到 pb-mapper</string>
+    <string name="clipboard_tile_action">@string/clipboard_send</string>
+    <string name="clipboard_tile_ready">快捷设置里已添加「发送到 pb-mapper」。</string>
+    <string name="clipboard_tile_guide">请编辑下拉快捷设置，添加「发送到 pb-mapper」。</string>
+    <string name="clipboard_sending">正在发送到本次共享…</string>
+    <string name="clipboard_sent">剪贴板已发送到本次共享。</string>
+    <string name="clipboard_no_text">请先复制一段文字。</string>
+    <string name="clipboard_unavailable">发送失败，请检查剪贴板同步是否仍在开启。</string>
 </resources>

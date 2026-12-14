@@ -441,8 +441,57 @@ impl Remote {
 
     /// A connection of its own, spliced to local port `port` on the host.
     pub async fn forward(&self, port: u16) -> Result<Forwarded, CallError> {
+        self.upgrade(Request::Forward(ForwardRequest { port }))
+            .await
+    }
+
+    pub(crate) fn exchange_peer(&self) -> Arc<pb_mapper_exchange::Peer> {
+        use pb_mapper_exchange::{Error, Peer, Pipe, Refusal};
+        let remote = Arc::new(Self::new(
+            self.client.clone(),
+            self.invitation.clone(),
+            self.options,
+        ));
+        Peer::new(move || {
+            let remote = remote.clone();
+            async move {
+                let forwarded =
+                    remote
+                        .upgrade(Request::Exchange)
+                        .await
+                        .map_err(|error| match error {
+                            CallError::IdentityChanged => Error::Refused(Refusal::IdentityChanged),
+                            CallError::Transport { error, .. } => Error::Io(error),
+                            CallError::Denied(DenyReason::Busy) => Error::Refused(Refusal::Busy),
+                            CallError::Remote(failure) if failure.kind == FailureKind::Busy => {
+                                Error::Refused(Refusal::Busy)
+                            }
+                            CallError::Remote(failure)
+                                if matches!(
+                                    failure.kind,
+                                    FailureKind::PermissionDenied
+                                        | FailureKind::ControlDenied
+                                        | FailureKind::Revoked
+                                ) =>
+                            {
+                                Error::Refused(Refusal::NoControl)
+                            }
+                            CallError::Denied(DenyReason::Token | DenyReason::Revoked) => {
+                                Error::Refused(Refusal::NoControl)
+                            }
+                            _ => Error::Refused(Refusal::Disabled),
+                        })?;
+                Ok(Pipe {
+                    stream: forwarded.stream,
+                    tunnel: forwarded.tunnel,
+                })
+            }
+        })
+    }
+
+    async fn upgrade(&self, request: Request) -> Result<Forwarded, CallError> {
         let mut conn = self.opened().await?;
-        let json = serde_json::to_vec(&Request::Forward(ForwardRequest { port }))
+        let json = serde_json::to_vec(&request)
             .map_err(|_| CallError::Protocol("the request does not encode"))?;
         let (json, _) = exchange(&mut conn, &json, &[], HANDSHAKE)
             .await

@@ -1,5 +1,10 @@
 # Embedded remote desktop (issue #50)
 
+See [Remote control for agents](agent-remote-control.md) for the visual
+Workbench and the optional file, chat, clipboard and SSH channel. The
+extension uses a separate authenticated connection and `exchange_v1`.
+An observer invitation alone never opens this channel.
+
 The optional Rust SDK component and existing Flutter UI share a Windows or Mac
 screen, or an Android phone's, through an existing pb-mapper deployment. The
 implementation includes
@@ -5963,7 +5968,8 @@ routing; QUIC carrier and independent cross-network UI acceptance remain separat
 | Rotated displays on a Windows host | Turned upright by the video processor where it has the rotation cap; each angle upright, clicks landing where aimed, the converter's ignored GPU test and a GPU without the cap outstanding on a device |
 | Linux hosts, macOS before 12.3, Android before 11, Windows hosts without Media Foundation | Unsupported |
 | Concurrent viewing | Four seats, including still viewers. See [operator cursors](#operator-cursors) for the separate control limits. |
-| Desktop audio, clipboard, file transfer and recording | Not implemented |
+| Clipboard text, messages, files and SSH | Enable [Files & messages](agent-remote-control.md) for the current control session. Android includes a notification action and Quick Settings tile for sending text. |
+| Desktop audio and recording | Not implemented |
 
 Background operation follows each platform's own constraints. Linux needs its
 own host capture/input backend and user-session service integration. macOS

@@ -108,6 +108,8 @@ pub mod computer {
     pub use pb_mapper_computer_host as host;
     pub use pb_mapper_computer_proto as proto;
     pub use pb_mapper_computer_sessions as sessions;
+    pub use pb_mapper_computer_steps as steps;
+    pub use pb_mapper_desktop::exchange;
 
     pub use agent::{
         ActionReceipt, ActionReport, ActionStatus, Caller, Driver, Gesture, Shot, Submitted,

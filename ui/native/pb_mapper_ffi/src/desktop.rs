@@ -21,6 +21,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 
 mod background;
+mod exchange;
 mod host;
 mod operators;
 // What only a phone's hosts need. It names no Android API, so every
@@ -66,6 +67,7 @@ const MAX_REQUEST: usize = 16 * 1024;
 
 #[derive(Default)]
 pub(crate) struct DesktopState {
+    transfers: exchange::Transfers,
     // Outbound connection setup must never hold the local host's stop/revoke
     // lock. Each endpoint owns its lifecycle independently.
     host: tokio::sync::Mutex<HostSlot>,
@@ -341,7 +343,7 @@ pub unsafe extern "C" fn pb_mapper_desktop_call_json(
     respond(unsafe { handle.as_ref() }, |handle| {
         // SAFETY: null or NUL-terminated, as the caller guarantees.
         let text = unsafe { parse_c_string(request, "request") }?;
-        if text.len() > MAX_REQUEST {
+        if text.len() > 2 * 1024 * 1024 {
             return Err(CtlError::invalid_argument("desktop request too large"));
         }
         let request = serde_json::from_str::<Value>(&text)
@@ -349,7 +351,12 @@ pub unsafe extern "C" fn pb_mapper_desktop_call_json(
         // The remembered computers and computer use have their own strict
         // request types.
         let op = request["op"].as_str().unwrap_or_default();
-        let reply = if op.starts_with("computers_") {
+        if text.len() > MAX_REQUEST && !matches!(op, "exchange_publish" | "computer_use_tool") {
+            return Err(CtlError::invalid_argument("desktop request too large"));
+        }
+        let reply = if op.starts_with("exchange_") {
+            handle.runtime.block_on(exchange::call(handle, request))
+        } else if op.starts_with("computers_") {
             let reply = handle
                 .runtime
                 .block_on(crate::desktop_computers::call(handle, request));

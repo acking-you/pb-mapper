@@ -89,6 +89,8 @@ internal class ScreenCapture(
     private var width = 0
     private var height = 0
     private var mirrored = false
+    private var mirrorWidth = 0
+    private var mirrorHeight = 0
 
     /** [frames] when the display was last given the texture to mirror into. */
     private var framesAtMirror = 0L
@@ -128,11 +130,7 @@ internal class ScreenCapture(
         try {
             Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY)
             gl = ScreenGl()
-            texture = SurfaceTexture(gl.texture)
-            surface = Surface(texture)
-            texture.setOnFrameAvailableListener({ arrived() }, callbacks)
             val display = geometry()
-            texture.setDefaultBufferSize(display.width, display.height)
             // Asked of Android before the lock is taken: listing the
             // encoders takes a while, and a stop must not wait for it.
             val info = describe(display)
@@ -159,9 +157,13 @@ internal class ScreenCapture(
     }
 
     /** The mirrored display composed a picture: on the callback thread. */
-    private fun arrived() {
-        frames.incrementAndGet()
-        frameLock.withLock { frameArrived.signalAll() }
+    private fun arrived(source: SurfaceTexture) {
+        frameLock.withLock {
+            // A callback queued before a resize belongs to the old surface.
+            if (source !== texture) return
+            frames.incrementAndGet()
+            frameArrived.signalAll()
+        }
         val attached = session
         if (attached != 0L) api.frame(attached)
     }
@@ -340,16 +342,27 @@ internal class ScreenCapture(
 
     /** Mirror the display into the texture at [width] x [height]; a picture follows at once. */
     private fun mirror(width: Int, height: Int) {
-        texture.setDefaultBufferSize(width, height)
-        virtualDisplay.resize(width, height, geometry().densityDpi)
-        // Set again even when it was set: Android then composes the display
-        // anew, which is the first picture of whoever asked.
         virtualDisplay.surface = null
-        // A picture still waiting in the texture's queue is taken out first.
-        // Android replaces a waiting picture with each newer one and says
-        // nothing of it, so with one left over from before, no picture of
-        // this mirroring would ever be heard of ([arrived]).
-        texture.updateTexImage()
+        virtualDisplay.resize(width, height, geometry().densityDpi)
+        if (width != mirrorWidth || height != mirrorHeight) {
+            // Android 11 can draw the first frame with the old projection
+            // into a resized buffer, leaving black bands. Use a fresh queue
+            // for a new size, keeping the GL texture name and the consent.
+            if (::surface.isInitialized) surface.release()
+            if (::texture.isInitialized) texture.release()
+            mirrorWidth = 0
+            val next = SurfaceTexture(gl.texture)
+            frameLock.withLock { texture = next }
+            next.setDefaultBufferSize(width, height)
+            next.setOnFrameAvailableListener(::arrived, callbacks)
+            surface = Surface(next)
+            mirrorWidth = width
+            mirrorHeight = height
+        } else {
+            // Drain a waiting picture. Android replaces one without a
+            // callback, which would leave us waiting for the first frame.
+            texture.updateTexImage()
+        }
         framesAtMirror = frames.get()
         virtualDisplay.surface = surface
         mirrored = true

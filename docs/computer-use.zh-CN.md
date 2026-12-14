@@ -1,5 +1,7 @@
 # Computer use：让 agent 操作另一台电脑
 
+常用操作参见[可视化操作台、连招和本次共享](agent-remote-control.zh-CN.md)。可以直接从界面或 REST / MCP 调用同一批动作。共享文件不需要开启任意路径的文件读写权限。
+
 在 macOS 上开发、却要在 Windows 上做图形化调试时，本地的 agent（Claude Code 等）需要“看见”
 并“操作”另一台机器：截图、点击、输入、读控件树，同时还能跑构建命令、读写文件、接 ssh。
 `pb-mapper-computer` 把这些统一成一个 pb-mapper 服务：沿用 pb-mapper 的 LAN → 直连打洞 → relay
@@ -408,6 +410,8 @@ ssh -o ProxyCommand='pb-mapper-computer proxy --port 22' user@win-dev
 | `POST /v1/sessions`、`DELETE /v1/sessions` | 创建和结束 REST 调用会话，使用 `Pb-Mapper-Session-Id` 请求头 |
 | `GET /v1/computers/{id}/actions/{action_id}` | 使用原调用会话只读查询回执 |
 | `GET /v1/computers`、`GET /v1/tools` | 电脑列表；工具的 schema（不含 `computer`，按像素操作的工具要求 `capture`） |
+| `POST /v1/computers/{id}/steps` | 按顺序执行一组动作，可在完成后获取新画面 |
+| `PUT /v1/computers/{id}/files/{name}`、`GET /v1/computers/{id}/files/{file_id}` | [通过本次共享收发二进制文件](agent-remote-control.zh-CN.md#一条请求传一个文件)，每个方向各一次请求 |
 | `POST /v1/computers/{id}/tools/{tool}` | 请求体就是该 MCP 工具的参数；成功 `{"ok":true,"result","text","images":[{"mime","data"}]}`，失败 `{"ok":false,"error":{"kind","message"}}`，HTTP 状态随 kind（`invalid_request` 400、`not_found` 404、`stale` 409、`unreachable` 502……） |
 | `GET /v1/computers/{id}/session-state` | 只读会话快照，和 MCP 的 `computer_session_state` 相同 |
 | `POST /v1/computers/{id}/check` | 主动测试原生服务和桌面，可能临时占用查看席位 |

@@ -1,0 +1,652 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math' as math;
+
+import 'package:file_selector/file_selector.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
+
+import '../../common/l10n_extension.dart';
+import '../../ffi/android_documents.dart';
+import '../../state/exchange_store.dart';
+import '../../theme/app_icons.dart';
+
+Future<void> showExchange(BuildContext context, ExchangeStore store) async {
+  if (store.open) return;
+  unawaited(store.enter());
+  try {
+    await showDialog<void>(context: context, builder: (_) => _Panel(store));
+  } finally {
+    store.leave();
+  }
+}
+
+/// Keep active clipboard synchronization and incoming items visible
+/// even while the viewer is in full screen.
+class ExchangeIndicator extends StatelessWidget {
+  const ExchangeIndicator({super.key, required this.store, required this.open});
+  final ExchangeStore store;
+  final VoidCallback? open;
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: store,
+    builder: (context, _) {
+      if (!store.active || store.open) return const SizedBox.shrink();
+      if (!store.host &&
+          store.computerName == null &&
+          !store.automatic &&
+          !store.transferring &&
+          store.unread == 0 &&
+          store.error == null) {
+        return const SizedBox.shrink();
+      }
+      final scheme = Theme.of(context).colorScheme;
+      final l = context.l10n;
+      final label = [
+        if (store.host) l.exchangeHost,
+        ?store.computerName,
+        store.automatic ? l.exchangeAutoOn : l.exchangeTitle,
+      ].join(' · ');
+      return Badge.count(
+        count: store.unread,
+        isLabelVisible: store.unread > 0,
+        child: IconButton.filledTonal(
+          onPressed: open,
+          tooltip: store.error ?? store.transferName ?? label,
+          icon: store.transferring
+              ? SizedBox.square(
+                  dimension: 18,
+                  child: CircularProgressIndicator(
+                    value: store.progress,
+                    strokeWidth: 2,
+                  ),
+                )
+              : Icon(
+                  store.automatic ? AppIcons.copy : AppIcons.exchange,
+                  size: 18,
+                  color: store.error != null ? scheme.error : null,
+                ),
+        ),
+      );
+    },
+  );
+}
+
+class ExchangeButton extends StatelessWidget {
+  const ExchangeButton({super.key, required this.store});
+  final ExchangeStore store;
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: store,
+    builder: (context, _) {
+      final l = context.l10n;
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 12,
+          children: [
+            OutlinedButton.icon(
+              onPressed: () => showExchange(context, store),
+              icon: Badge.count(
+                count: store.unread,
+                isLabelVisible: store.unread > 0,
+                child: const Icon(AppIcons.exchange, size: 18),
+              ),
+              label: Text(l.exchangeTitle),
+            ),
+            if (store.active)
+              Text(
+                store.automatic ? l.exchangeAutoOn : l.exchangeAvailable,
+                style: TextStyle(color: Theme.of(context).colorScheme.primary),
+              ),
+          ],
+        ),
+      );
+    },
+  );
+}
+
+class _Panel extends StatefulWidget {
+  const _Panel(this.store);
+  final ExchangeStore store;
+  @override
+  State<_Panel> createState() => _PanelState();
+}
+
+class _PanelState extends State<_Panel> {
+  final _message = TextEditingController();
+  ExchangeStore get s => widget.store;
+  bool _ssh = true;
+  bool get mobile => Platform.isAndroid || Platform.isIOS;
+
+  @override
+  void dispose() {
+    _message.dispose();
+    super.dispose();
+  }
+
+  VoidCallback? task(Future<void> Function() action) =>
+      s.busy ? null : () => unawaited(s.run(action));
+
+  VoidCallback? fileTask(Future<void> Function() action) =>
+      s.choosingFile ? null : () => unawaited(s.run(action, file: true));
+
+  Future<void> _upload() async {
+    final session = s.session;
+    if (Platform.isAndroid) {
+      await for (final file in AndroidDocuments.pick()) {
+        if (!mounted || session != s.session) break;
+        if (!await s.transfer(path: file.path, displayName: file.name)) break;
+        if (!mounted || session != s.session) break;
+      }
+      return;
+    }
+    final selection = await openFiles();
+    for (final file in selection) {
+      if (!mounted || session != s.session) break;
+      if (!await s.transfer(path: file.path, displayName: file.name)) break;
+    }
+  }
+
+  Future<void> _save(SharedEntry file, {bool share = false}) async {
+    final session = s.session;
+    final id = file['id'] as String;
+    final name = file['name'] as String;
+    Directory? scratch;
+    try {
+      String? path;
+      if (mobile) {
+        // Share sheets infer the name and type from the file path. Use
+        // only a single leaf inside an exclusive, temporary directory.
+        if (name.isEmpty ||
+            name == '.' ||
+            name == '..' ||
+            name.contains('/') ||
+            name.contains('\\')) {
+          throw StateError(context.l10n.exchangePickAnother);
+        }
+        scratch = await (await getTemporaryDirectory()).createTemp(
+          'pb-receive-',
+        );
+        path = '${scratch.path}/$name';
+      } else {
+        path = (await getSaveLocation(
+          suggestedName: name,
+          confirmButtonText: context.l10n.save,
+        ))?.path;
+      }
+      if (!mounted || path == null || session != s.session) return;
+      if (await File(path).exists()) {
+        if (mounted) throw StateError(context.l10n.exchangePickAnother);
+        return;
+      }
+      if (!mounted || session != s.session) return;
+      final saved = await s.transfer(path: path, displayName: name, id: id);
+      if (saved && mounted && mobile && session == s.session) {
+        if (Platform.isAndroid && !share) {
+          await AndroidDocuments.save(path);
+          return;
+        }
+        final box = context.findRenderObject() as RenderBox?;
+        await SharePlus.instance.share(
+          ShareParams(
+            files: [XFile(path)],
+            sharePositionOrigin: box == null
+                ? null
+                : box.localToGlobal(Offset.zero) & box.size,
+          ),
+        );
+      }
+    } finally {
+      if (scratch != null) {
+        try {
+          await scratch.delete(recursive: true);
+        } on FileSystemException {
+          // The operating system can evict these temporary files first.
+        }
+      }
+    }
+  }
+
+  String _sender(BuildContext context, SharedEntry item) =>
+      switch (item['sender']) {
+        'host' => context.l10n.exchangeHost,
+        'agent' => context.l10n.exchangeAgent,
+        _ => context.l10n.exchangeViewer,
+      };
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: s,
+    builder: (context, _) {
+      final l = context.l10n;
+      final scheme = Theme.of(context).colorScheme;
+      final size = MediaQuery.sizeOf(context);
+      final ssh = s.ssh && !s.host;
+      return Dialog(
+        backgroundColor: scheme.surface.withAlpha(255),
+        insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 18),
+        child: SizedBox(
+          width: 610,
+          height: math.min(s.active ? 650 : 400, size.height - 44),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(18, 12, 18, 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Icon(AppIcons.exchange, color: scheme.primary),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        [l.exchangeTitle, ?s.computerName].join(' · '),
+                        style: Theme.of(context).textTheme.titleLarge,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.pop(context),
+                      tooltip: l.close,
+                      icon: const Icon(AppIcons.close),
+                    ),
+                  ],
+                ),
+                if (s.error case final error?)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6, bottom: 8),
+                    child: Text(
+                      error,
+                      style: TextStyle(color: scheme.error),
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                if (s.busy || s.choosingFile && !s.transferring)
+                  const LinearProgressIndicator(minHeight: 2),
+                if (!s.active)
+                  Expanded(
+                    child: ListView(
+                      padding: const EdgeInsets.only(top: 18),
+                      children: [
+                        Text(s.host ? l.exchangeAbout : l.exchangeOff),
+                        const SizedBox(height: 16),
+                        if (s.host && !mobile)
+                          SwitchListTile.adaptive(
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(l.exchangeAllowSsh),
+                            subtitle: Text(l.exchangeSshHost),
+                            value: _ssh,
+                            onChanged: (value) => setState(() => _ssh = value),
+                          ),
+                        const SizedBox(height: 16),
+                        FilledButton.icon(
+                          onPressed: task(
+                            s.host
+                                ? () => s.enable(allowSsh: _ssh)
+                                : () => s.refresh(initial: true),
+                          ),
+                          icon: Icon(
+                            s.host ? AppIcons.share : AppIcons.refresh,
+                            size: 18,
+                          ),
+                          label: Text(s.host ? l.exchangeEnable : l.retry),
+                        ),
+                      ],
+                    ),
+                  )
+                else ...[
+                  Text(
+                    s.automatic ? l.exchangeAutoOn : l.exchangeReady,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: s.automatic
+                          ? scheme.primary
+                          : scheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Expanded(
+                    key: ValueKey(s.session),
+                    child: DefaultTabController(
+                      length: ssh ? 4 : 3,
+                      child: Column(
+                        children: [
+                          TabBar(
+                            isScrollable: true,
+                            tabAlignment: TabAlignment.start,
+                            labelPadding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                            ),
+                            tabs: [
+                              Tab(text: l.exchangeMessages),
+                              Tab(
+                                text: '${l.exchangeFiles}  ${s.files.length}',
+                              ),
+                              Tab(text: l.exchangeClipboard),
+                              if (ssh) const Tab(text: 'SSH'),
+                            ],
+                          ),
+                          Expanded(
+                            child: TabBarView(
+                              children: [
+                                _chat(context),
+                                _files(context),
+                                _clipboard(context),
+                                if (ssh) _sshView(context),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (s.transferring)
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                s.transferName ?? '',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              LinearProgressIndicator(value: s.progress),
+                            ],
+                          ),
+                        ),
+                        TextButton(onPressed: s.cancel, child: Text(l.cancel)),
+                      ],
+                    ),
+                  if (s.computerName != null)
+                    Align(
+                      alignment: AlignmentDirectional.centerEnd,
+                      child: TextButton(
+                        onPressed: () {
+                          s.reset();
+                          Navigator.pop(context);
+                        },
+                        child: Text(l.viewerDisconnect),
+                      ),
+                    ),
+                  if (s.host)
+                    Row(
+                      children: [
+                        if (s.ssh) const Text('SSH · 22'),
+                        const Spacer(),
+                        TextButton.icon(
+                          onPressed: task(s.disable),
+                          icon: const Icon(AppIcons.stop, size: 16),
+                          label: Text(l.exchangeDisable),
+                        ),
+                      ],
+                    ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      );
+    },
+  );
+
+  Widget _chat(BuildContext context) {
+    final l = context.l10n;
+    final scheme = Theme.of(context).colorScheme;
+    final entries = s.messages.reversed.toList();
+    final send = task(() async {
+      final text = _message.text;
+      await s.message(text);
+      if (mounted && text == _message.text) _message.clear();
+    });
+    return Column(
+      children: [
+        Expanded(
+          child: entries.isEmpty
+              ? Center(child: Text(l.exchangeNoMessages))
+              : ListView.builder(
+                  reverse: true,
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  itemCount: entries.length,
+                  itemBuilder: (context, i) {
+                    final entry = entries[i];
+                    final outgoing = (entry['sender'] == 'host') == s.host;
+                    return Align(
+                      alignment: outgoing
+                          ? AlignmentDirectional.centerEnd
+                          : AlignmentDirectional.centerStart,
+                      child: Container(
+                        constraints: const BoxConstraints(maxWidth: 450),
+                        margin: const EdgeInsets.symmetric(vertical: 4),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 9,
+                        ),
+                        decoration: BoxDecoration(
+                          color: outgoing
+                              ? scheme.primaryContainer
+                              : scheme.surfaceContainerHighest,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _sender(context, entry),
+                              style: Theme.of(context).textTheme.labelSmall
+                                  ?.copyWith(color: scheme.primary),
+                            ),
+                            const SizedBox(height: 3),
+                            SelectableText(entry['text'] as String),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+        ),
+        Row(
+          children: [
+            IconButton(
+              onPressed: fileTask(_upload),
+              icon: const Icon(AppIcons.attach),
+              tooltip: l.exchangeUpload,
+            ),
+            Expanded(
+              child: TextField(
+                controller: _message,
+                onSubmitted: (_) => send?.call(),
+                decoration: InputDecoration(
+                  hintText: l.exchangeMessageHint,
+                  border: const OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+            ),
+            IconButton(
+              onPressed: send,
+              tooltip: l.exchangeSend,
+              icon: const Icon(AppIcons.send),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _files(BuildContext context) {
+    final l = context.l10n;
+    return ListView(
+      padding: const EdgeInsets.only(top: 14),
+      children: [
+        FilledButton.tonalIcon(
+          onPressed: fileTask(_upload),
+          icon: const Icon(AppIcons.export, size: 18),
+          label: Text(l.exchangeUpload),
+        ),
+        const SizedBox(height: 8),
+        Text(l.exchangeLimits, style: Theme.of(context).textTheme.bodySmall),
+        if (s.files.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 48),
+            child: Center(child: Text(l.exchangeNoFiles)),
+          ),
+        for (final file in s.files.reversed)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(
+              file['name'] as String,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+            subtitle: Text(
+              '${_sender(context, file)}  ·  ${_size(file['size'] as int)}  ·  SHA-256 ${(file['sha256'] as String).substring(0, 8)}…',
+            ),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (!Platform.isIOS)
+                  IconButton(
+                    tooltip: l.save,
+                    onPressed: fileTask(() => _save(file)),
+                    icon: const Icon(AppIcons.download),
+                  ),
+                if (mobile)
+                  IconButton(
+                    tooltip: Platform.isAndroid
+                        ? l.exchangeShareFile
+                        : l.exchangeOpenFiles,
+                    onPressed: fileTask(() => _save(file, share: true)),
+                    icon: const Icon(AppIcons.share),
+                  ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
+  String _size(int size) {
+    if (size < 1024) return '$size B';
+    if (size < 1024 * 1024) return '${(size / 1024).toStringAsFixed(1)} KiB';
+    return '${(size / 1024 / 1024).toStringAsFixed(1)} MiB';
+  }
+
+  Widget _clipboard(BuildContext context) {
+    final l = context.l10n;
+    final scheme = Theme.of(context).colorScheme;
+    return ListView(
+      padding: const EdgeInsets.only(top: 10),
+      children: [
+        SwitchListTile.adaptive(
+          contentPadding: EdgeInsets.zero,
+          value: s.automatic,
+          title: Text(l.exchangeAuto),
+          subtitle: Text(
+            s.android != null
+                ? l.exchangeAndroid
+                : [
+                    l.exchangeAutoAbout,
+                    if (mobile) l.exchangeMobile,
+                  ].join('\n'),
+          ),
+          onChanged: s.busy
+              ? null
+              : (value) {
+                  if (value) {
+                    unawaited(s.run(s.startAuto));
+                  } else {
+                    s.stopAuto();
+                  }
+                },
+        ),
+        if (s.android case final phone?) ...[
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: Text(
+              s.host ? l.exchangeAndroidHost : l.exchangeAndroidSend,
+              style: Theme.of(
+                context,
+              ).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+            ),
+          ),
+          if (s.automatic)
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: OutlinedButton.icon(
+                onPressed: task(phone.addTile),
+                icon: const Icon(AppIcons.add, size: 16),
+                label: Text(l.exchangeAddTile),
+              ),
+            ),
+        ],
+        const SizedBox(height: 14),
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: scheme.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: SelectableText(
+            s.clipboard?['text'] as String? ?? l.exchangeNoClipboard,
+            minLines: 1,
+            maxLines: 7,
+          ),
+        ),
+        const SizedBox(height: 14),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            FilledButton.tonalIcon(
+              onPressed: task(s.sendClipboard),
+              icon: const Icon(AppIcons.clipboard, size: 16),
+              label: Text(l.exchangeSendClipboard),
+            ),
+            OutlinedButton.icon(
+              onPressed: s.clipboard == null ? null : task(s.copyClipboard),
+              icon: const Icon(AppIcons.copy, size: 16),
+              label: Text(l.exchangeCopyClipboard),
+            ),
+            if (s.clipboard != null)
+              TextButton(
+                onPressed: task(s.clearClipboard),
+                child: Text(l.exchangeClear),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _sshView(BuildContext context) {
+    final l = context.l10n;
+    return ListView(
+      padding: const EdgeInsets.symmetric(vertical: 20),
+      children: [
+        Text(l.exchangeSshAbout),
+        const SizedBox(height: 18),
+        if (s.sshCommand case final command?) ...[
+          SelectableText(command),
+          const SizedBox(height: 10),
+          OutlinedButton.icon(
+            onPressed: () => Clipboard.setData(ClipboardData(text: command)),
+            icon: const Icon(AppIcons.copy, size: 16),
+            label: Text(l.copy),
+          ),
+        ] else
+          FilledButton.icon(
+            onPressed: task(s.connectSsh),
+            icon: const Icon(AppIcons.workbench, size: 18),
+            label: Text(l.exchangeSsh),
+          ),
+      ],
+    );
+  }
+}

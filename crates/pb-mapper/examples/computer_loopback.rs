@@ -92,6 +92,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
             if std::io::stdout().is_terminal() {
                 return Err("the synthetic owner fixture needs a private test pipe".into());
             }
+            // No native service and no SSH on the synthetic desktop.
+            host.enable_exchange(&std::env::temp_dir(), false)?;
             // Only for the SDK integration test. These ephemeral synthetic
             // credentials travel directly to the parent via its private pipe.
             println!(

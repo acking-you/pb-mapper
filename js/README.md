@@ -71,6 +71,35 @@ available argument schemas. Each `call(id, tool, args)` returns a structured
 pixel coordinates. A transport failure or timeout after a write can
 leave its outcome unknown. The client never replays a request.
 
+For a short sequence, select and verify the device ID first. Coordinates
+are fractions of the display from the top left. Stop for a new observation
+before choosing a target that might have moved.
+
+```js
+const run = await agent.runSteps(id, [
+  { op: "swipe", direction: "up", x: 0.5, y: 0.8, distance: 0.5 },
+  { op: "wait", ms: 350 },
+], { screenshot: true });
+console.log(run.result.receipt.progress);
+```
+
+Files & messages must be enabled on the host. Pass the optional snapshot
+to keep each call on the same exchange. The client uploads or downloads a file
+in one HTTP request, checks SHA-256 and requires a new, explicitly chosen
+local destination. A transfer refreshes the timeout as bytes move.
+
+```js
+const room = await agent.exchange(id);
+const sent = await agent.sendFile(id, "./report.pdf", "report.pdf", room);
+await agent.sendMessage(id, "Report ready", room);
+await agent.shareClipboard(id, "Shared text", room);
+await agent.receiveFile(id, sent.id, "./received-report.pdf", room);
+```
+
+`await agent.openSsh(id, room)` returns a one-use local `host` and `port`
+plus `connect_within_secs`. Use your normal SSH client and credentials.
+The remote computer must already offer SSH on loopback port 22.
+
 Keep one client per agent. It manages its own local session, capture IDs,
 element IDs and receipts. Reuse that client across calls. A remote identity
 comes from the invitation used to register the computer. Take a new picture
