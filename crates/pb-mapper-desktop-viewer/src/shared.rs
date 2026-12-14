@@ -152,6 +152,28 @@ impl ViewerStateSlot {
     pub(super) fn video_size(&self) -> Option<VideoSize> {
         self.host.as_ref()?.video
     }
+    pub(super) fn input_state(
+        &self,
+        presented: Option<sink::Presented>,
+        now: Instant,
+    ) -> ViewerInputState {
+        let generation = self.generation();
+        ViewerInputState {
+            state: self.viewer_state(),
+            reason: self.reason(),
+            generation,
+            access: self.host.as_ref().and_then(|host| host.access),
+            controlling: self.controlling(),
+            control_allowed: self.control_allowed(),
+            fresh: presented.is_some_and(|p| p.fresh(self.streaming(), generation, now)),
+            host_os: self
+                .capabilities
+                .iter()
+                .find_map(|capability| HostOs::from_capability(capability)),
+            physical_keys: self.listed(CAPABILITY_PHYSICAL_KEYS),
+        }
+    }
+
     pub(super) fn listed(&self, capability: &str) -> bool {
         self.capabilities.iter().any(|listed| listed == capability)
     }
@@ -340,10 +362,7 @@ pub(super) fn current_status(shared: &ViewerShared, sink: &VideoSink) -> ViewerS
         (acc.last_video_at, acc.last_video_size)
     };
     let state = shared.state.lock();
-    let generation = state.generation();
-    let fresh = sink
-        .presented
-        .is_some_and(|presented| presented.fresh(state.streaming(), generation, now));
+    let input = state.input_state(sink.presented, now);
     let video = state
         .video_size()
         .map(|size| (size.width, size.height))
@@ -374,9 +393,9 @@ pub(super) fn current_status(shared: &ViewerShared, sink: &VideoSink) -> ViewerS
     stats.present_interval = sink.present_interval;
     let host = state.host.as_ref();
     ViewerStatus {
-        state: state.viewer_state(),
+        state: input.state,
         stage: None,
-        reason: state.reason(),
+        reason: input.reason,
         message: match &state.stopped {
             Some(stopped) => stopped.message.clone(),
             None => host.map(|host| host.message.clone()).unwrap_or_default(),
@@ -384,13 +403,13 @@ pub(super) fn current_status(shared: &ViewerShared, sink: &VideoSink) -> ViewerS
         operators: state.operators(now),
         agent_activity: state.activity(now),
         room: state.host.as_ref().and_then(|host| host.room),
-        access: state.host.as_ref().and_then(|host| host.access),
-        control_allowed: state.control_allowed(),
-        controlling: state.controlling(),
+        access: input.access,
+        control_allowed: input.control_allowed,
+        controlling: input.controlling,
         control_wanted: state.control_wanted,
-        fresh,
+        fresh: input.fresh,
         paused: state.paused,
-        generation,
+        generation: input.generation,
         display: host.and_then(|host| host.display.clone()),
         desktop: host.map_or(DesktopKind::Ordinary, |host| host.desktop),
         video,
@@ -407,10 +426,7 @@ pub(super) fn current_status(shared: &ViewerShared, sink: &VideoSink) -> ViewerS
         displays: state
             .displays()
             .map(|displays| displays.as_slice().to_vec()),
-        host_os: state
-            .capabilities
-            .iter()
-            .find_map(|capability| HostOs::from_capability(capability)),
+        host_os: input.host_os,
         capabilities: state.capabilities.clone(),
         notice: state.notice.as_ref().map(|notice| NoticeInfo {
             code: notice.code,

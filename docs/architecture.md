@@ -835,6 +835,10 @@ Nothing in the SDK crates knows it exists.
       row; a 5 s stall; one H.265 → H.264 fallback) and `Supervisor`, which
       connects, waits on each viewer and keeps the control choice and preset.
       The app keeps its own Dart policy; this serves SDK integrators
+    - `Viewer::input_state` gives the agent a copy of the control state
+      and the current presentation's freshness. The full `ViewerStatus`
+      uses the same fields. `Viewer::matches_target` compares the display,
+      desktop and access revision while the state is locked.
     - `mapping.rs`: `DesktopView::display_point`, `Input::text_chunks`
   - **`pb-mapper-desktop/`**: Every item of the host, the viewer and the
     protocol at the path it always had, the `pb-mapper-desktop-helper` binary
@@ -960,7 +964,9 @@ Nothing in the SDK crates knows it exists.
   - `remote.rs`: `Remote`, the pinned connections (one for the GUI, up to
     four for work), resend only what changes nothing; `desktop.rs`:
     `DesktopLink`, a JPEG viewer that presents every picture and sends the
-    desktop's input
+    desktop's input. A Tokio watch channel keeps only the latest JPEG.
+    The picture thread reports presentation before waking readers. They
+    check the frame's generation, request ID and arrival time before use.
   - `driver.rs` holds the fallback chain and caller handles.
     `driver/screen.rs` binds captures to the caller, connection and frame.
     In the fallback chain a computer service only a desktop invitation

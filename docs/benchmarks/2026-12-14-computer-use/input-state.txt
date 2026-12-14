@@ -1,0 +1,28 @@
+case=status reads=200000 ns_per_read=693.3 allocations=3000176 bytes=229878844
+case=input_state reads=200000 ns_per_read=23.0 allocations=0 bytes=0
+case=input_state reads=200000 ns_per_read=23.1 allocations=0 bytes=0
+case=status reads=200000 ns_per_read=481.0 allocations=3000106 bytes=235021455
+case=status reads=200000 ns_per_read=486.7 allocations=3000112 bytes=239673707
+case=input_state reads=200000 ns_per_read=23.6 allocations=0 bytes=0
+case=input_state reads=200000 ns_per_read=23.9 allocations=17 bytes=39972
+case=status reads=200000 ns_per_read=487.1 allocations=3000091 bytes=244779739
+case=status reads=200000 ns_per_read=489.2 allocations=3000118 bytes=249502799
+case=input_state reads=200000 ns_per_read=23.3 allocations=17 bytes=39968
+case=input_state reads=200000 ns_per_read=23.4 allocations=0 bytes=0
+case=status reads=200000 ns_per_read=496.6 allocations=3000108 bytes=254693423
+case=status reads=200000 ns_per_read=498.9 allocations=3000118 bytes=259462199
+case=input_state reads=200000 ns_per_read=23.4 allocations=0 bytes=0
+before capture_size_ns=348 count=100000
+after capture_size_ns=94 count=100000
+after capture_size_ns=174 count=100000
+before capture_size_ns=686 count=100000
+before capture_size_ns=719 count=100000
+after capture_size_ns=186 count=100000
+after capture_size_ns=144 count=100000
+before capture_size_ns=676 count=100000
+before capture_size_ns=718 count=100000
+after capture_size_ns=176 count=100000
+after capture_size_ns=159 count=100000
+before capture_size_ns=732 count=100000
+before capture_size_ns=697 count=100000
+after capture_size_ns=73 count=100000

@@ -4,6 +4,29 @@
 use super::*;
 
 impl Viewer {
+    /// Read the same control and presentation state as [`Self::status`]
+    /// without polling the metrics or allocating.
+    pub fn input_state(&self) -> ViewerInputState {
+        let now = Instant::now();
+        let presented = self.sink.presented();
+        self.shared.state.lock().input_state(presented, now)
+    }
+
+    /// Compare all parts of an observed input target under one lock.
+    /// Callers must check the frame generation separately.
+    pub fn matches_target(
+        &self,
+        display: Option<&Display>,
+        desktop: DesktopKind,
+        revision: Option<u64>,
+    ) -> bool {
+        let state = self.shared.state.lock();
+        let host = state.host.as_ref();
+        host.and_then(|h| h.display.as_ref()) == display
+            && host.map_or(DesktopKind::Ordinary, |h| h.desktop) == desktop
+            && host.and_then(|h| h.access).map(|a| a.revision) == revision
+    }
+
     /// Most recent host control state, with the local time it arrived.
     /// Reading this opens no session and sends no probe.
     pub fn access_snapshot(&self) -> Option<(pb_mapper_desktop_proto::access::Access, Instant)> {

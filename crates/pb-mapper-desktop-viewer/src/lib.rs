@@ -47,7 +47,8 @@ pub use error::{ConnectError, DisplaySwitchError, InputError, UnlockError};
 pub use sink::{AttachError, Pull, VideoConsumer, VideoSink, VideoUnit};
 pub use status::{
     DecoderInfo, DecoderState, DesktopView, IntervalStats, NoticeInfo, PresentedInfo, VideoInfo,
-    ViewerLink, ViewerNetwork, ViewerReason, ViewerState, ViewerStats, ViewerStatus,
+    ViewerInputState, ViewerLink, ViewerNetwork, ViewerReason, ViewerState, ViewerStats,
+    ViewerStatus,
 };
 
 pub use input::cursor::{CursorKind, CursorShape};
