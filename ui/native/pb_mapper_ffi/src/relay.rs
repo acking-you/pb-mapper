@@ -11,7 +11,6 @@
 //! holds up nothing else.
 
 use std::ffi::c_char;
-use std::fmt::Write as _;
 use std::time::Duration;
 
 use pb_mapper_auth::generate_admin_key;
@@ -472,11 +471,7 @@ fn session_json(session: &SessionObservation) -> Value {
         .iter()
         .filter_map(|report| report.as_ref())
         .min_by_key(|report| report.age_ms);
-    let mut id = String::with_capacity(12);
-    for byte in session.id.iter().take(6) {
-        // Writing to a String cannot fail.
-        let _ = write!(id, "{byte:02x}");
-    }
+    let id = data_encoding::HEXLOWER.encode(&session.id[..6]);
     // What the ends said of a direct path, the latest first: absent where
     // both ends, or the relay, predate it.
     let link = latest.and_then(|report| report.report.link).or_else(|| {

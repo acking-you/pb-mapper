@@ -22,6 +22,8 @@ desktop-test-source = ["pb-mapper-desktop-video-ffi/desktop-test-source"]
 phone-probe = ["dep:pb-mapper-phone-probe"]
 
 [dependencies]
+data-encoding.workspace = true
+slab.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true

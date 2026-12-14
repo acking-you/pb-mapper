@@ -1,20 +1,13 @@
 use super::*;
 use ring::digest::{Context, SHA256};
-use std::{
-    fmt::Write,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 use tokio::{
     fs,
     io::{AsyncReadExt, AsyncWriteExt},
 };
 
 pub(super) fn hash(context: Context) -> String {
-    let mut hex = String::with_capacity(64);
-    for b in context.finish().as_ref() {
-        let _ = write!(hex, "{b:02x}");
-    }
-    hex
+    data_encoding::HEXLOWER.encode(context.finish().as_ref())
 }
 
 /// Remove incomplete downloads on error or cancellation. A save never

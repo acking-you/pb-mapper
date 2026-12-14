@@ -155,7 +155,7 @@ async fn handle(
         None => endpoint,
         Some(id) => endpoint.in_session(&id).map_err(exchange_failure)?,
     };
-    let event = driver.record_tool("receive_file");
+    let event = driver.record_download();
     let mut download = match endpoint.download(item).await {
         Ok(download) => download,
         Err(error) => {

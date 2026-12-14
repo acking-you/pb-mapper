@@ -127,3 +127,51 @@ Node reuses a 1 MiB buffer after each write callback. Bun pulls separate
 chunks from a Web stream because older implementations of `node:http`
 can retain chunks after the callback has run. These figures describe the
 client process only.
+
+## Workbench activity, 2026-12-15
+
+Apple M6, arm64 macOS 27.0, Rust 1.99.1 in release mode. The same example
+ran on [2fa96f0b](https://github.com/acking-you/pb-mapper/commit/2fa96f0b9fc970ced506f5f8646195997494fd68)
+and the revised implementation. Copy the example to the older checkout
+before running it. [Raw measurements](activity.txt) include seven pairs of
+runs, alternating which checkout ran first. Each value is the median of
+the per-run means. Times cover the in-memory log and receipt operations
+only. They exclude the tools themselves, serialization and network traffic.
+
+```sh
+cargo run --release --locked -p pb-mapper-computer-actions --example activity_bench
+```
+
+| Workload | Operations per run | Before, ns/op | Revised, ns/op |
+| --- | ---: | ---: | ---: |
+| Begin and finish one tool | 400,000 | 32.1 | 33.1 |
+| Record one script with eight progress updates | 120,000 | 52.9 | 44.6 |
+| Read a page of 64 events | 100,000 | 249.4 | 72.6 |
+| Submit, update eight times, accept, finish and read a receipt | 102,400 | 733.7 | 570.9 |
+| Four writers, two progress updates and one read per 100 tools per writer | 200,000 | 180.9 | 74.1 |
+
+The last row divides wall time by the total number of tools across four
+threads. Each writer has its own caller. A fresh ledger holds 128 distinct
+IDs in each of 800 rounds of the receipt workload.
+
+The driver previously embedded a 40-byte log. Its first event allocated
+128 bytes in two allocations. The revised driver holds a 16-byte `OnceLock`
+and allocates the shared 64-entry `ArrayDeque` on first use (5,680 bytes
+including the `Arc` header). This costs more for a short history. After
+warm-up, tool and script logging dropped from one allocation per event to
+zero. The single-tool path took 1 ns longer in these runs. Reading a page
+still allocates one output vector. Storing receipt IDs inline with
+`ArrayString` reduced allocations from 1,746,400 to 210,400 across the
+receipt workload, including map growth and two owned result strings.
+
+Allocation counts came from separate runs with the workspace's
+[allocator counter](../../../crates/pb-mapper-desktop/examples/video_bench/counting.rs).
+Subtract `counting::now()` immediately before each workload from its value
+immediately after. The final two lines report `size_of` and the separately
+counted first use, wrapping each log in an `Arc` for the measurement.
+
+[Three more runs of the exchange benchmark](exchange-ring.txt) compare
+the same revisions after switching the chat history to a bounded ring.
+Median host snapshot, unchanged peer snapshot and host file allocations
+held at 34.0, 10.0 and 87.2 per operation. The remote file round trip
+moved from 2,538.1 to 2,539.1 allocations per operation.

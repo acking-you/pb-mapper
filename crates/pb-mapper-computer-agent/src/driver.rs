@@ -15,7 +15,7 @@ mod screen;
 mod service;
 mod session;
 
-use crate::actions::{ActionReceipt, Caller, Ledger, Submission};
+use crate::actions::{ActionReceipt, ActivityLog, Caller, Ledger, Submission};
 use crate::desktop::{DesktopLink, Shown};
 use crate::ocr::{self, TextBox};
 use crate::remote::{CallError, Remote, let_go};
@@ -31,7 +31,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 /// A little past the host's own wait for its GUI lane (120 s).
@@ -283,10 +283,10 @@ impl pb_mapper_exchange::Connector for AgentConnector {
 pub type AgentExchange = pb_mapper_exchange::Endpoint<AgentConnector>;
 
 struct Machine {
-    activity: crate::actions::ActivityLog,
+    activity: OnceLock<Arc<ActivityLog>>,
     scripts: tokio::sync::RwLock<()>,
     stop_steps: tokio::sync::watch::Sender<u64>,
-    exchange: std::sync::OnceLock<Arc<pb_mapper_exchange::Peer<AgentConnector>>>,
+    exchange: OnceLock<Arc<pb_mapper_exchange::Peer<AgentConnector>>>,
     reading: std::sync::atomic::AtomicUsize,
     ledger: Ledger,
     sessions: pb_mapper_computer_sessions::Sessions,

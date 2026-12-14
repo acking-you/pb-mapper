@@ -5,7 +5,7 @@ use crate::reply::{Part, Reply};
 use base64::Engine;
 use pb_mapper_computer_agent::{
     ActionReceipt, ActionReport, Caller, Driver, Gesture, Shot, Target, Tier, Via,
-    actions::Submission,
+    actions::{ActivityLog, InProgress, Submission},
 };
 use pb_mapper_computer_proto::{
     ExecRequest, Failure, FocusRequest, ImageFormat, JobOutputRequest, LaunchRequest,
@@ -351,7 +351,7 @@ async fn invoke_recorded(
     name: &str,
     arguments: Value,
     fleet: bool,
-    event: &pb_mapper_computer_agent::actions::InProgress,
+    event: &InProgress<&ActivityLog>,
 ) -> Result<Reply, ToolFailure> {
     let id = arguments
         .get("action_id")

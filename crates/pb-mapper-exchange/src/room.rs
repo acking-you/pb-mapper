@@ -1,8 +1,8 @@
 use super::*;
+use arraydeque::{ArrayDeque, Wrapping};
 use pb_mapper_desktop_transport::security;
 use ring::digest::{Context, SHA256};
 use std::{
-    collections::VecDeque,
     path::{Path, PathBuf},
     time::Instant,
 };
@@ -60,7 +60,7 @@ struct Entry {
 #[derive(Default)]
 struct State {
     revision: u64,
-    messages: VecDeque<Text>,
+    messages: ArrayDeque<Text, MAX_MESSAGES, Wrapping>,
     clipboard: Option<Text>,
     entries: Vec<Entry>,
 }
@@ -323,9 +323,6 @@ impl Room {
                 if matches!(request, Request::Clipboard) {
                     state.clipboard = (!message.text.is_empty()).then_some(message);
                 } else {
-                    if state.messages.len() >= MAX_MESSAGES {
-                        state.messages.pop_front();
-                    }
                     state.messages.push_back(message);
                 }
                 Response::Sent { seq }

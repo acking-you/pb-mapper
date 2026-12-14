@@ -5,6 +5,7 @@
 //! at a time through the GUI lane.
 
 use crate::backend::{GuiCall, GuiLane, GuiSession, Reply};
+use parking_lot::Mutex;
 use pb_mapper_client::sdk::{Client, RegisterOptions, RegisterRequest, Registration, Transport};
 use pb_mapper_computer_backend::ComputerBackend;
 use pb_mapper_computer_proto::{
@@ -14,7 +15,9 @@ use pb_mapper_computer_proto::{
 use pb_mapper_computer_shell::{Jobs, exec, files};
 use pb_mapper_desktop_access::{Channel, PauseReason, Permit, Refusal};
 use pb_mapper_desktop_transport::{HostIdentity, wire};
-use std::sync::Arc;
+use pb_mapper_exchange::Slot;
+use std::collections::HashMap;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
@@ -106,21 +109,20 @@ impl std::error::Error for StartError {
     }
 }
 
-type ExchangeSource = Arc<std::sync::Mutex<std::sync::Weak<pb_mapper_exchange::Slot>>>;
-
 struct State {
-    exchange: ExchangeSource,
+    exchange: Mutex<Weak<Slot>>,
     identity: HostIdentity,
     acceptor: tokio_rustls::TlsAcceptor,
     gui: GuiLane,
-    jobs: std::sync::Mutex<std::collections::HashMap<u32, Arc<Jobs>>>,
+    jobs: Mutex<HashMap<u32, Arc<Jobs>>>,
     options: ComputerOptions,
 }
 
 /// A running computer service. Dropping it without `stop` ends the accept
 /// loop and every connection, and kills the jobs it started.
 pub struct ComputerHost {
-    exchange: ExchangeSource,
+    // Only the accept loop and its connections keep the GUI and jobs alive.
+    service: Weak<State>,
     identity: HostIdentity,
     invitation: ComputerInvitation,
     registration: Option<Registration>,
@@ -197,9 +199,8 @@ impl ComputerHost {
             token,
             desktop: None,
         };
-        let exchange = ExchangeSource::default();
         let state = Arc::new(State {
-            exchange: exchange.clone(),
+            exchange: Mutex::default(),
             identity: identity.clone(),
             acceptor,
             gui,
@@ -207,9 +208,10 @@ impl ComputerHost {
             options,
         });
         let cancel = CancellationToken::new();
+        let service = Arc::downgrade(&state);
         let accept = tokio::spawn(accept_loop(listener, state, cancel.clone()));
         Ok(Self {
-            exchange,
+            service,
             identity: identity.clone(),
             invitation,
             registration: Some(registration),
@@ -230,11 +232,10 @@ impl ComputerHost {
 
     /// Explicit opt-in. Dropping the source closes the exchange even when
     /// the native service continues to run on its own.
-    pub fn follow_exchange(&self, source: std::sync::Weak<pb_mapper_exchange::Slot>) {
-        *self
-            .exchange
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = source;
+    pub fn follow_exchange(&self, source: Weak<Slot>) {
+        if let Some(service) = self.service.upgrade() {
+            *service.exchange.lock() = source;
+        }
     }
 
     pub fn with_desktop(&mut self, desktop_invitation: String) {
@@ -354,10 +355,7 @@ impl State {
     /// All connections of the same agent share the table, but a new
     /// invitation cannot look up an old job or read its output.
     fn jobs(&self, permit: Option<&Permit>) -> Result<Arc<Jobs>, Failure> {
-        let mut jobs = self
-            .jobs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut jobs = self.jobs.lock();
         check(permit)?;
         let id = permit.map_or(0, Permit::participant);
         if let Some(authority) = self.identity.access() {
@@ -563,12 +561,8 @@ async fn serve(
                 let permit = authorized.as_ref();
                 if matches!(request, Request::Exchange) {
                     check(permit).map_err(|e| e.to_string())?;
-                    let room = state
-                        .exchange
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .upgrade()
-                        .and_then(|slot| slot.get());
+                    let slot = state.exchange.lock().upgrade();
+                    let room = slot.and_then(|slot| slot.get());
                     let Some(room) = room else {
                         let failure =
                             Failure::new(FailureKind::Disabled, "exchange is disabled on the host");

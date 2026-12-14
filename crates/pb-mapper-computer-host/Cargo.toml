@@ -12,6 +12,7 @@ publish = ["crates-io"]
 
 [dependencies]
 pb-mapper-exchange.workspace = true
+parking_lot.workspace = true
 rand.workspace = true
 pb-mapper-desktop-access.workspace = true
 pb-mapper-client = { workspace = true, features = ["p2p"] }

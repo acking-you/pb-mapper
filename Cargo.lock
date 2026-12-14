@@ -99,6 +99,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5f0e0fee31ef5ed1ba1316088939cea399010ed7731dba877ed44aeb407a75ea"
 
 [[package]]
+name = "arraydeque"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7d902e3d592a523def97af8f317b08ce16b7ab854c1985a0c671e6f15cebc236"
+
+[[package]]
+name = "arrayvec"
+version = "0.7.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
+
+[[package]]
 name = "asn1-rs"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3194,6 +3206,8 @@ dependencies = [
 name = "pb-mapper-computer-actions"
 version = "0.20.0"
 dependencies = [
+ "arraydeque",
+ "arrayvec",
  "parking_lot",
  "pb-mapper-computer-proto",
  "rand 0.10.2",
@@ -3321,6 +3335,7 @@ dependencies = [
 name = "pb-mapper-computer-host"
 version = "0.20.0"
 dependencies = [
+ "parking_lot",
  "pb-mapper-client",
  "pb-mapper-computer-android",
  "pb-mapper-computer-backend",
@@ -3731,7 +3746,9 @@ dependencies = [
 name = "pb-mapper-exchange"
 version = "0.20.0"
 dependencies = [
+ "arraydeque",
  "bytes",
+ "data-encoding",
  "parking_lot",
  "pb-mapper-client",
  "pb-mapper-desktop-transport",
@@ -3758,6 +3775,7 @@ dependencies = [
  "base64 0.23.1",
  "better_mimalloc_rs",
  "clap",
+ "data-encoding",
  "dirs",
  "objc2-core-foundation",
  "parking_lot",
@@ -3781,6 +3799,7 @@ dependencies = [
  "ring",
  "serde",
  "serde_json",
+ "slab",
  "tokio",
  "tokio-util",
  "tracing",

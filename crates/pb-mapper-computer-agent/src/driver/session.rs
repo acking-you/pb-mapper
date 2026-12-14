@@ -3,6 +3,7 @@
 //! when none has for a while, and closed for good with the driver.
 
 use super::{AgentConnector, AgentExchange, Driver, Tier};
+use crate::actions::{Activity, ActivityLog, InProgress};
 use crate::desktop::DesktopLink;
 use crate::remote::{Remote, let_go};
 use pb_mapper_computer_proto::{Failure, FailureKind};
@@ -15,12 +16,26 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 impl Driver {
-    pub fn activity(&self) -> Vec<crate::actions::Activity> {
-        self.inner.activity.recent(self.caller)
+    pub fn activity(&self) -> Vec<Activity> {
+        self.inner
+            .activity
+            .get()
+            .map_or_else(Vec::new, |log| log.recent(self.caller))
     }
 
-    pub fn record_tool(&self, name: &'static str) -> crate::actions::InProgress {
-        self.inner.activity.begin(self.caller, name)
+    pub fn record_tool(&self, name: &'static str) -> InProgress<&ActivityLog> {
+        self.inner
+            .activity
+            .get_or_init(Default::default)
+            .begin(self.caller, name)
+    }
+
+    /// HTTP response bodies finish independently of their request.
+    pub fn record_download(&self) -> InProgress<Arc<ActivityLog>> {
+        self.inner
+            .activity
+            .get_or_init(Default::default)
+            .begin_owned(self.caller, "receive_file")
     }
 
     /// One local sequence owns this driver's input until it finishes.

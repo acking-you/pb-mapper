@@ -16,6 +16,8 @@ pb-mapper-client = { workspace = true, features = ["p2p"] }
 tokio.workspace = true
 tokio-util.workspace = true
 tokio-rustls.workspace = true
+arraydeque.workspace = true
+data-encoding.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 bytes.workspace = true

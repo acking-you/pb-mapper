@@ -75,7 +75,11 @@ pb-mapper-galaxy = { path = "ui/native/pb_mapper_galaxy" }
 # Test support only; never a dependency of a shipped crate.
 pb-mapper-testkit = { path = "crates/pb-mapper-testkit" }
 
+arraydeque = "0.5.1"
+arrayvec = "0.7.9"
 base64 = "0.23.1"
+data-encoding = "2.10"
+slab = "0.4.11"
 enigo = { version = "0.6.1", default-features = false }
 image = { version = "0.25.9", default-features = false, features = ["jpeg"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }

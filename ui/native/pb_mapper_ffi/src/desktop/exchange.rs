@@ -9,22 +9,66 @@ use pb_mapper::desktop::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use slab::Slab;
+use std::path::PathBuf;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Default)]
-pub(super) struct Transfers(Mutex<HashMap<String, Arc<Progress>>>);
-
-#[derive(Default)]
-struct Progress {
-    cancel: CancellationToken,
-    bytes: Mutex<(u64, u64)>,
+pub(super) struct Transfers {
+    active: Mutex<Slab<Progress>>,
 }
 
-struct Running<'a>(&'a Transfers, String);
+struct Progress {
+    id: String,
+    cancel: CancellationToken,
+    bytes: (u64, u64),
+}
+
+// Only this guard can release its slot. The callback borrows the guard,
+// so no progress update can land on a later transfer.
+struct Running<'a> {
+    transfers: &'a Transfers,
+    slot: usize,
+    cancel: CancellationToken,
+}
+
+impl Transfers {
+    fn start(&self, id: String) -> Result<Running<'_>, CtlError> {
+        let mut active = self.active.lock();
+        if active.len() >= 4 || active.iter().any(|(_, p)| p.id == id) {
+            return Err(CtlError::already_in_progress("file transfer busy"));
+        }
+        let cancel = CancellationToken::new();
+        let slot = active.insert(Progress {
+            id,
+            cancel: cancel.clone(),
+            bytes: (0, 0),
+        });
+        Ok(Running {
+            transfers: self,
+            slot,
+            cancel,
+        })
+    }
+
+    fn read<T>(&self, id: &str, read: impl FnOnce(&Progress) -> T) -> Option<T> {
+        self.active
+            .lock()
+            .iter()
+            .find(|(_, p)| p.id == id)
+            .map(|(_, p)| read(p))
+    }
+}
+
+impl Running<'_> {
+    fn update(&self, done: u64, total: u64) {
+        self.transfers.active.lock()[self.slot].bytes = (done, total);
+    }
+}
+
 impl Drop for Running<'_> {
     fn drop(&mut self) {
-        self.0.0.lock().remove(&self.1);
+        self.transfers.active.lock().remove(self.slot);
     }
 }
 
@@ -136,16 +180,13 @@ pub(super) async fn call(handle: &PbMapperHandle, request: Value) -> Result<Valu
             return Ok(json!({}));
         }
         Request::Progress { transfer } => {
-            let task = state.transfers.0.lock().get(&transfer).cloned();
-            let (done, total) = task
-                .as_ref()
-                .map(|task| *task.bytes.lock())
-                .unwrap_or_default();
-            return Ok(json!({"done":done,"total":total,"active":task.is_some()}));
+            let bytes = state.transfers.read(&transfer, |p| p.bytes);
+            let (done, total) = bytes.unwrap_or_default();
+            return Ok(json!({"done":done,"total":total,"active":bytes.is_some()}));
         }
         Request::Cancel { transfer } => {
-            if let Some(task) = state.transfers.0.lock().get(&transfer) {
-                task.cancel.cancel();
+            if let Some(cancel) = state.transfers.read(&transfer, |p| p.cancel.clone()) {
+                cancel.cancel();
             }
             return Ok(json!({}));
         }
@@ -248,16 +289,8 @@ async fn execute<C: Connector>(
             name,
             id,
         } => {
-            let progress = Arc::new(Progress::default());
-            {
-                let mut active = transfers.0.lock();
-                if active.len() >= 4 || active.contains_key(&transfer) {
-                    return Err(CtlError::already_in_progress("file transfer busy"));
-                }
-                active.insert(transfer.clone(), progress.clone());
-            }
-            let _running = Running(transfers, transfer);
-            let update = |done, total| *progress.bytes.lock() = (done, total);
+            let running = transfers.start(transfer)?;
+            let update = |done, total| running.update(done, total);
             let transfer = async {
                 match (name, id) {
                     (Some(name), None) => target.send_file(&path, &name, update).await,
@@ -267,7 +300,7 @@ async fn execute<C: Connector>(
             };
             tokio::select! {
                 biased;
-                () = progress.cancel.cancelled() => Ok(json!({"cancelled":true})),
+                () = running.cancel.cancelled() => Ok(json!({"cancelled":true})),
                 file = transfer => Ok(json!({"file":file.map_err(failure)?})),
             }
         }

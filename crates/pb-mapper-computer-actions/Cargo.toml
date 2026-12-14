@@ -11,6 +11,8 @@ publish = ["crates-io"]
 
 [dependencies]
 pb-mapper-computer-proto.workspace = true
+arraydeque.workspace = true
+arrayvec.workspace = true
 parking_lot.workspace = true
 rand.workspace = true
 serde.workspace = true

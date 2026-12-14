@@ -133,7 +133,7 @@ fn new_id() -> Result<String, CtlError> {
     SystemRandom::new()
         .fill(&mut bytes)
         .map_err(|_| CtlError::internal("no random bytes for an id"))?;
-    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok(data_encoding::HEXLOWER.encode(&bytes))
 }
 
 fn valid_id(id: &str) -> bool {
