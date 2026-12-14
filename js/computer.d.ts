@@ -3,7 +3,7 @@ export interface ComputerOptions {
   token: string;
   /** Loopback only. Defaults to 47391. */
   port?: number;
-  /** Total request deadline in milliseconds. Defaults to 90,000. */
+  /** Request deadline in ms, refreshed on file progress. Defaults to 90,000. */
   timeoutMs?: number;
 }
 

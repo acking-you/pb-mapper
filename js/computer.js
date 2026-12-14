@@ -73,13 +73,20 @@ function uploadStream(transfer, deadline) {
 
 function nodeRequest(options, body, transfer, deadline) {
   return new Promise((resolve, reject) => {
+    // Let the gateway reject a nonempty file before its first byte.
+    const expectContinue = transfer?.source && transfer.size > 0;
+    if (expectContinue) options.headers.expect = "100-continue";
     const request = http.request({ ...options, agent: false });
     request.once("error", reject);
     request.once("response", (response) => {
+      if (response.statusCode === 204) response.resume();
       resolve({ headers: response.headers, status: response.statusCode, body: response });
     });
     if (transfer?.source) {
-      writeUpload(request, transfer, deadline).catch((error) => request.destroy(error));
+      const send = () => writeUpload(request, transfer, deadline)
+        .catch((error) => request.destroy(error));
+      if (expectContinue) request.once("continue", send);
+      else send();
     } else {
       request.end(body);
     }
@@ -233,10 +240,12 @@ class ComputerClient {
     const route = "/computers/" + segment(computer) + "/files/" + segment(name);
     const source = await open(path, "r");
     const action = randomUUID();
+    let caller;
     try {
       const stat = await source.stat();
       if (!stat.isFile()) throw new TypeError("Select a regular file");
       await this.#open();
+      caller = this.#session;
       const digest = createHash("sha256");
       const { result } = await this.#request(route, undefined, "PUT", {
         action, session, source, size: stat.size, digest,
@@ -246,7 +255,21 @@ class ComputerClient {
       }
       return result.file;
     } catch (error) {
-      if (error instanceof ComputerError) error.actionId = action;
+      if (!(error instanceof ComputerError)) throw error;
+      error.actionId = action;
+      // The host can reject the first block while Node is writing the
+      // next. A broken pipe may then hide the reply. Read the original
+      // caller's receipt once, without repeating any part of the upload.
+      if (error.kind === "transport" && caller && caller === this.#session) {
+        const receipt = await this.actionResult(computer, action).catch(() => undefined);
+        if (receipt?.action_id === action) {
+          error.receipt = receipt;
+          if (!receipt.in_progress && receipt.failure_kind) {
+            error.kind = receipt.failure_kind;
+            error.message = "Gateway recorded an upload failure (" + error.kind + ")";
+          }
+        }
+      }
       throw error;
     } finally {
       await source.close();
@@ -379,12 +402,12 @@ class ComputerClient {
       return payload;
     } catch (error) {
       if (controller.signal.aborted) throw new ComputerError("timeout", "Gateway response timed out");
+      controller.abort();
       if (error instanceof ComputerError) throw error;
       if (!response) throw new ComputerError("transport", "Gateway connection failed");
       throw new ComputerError("invalid_response", "Incomplete or invalid gateway response", response.status);
     } finally {
       clearTimeout(deadline);
-      controller.abort();
     }
   }
 }

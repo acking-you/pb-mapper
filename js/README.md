@@ -110,7 +110,9 @@ when focus changes, the GUI connection closes or the capture reaches 30 s.
 
 Supply an opaque `action_id` such as a UUID for a write, or keep the
 generated one in `result.receipt.action_id` or `ComputerError.actionId`.
-Read a lost result with `await agent.actionResult(id, actionId)`. A pending
+Read a lost result with `await agent.actionResult(id, actionId)`. If the
+connection breaks during an upload, `sendFile` checks for that receipt
+once in the original session. It never resends the file. A pending
 or missing receipt never authorizes a retry. Duplicates return HTTP 409
 with the original receipt in `error.receipt`. Entries last ten minutes
 on the same driver and session. Closing the client ends the session.
