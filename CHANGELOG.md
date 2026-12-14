@@ -2,6 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+- On macOS, a command timeout or cancelled job can now finish cleanly while the system reaps an exited process. A permission error alone never confirms cleanup.
+
 ## [0.21.1] - 2026-12-15
 
 - Keep the message field and Send button above the phone keyboard, including in landscape. Tap the down arrow to return to files and clipboard controls without losing your draft.

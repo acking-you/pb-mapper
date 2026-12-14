@@ -3504,7 +3504,8 @@ version = "0.21.1"
 dependencies = [
  "base64 0.23.1",
  "dirs",
- "libc",
+ "nix",
+ "parking_lot",
  "pb-mapper-computer-proto",
  "tokio",
  "windows 0.62.2",

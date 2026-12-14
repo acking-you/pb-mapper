@@ -355,7 +355,7 @@ pub async fn exec_until(
         tree.kill();
         let _ = tokio::time::timeout(DRAIN_AFTER_EXIT, reading.join_next()).await;
     }
-    if !tree.finish() {
+    if !tree.finish().await {
         return Err(Failure::failed("could not confirm command cleanup"));
     }
     completion.report(interrupted, true);

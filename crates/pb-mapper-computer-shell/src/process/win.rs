@@ -104,7 +104,7 @@ impl Tree {
 
     /// Kill what is left once the first process exited; the job is the
     /// handle's own, so later kills would be harmless, but none follow.
-    pub(crate) fn finish(&self) -> bool {
+    pub(crate) async fn finish(&self) -> bool {
         let confirmed = self.kill();
         self.armed.store(false, Ordering::Release);
         confirmed

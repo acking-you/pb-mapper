@@ -213,7 +213,7 @@ impl Jobs {
                 }
                 // A job ends with its first process: what it left running
                 // goes with it, and its group is never signalled again.
-                let cleaned = tree.finish();
+                let cleaned = tree.finish().await;
                 let mut shared = lock(&shared);
                 shared.running = false;
                 let confirmed = status.is_ok();
