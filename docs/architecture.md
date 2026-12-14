@@ -90,6 +90,7 @@ pb-mapper/
 │   │                                # an agent played inside the app
 │   ├── pb-mapper-computer-proto/    # Computer use: requests, replies, keys,
 │   │                                # geometry, the pbc1 invitation; no I/O
+│   ├── pb-mapper-computer-elements/ # Accessibility snapshot IDs and retention
 │   ├── pb-mapper-computer-backend/  # The seam an OS fills: ComputerBackend
 │   ├── pb-mapper-computer-mac/      # The macOS backend: AX, CGEvent, SCK
 │   ├── pb-mapper-computer-win/      # The Windows backend: UIA, SendInput
@@ -228,6 +229,7 @@ pb-mapper-computer-mcp ─▶ pb-mapper-computer-steps ─▶ pb-mapper-computer
 pb-mapper-computer-host ─▶ pb-mapper-computer-{backend,shell}, pb-mapper-computer-{mac,win,android} (per OS),
                            pb-mapper-desktop-transport, pb-mapper-client
 pb-mapper-computer-{mac,win,android} ─▶ pb-mapper-computer-backend ─▶ pb-mapper-computer-proto
+pb-mapper-computer-{mac,win,android,agent} ─▶ pb-mapper-computer-elements ─▶ pb-mapper-computer-proto
 pb-mapper-computer-android ─▶ pb-mapper-android-bridge
 pb-mapper-computer-shell ─▶ pb-mapper-computer-proto
 pb-mapper-computer-mcp ─▶ pb-mapper-computer-fleet ─▶ pb-mapper-computer-agent,
@@ -893,6 +895,12 @@ Nothing in the SDK crates knows it exists.
   `Failure` and `FailureKind`, the limits), `geometry.rs` (screen space,
   `CaptureMeta::to_screen`, `fit_within`), `keys.rs` (`Chord::parse` of
   `"cmd+s"`, HID usages), `invite.rs` (`pbc1.`)
+- **`pb-mapper-computer-elements/`** keeps the last four accessibility trees.
+  `Snapshots<T>` resolves each `s<snapshot>:<index>` against the original
+  nodes. Windows retains UI Automation handles, macOS retains AX elements
+  and Android stores a set of available actions per node. Android's
+  `PhoneTree` retains the actual nodes. The controller uses the same
+  `TreeHistory` limit for click fallback.
 - **`pb-mapper-computer-backend/`**: `ComputerBackend`, `Picture`,
   `BackendInfo`; `picture.rs`: `plan_capture` (what part of which display,
   at what size); `unsupported.rs`: no GUI elsewhere
@@ -931,6 +939,9 @@ Nothing in the SDK crates knows it exists.
 - **`pb-mapper-computer-actions/`** owns a bounded in-memory receipt ledger
   per driver. A caller and opaque action ID reserve a single submission.
   The record survives a cancelled wait and contains no input or image data.
+  The local activity view reads up to 64 recent tools from a lazily created
+  ring. Calls borrow the history. Streamed responses keep it alive until
+  completion. An evicted tool cannot update a reused slot.
 - **`pb-mapper-exchange-proto/`** defines the bounded headers and limits for
   the [shared workspace](agent-remote-control.md). An outgoing request can
   borrow a filename, file ID and session ID. The receiver owns its strings.

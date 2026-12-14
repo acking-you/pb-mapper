@@ -1,0 +1,17 @@
+[package]
+name = "pb-mapper-computer-elements"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Bounded accessibility snapshots shared by pb-mapper's computer-use backends"
+publish = ["crates-io"]
+
+[dependencies]
+pb-mapper-computer-proto.workspace = true
+arraydeque.workspace = true
+
+[lints]
+workspace = true

@@ -113,13 +113,12 @@ jobs:
               # while every Rust check still passes.
               crates/pb-mapper-node/*|crates/pb-mapper-client/*|crates/pb-mapper-network-hints/*|crates/pb-mapper/*) rust=true; node=true ;;
               crates/pb-mapper-core/*|crates/pb-mapper-timing-wheel/*|crates/pb-mapper-auth/*|crates/pb-mapper-protocol/*|crates/pb-mapper-server/*) rust=true; node=true ;;
-              # The JNI layer and the Linux video module pull their video
-              # units from these crates.
-              crates/pb-mapper-desktop*/*) rust=true; android=true; linux=true ;;
+              # Android and Linux both build the desktop and exchange crates.
+              crates/pb-mapper-desktop*/*|crates/pb-mapper-exchange*/*) rust=true; android=true; linux=true ;;
               # The Android app's hosts: the bridge its services drain, and
               # the computer-use host over it, which only the Android build
               # of the FFI compiles as a host's backend.
-              crates/pb-mapper-android-bridge/*|crates/pb-mapper-android-jni/*|crates/pb-mapper-phone-probe/*|crates/pb-mapper-computer-android/*|crates/pb-mapper-computer-host/*|crates/pb-mapper-computer-backend/*|crates/pb-mapper-computer-shell/*|crates/pb-mapper-computer-proto/*) rust=true; android=true ;;
+              crates/pb-mapper-android-bridge/*|crates/pb-mapper-android-jni/*|crates/pb-mapper-phone-probe/*|crates/pb-mapper-computer-android/*|crates/pb-mapper-computer-host/*|crates/pb-mapper-computer-backend/*|crates/pb-mapper-computer-elements/*|crates/pb-mapper-computer-shell/*|crates/pb-mapper-computer-proto/*) rust=true; android=true ;;
               crates/*|src/*|tests/*|examples/*) rust=true ;;
               # The addon is built from this workspace, and `bun run
               # build:release` consumes the root `release-node` profile — a

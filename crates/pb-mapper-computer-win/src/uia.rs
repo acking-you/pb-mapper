@@ -4,18 +4,17 @@
 //! as on macOS, so an action names exactly what the model saw.
 
 use super::apps;
+use pb_mapper_computer_elements::Snapshots;
 use pb_mapper_computer_proto::{
     DEFAULT_TREE_NODES, Failure, FailureKind, MAX_TREE_NODES, Rect, UiActReply, UiActRequest,
     UiAction, UiNode, UiTree, UiTreeRequest,
 };
-use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 use windows::core::{BSTR, Interface};
 
-const KEPT: usize = 4;
 const MAX_TEXT: usize = 200;
 const DEADLINE: Duration = Duration::from_secs(8);
 const DEFAULT_DEPTH: u32 = 40;
@@ -47,8 +46,7 @@ fn no_pattern(error: windows::core::Error, what: &str) -> Failure {
 pub(super) struct Uia {
     automation: IUIAutomation,
     cache: IUIAutomationCacheRequest,
-    next: u32,
-    kept: VecDeque<(u32, Vec<IUIAutomationElement>)>,
+    snapshots: Snapshots<IUIAutomationElement>,
 }
 
 const PATTERNS: [UIA_PATTERN_ID; 8] = [
@@ -64,7 +62,7 @@ const PATTERNS: [UIA_PATTERN_ID; 8] = [
 
 impl Uia {
     pub(super) fn clear(&mut self) {
-        self.kept.clear();
+        self.snapshots.clear();
     }
 
     pub fn new() -> Result<Self, Failure> {
@@ -103,8 +101,7 @@ impl Uia {
             Ok(Self {
                 automation,
                 cache,
-                next: 0,
-                kept: VecDeque::new(),
+                snapshots: Snapshots::default(),
             })
         }
     }
@@ -142,8 +139,7 @@ impl Uia {
         }
         .map_err(|e| failure(e, "reading the window's tree"))?;
 
-        self.next = self.next.wrapping_add(1);
-        let snapshot = self.next;
+        let snapshot = self.snapshots.begin();
         let max_nodes = request
             .max_nodes
             .unwrap_or(DEFAULT_TREE_NODES)
@@ -216,10 +212,7 @@ impl Uia {
             });
             elements.push(element);
         }
-        self.kept.push_back((snapshot, elements));
-        while self.kept.len() > KEPT {
-            self.kept.pop_front();
-        }
+        self.snapshots.keep(snapshot, elements);
         Ok(UiTree {
             snapshot,
             window: target,
@@ -228,32 +221,8 @@ impl Uia {
         })
     }
 
-    fn resolve(&self, id: &str) -> Result<&IUIAutomationElement, Failure> {
-        let parsed = id
-            .strip_prefix('s')
-            .and_then(|rest| rest.split_once(':'))
-            .and_then(|(snapshot, index)| {
-                Some((snapshot.parse::<u32>().ok()?, index.parse::<usize>().ok()?))
-            });
-        let Some((snapshot, index)) = parsed else {
-            return Err(Failure::invalid(format!(
-                "{id:?} is not an element id (s<snapshot>:<index>)"
-            )));
-        };
-        self.kept
-            .iter()
-            .find(|(kept, _)| *kept == snapshot)
-            .and_then(|(_, elements)| elements.get(index))
-            .ok_or_else(|| {
-                Failure::new(
-                    FailureKind::Stale,
-                    format!("{id} is from a tree that is gone; read the tree again"),
-                )
-            })
-    }
-
     pub fn act(&mut self, request: &UiActRequest) -> Result<UiActReply, Failure> {
-        let element = self.resolve(&request.element)?;
+        let element = self.snapshots.get(&request.element)?;
         let done = |route: &str| {
             Ok(UiActReply {
                 route: route.into(),

@@ -175,3 +175,34 @@ the same revisions after switching the chat history to a bounded ring.
 Median host snapshot, unchanged peer snapshot and host file allocations
 held at 34.0, 10.0 and 87.2 per operation. The remote file round trip
 moved from 2,538.1 to 2,539.1 allocations per operation.
+
+## Android accessibility snapshots, 2026-12-15
+
+Apple M6, arm64 macOS 27.0, Rust 1.99.1 in release mode. This compares the
+Rust backend at [c3ebed94](https://github.com/acking-you/pb-mapper/commit/c3ebed949187eb6a790d8d5e6d7a54899ff7722e)
+with the shared snapshot store. No Android calls, JSON conversion, tree
+traversal or UI rendering are timed. [Raw measurements](accessibility.txt)
+give seven pairs of runs with alternating order. The table reports
+medians of the per-run means and separate allocation counts.
+
+| Retain actions for 300 nodes | Before | Revised |
+| --- | ---: | ---: |
+| Time per tree, ns | 3,430 | 344 |
+| Allocations per tree | 301 | 1 |
+| Bytes allocated per tree | 8,400 | 600 |
+| Inline backend history, bytes | 40 | 152 |
+| Controller machine, bytes before first tree | 1,912 | 2,248 |
+
+Build a `DeviceTree` with 300 default nodes offering `Click`, `LongClick`,
+`Select` and `ShowOnScreen`. Reserve a snapshot number, retain all nodes'
+actions in order, and pass a reference to the store to `black_box`.
+Warm up with eight trees, then repeat 20,000 times using the same input
+tree through `black_box`. Count separately with the allocator above.
+The original code cloned each list. The revised code collects one
+`EnumSet<NodeAction>` per node into a single vector. Node positions and
+the order in which the backend prefers actions stay the same.
+
+The four-entry ring stores its slots inline, including the controller's
+cached element bounds. This increases idle storage. Screenshot history
+keeps its growable backing store because six empty capture slots alone
+would reserve another 1,248 bytes per controller on this target.

@@ -227,6 +227,7 @@ jobs:
             crates/pb-mapper-desktop-viewer \
             crates/pb-mapper-desktop \
             crates/pb-mapper-computer-proto \
+            crates/pb-mapper-computer-elements \
             crates/pb-mapper-computer-backend \
             crates/pb-mapper-computer-shell \
             crates/pb-mapper-computer-mac \

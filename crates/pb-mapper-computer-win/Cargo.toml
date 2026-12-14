@@ -12,6 +12,7 @@ publish = ["crates-io"]
 
 [target.'cfg(windows)'.dependencies]
 pb-mapper-computer-backend.workspace = true
+pb-mapper-computer-elements.workspace = true
 pb-mapper-computer-proto.workspace = true
 dirs.workspace = true
 image = { workspace = true, features = ["png"] }

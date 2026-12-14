@@ -74,8 +74,16 @@ done.
   controller is `pb-mapper-computer-agent` (its fallback chain) over
   `pb-mapper-computer-ocr`; above it `pb-mapper-computer-fleet` (the
   computers agents may use, each with its driver), then
-  `pb-mapper-computer-mcp` (the tools, and the MCP server). All of them sit
-  on `pb-mapper-computer-proto`, no I/O. The host
+  `pb-mapper-computer-mcp` (the tools and MCP server).
+  `pb-mapper-computer-elements` keeps the controller and native backends
+  on the same four-tree history. A backend retains its own handles on the
+  GUI thread. Keep this limit in sync with Android's `PhoneTree.KEPT`.
+  `pb-mapper-computer-steps` runs input sequences over the driver.
+  `pb-mapper-computer-actions` owns receipts and the local activity log.
+  Desktop and computer use share `pb-mapper-exchange` over the bounded
+  messages in `pb-mapper-exchange-proto`. Check the control grant before
+  admitting a participant and cancel the room when sharing stops.
+  Computer-use messages live in `pb-mapper-computer-proto`, with no I/O. The host
   side and the agent side never depend on each other outside tests; the
   service shares the desktop's identity under its own ALPN
   (`pb-mapper/computer/1`), and the agent's fallback is an ordinary desktop

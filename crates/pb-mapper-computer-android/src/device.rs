@@ -108,7 +108,8 @@ pub struct ActCall {
 
 /// The `AccessibilityAction`s this backend uses, by name; the service maps
 /// each to Android's own and lists a node's in its terms.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, enumset::EnumSetType)]
+#[enumset(no_super_impls, no_ops)]
 #[serde(rename_all = "snake_case")]
 pub enum NodeAction {
     Click,

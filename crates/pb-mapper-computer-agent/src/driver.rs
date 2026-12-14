@@ -21,6 +21,7 @@ use crate::ocr::{self, TextBox};
 use crate::remote::{CallError, Remote, let_go};
 use bytes::Bytes;
 use pb_mapper_client::sdk::{Client, ConnectOptions, Connection};
+use pb_mapper_computer_elements::TreeHistory;
 use pb_mapper_computer_proto::{
     Action, CaptureMeta, CaptureTarget, Captured, ComputerInvitation, DenyReason, Failure,
     FailureKind, ImageFormat, InputReply, InputRequest, MouseButton, Point, Rect, Request,
@@ -42,8 +43,6 @@ const WORK_WAIT: Duration = Duration::from_secs(60);
 const NATIVE_PAUSE: Duration = Duration::from_secs(20);
 const CAPTURES: usize = 6;
 const OCR_WAIT: Duration = Duration::from_secs(30);
-/// The trees a host keeps elements of; an older id is stale there and here.
-const SNAPSHOTS: usize = 4;
 
 pub use pb_mapper_computer_actions::Tier;
 
@@ -226,9 +225,8 @@ fn stale() -> Failure {
 #[derive(Default)]
 struct State {
     captures: VecDeque<(u32, Capture)>,
-    /// Element bounds of the trees the host still keeps (its last
-    /// `SNAPSHOTS`), for a click when accessibility cannot act.
-    elements: VecDeque<Elements>,
+    /// Element bounds for a click when accessibility cannot act.
+    elements: TreeHistory<Elements>,
     last_picture: Option<(pb_mapper_computer_sessions::Source, Instant, u64)>,
     picture_problem: Option<crate::PictureState>,
     application: Option<(crate::ApplicationState, Instant, u64)>,
@@ -951,9 +949,6 @@ impl Driver {
             session,
             bounds,
         });
-        while state.elements.len() > SNAPSHOTS {
-            state.elements.pop_front();
-        }
         Ok(tree)
     }
 
