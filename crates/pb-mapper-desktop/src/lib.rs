@@ -34,8 +34,9 @@ pub use pb_mapper_desktop_proto::{
 };
 pub use pb_mapper_desktop_proto::{access, activity};
 pub use pb_mapper_desktop_viewer::{
-    AttachError, ConnectError, ConnectStage, DecoderInfo, DecoderState, Decoders, DesktopView,
-    DisplaySwitchError, InputError, IntervalStats, NoticeInfo, PresentedInfo, Pull, UnlockError,
-    VideoConsumer, VideoInfo, VideoSink, VideoUnit, Viewer, ViewerConfig, ViewerLink, ViewerReason,
-    ViewerState, ViewerStats, ViewerStatus, supervisor,
+    AttachError, ConnectError, ConnectStage, DecoderInfo, DecoderState, Decoders, DesktopConnector,
+    DesktopExchange, DesktopView, DisplaySwitchError, InputError, IntervalStats, NoticeInfo,
+    PresentedInfo, Pull, UnlockError, VideoConsumer, VideoInfo, VideoSink, VideoUnit, Viewer,
+    ViewerConfig, ViewerLink, ViewerReason, ViewerState, ViewerStats, ViewerStatus, supervisor,
 };
+pub use pb_mapper_exchange as exchange;

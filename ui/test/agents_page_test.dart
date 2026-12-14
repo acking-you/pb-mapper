@@ -44,6 +44,34 @@ Future<void> _tap(WidgetTester tester, String key) async {
 }
 
 void main() {
+  testWidgets(
+    'the owner builds a sequence on a captured screen and submits it to the selected computer',
+    (tester) async {
+      final api = FakePbMapperApi();
+      api.desktop.computerUse.supportAll();
+      final id = api.desktop.computerUse.addComputer('Phone', native: false).id;
+      await pumpApp(tester, api, page: AppPage.remote, size: _tall);
+      await openPlanet(tester, 'agents');
+      await _tap(tester, 'agents-workbench-$id');
+      await _tap(tester, 'workbench-observe');
+      await _tap(tester, 'workbench-image');
+      await _tap(tester, 'workbench-tap-default');
+      await _tap(tester, 'workbench-swipe-up');
+      expect(api.desktop.argsOf('computer_use_tool').length, 1);
+      await _tap(tester, 'workbench-run');
+      final request = api.desktop.argsOf('computer_use_tool').last;
+      expect(request['id'], id);
+      expect(request['name'], 'run_steps');
+      final args = request['arguments'] as Map;
+      expect(args['capture'], 42);
+      expect(args['steps'], [
+        {'op': 'tap', 'x': 0.5, 'y': 0.5},
+        {'op': 'swipe', 'direction': 'up', 'x': 0.5, 'y': 0.5},
+      ]);
+      await finish(tester);
+    },
+  );
+
   testWidgets('turning agent access on shows where agents connect, with the '
       'token masked, and every snippet copies the token', (tester) async {
     final api = FakePbMapperApi();

@@ -134,6 +134,7 @@ class ScreenShareService : Service() {
                 onEnded = { main.post { stopSharing() } },
             ).also { it.start() }
             sharing = true
+            current = this
             getSystemService(NotificationManager::class.java).cancel(ENDED_ID)
             awake.run()
         } catch (failure: Throwable) {
@@ -147,6 +148,8 @@ class ScreenShareService : Service() {
         if (stopped) return
         stopped = true
         sharing = false
+        current = null
+        AndroidClipboard.screenStopped()
         main.removeCallbacks(awake)
         ScreenAwake.release()
         // A start still waiting hears that nothing is shared.
@@ -225,7 +228,9 @@ class ScreenShareService : Service() {
             .setContentTitle(getString(R.string.screen_share_title))
             .setContentText(getString(R.string.screen_share_text))
             .setContentIntent(open)
+            .setOnlyAlertOnce(true)
             .setOngoing(true)
+            .apply { AndroidClipboard.notificationAction(this@ScreenShareService)?.let { addAction(it) } }
             .addAction(Notification.Action.Builder(noIcon, getString(R.string.screen_share_stop), stop).build())
             .build()
     }
@@ -246,6 +251,14 @@ class ScreenShareService : Service() {
         /** Whether the service holds a consent and runs its capture now. */
         @Volatile var sharing = false
             private set
+
+        /** The service and the clipboard channel both run on the main thread. */
+        private var current: ScreenShareService? = null
+
+        fun clipboardChanged() {
+            val service = current ?: return
+            runCatching { service.channel().notify(NOTIFICATION_ID, service.notification()) }
+        }
 
         /** Who waits to hear whether the service attached; the main thread's. */
         private var waiting: ((Boolean) -> Unit)? = null

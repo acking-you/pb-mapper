@@ -1,0 +1,98 @@
+before
+case=tool operations=400000 ns_per_operation=49.7
+case=script operations=120000 ns_per_operation=68.3
+case=recent operations=100000 ns_per_operation=269.2
+case=receipt operations=102400 ns_per_operation=755.0
+case=four_writers operations=200000 ns_per_operation=180.6
+final
+case=tool operations=400000 ns_per_operation=33.2
+case=script operations=120000 ns_per_operation=44.3
+case=recent operations=100000 ns_per_operation=72.3
+case=receipt operations=102400 ns_per_operation=572.5
+case=four_writers operations=200000 ns_per_operation=75.5
+final
+case=tool operations=400000 ns_per_operation=33.3
+case=script operations=120000 ns_per_operation=45.7
+case=recent operations=100000 ns_per_operation=71.8
+case=receipt operations=102400 ns_per_operation=571.9
+case=four_writers operations=200000 ns_per_operation=74.1
+before
+case=tool operations=400000 ns_per_operation=32.1
+case=script operations=120000 ns_per_operation=52.8
+case=recent operations=100000 ns_per_operation=249.2
+case=receipt operations=102400 ns_per_operation=733.7
+case=four_writers operations=200000 ns_per_operation=180.9
+before
+case=tool operations=400000 ns_per_operation=31.9
+case=script operations=120000 ns_per_operation=53.2
+case=recent operations=100000 ns_per_operation=249.5
+case=receipt operations=102400 ns_per_operation=725.7
+case=four_writers operations=200000 ns_per_operation=182.5
+final
+case=tool operations=400000 ns_per_operation=33.0
+case=script operations=120000 ns_per_operation=44.6
+case=recent operations=100000 ns_per_operation=72.6
+case=receipt operations=102400 ns_per_operation=569.5
+case=four_writers operations=200000 ns_per_operation=73.8
+final
+case=tool operations=400000 ns_per_operation=33.1
+case=script operations=120000 ns_per_operation=44.6
+case=recent operations=100000 ns_per_operation=73.0
+case=receipt operations=102400 ns_per_operation=568.8
+case=four_writers operations=200000 ns_per_operation=73.6
+before
+case=tool operations=400000 ns_per_operation=32.0
+case=script operations=120000 ns_per_operation=52.8
+case=recent operations=100000 ns_per_operation=251.4
+case=receipt operations=102400 ns_per_operation=742.6
+case=four_writers operations=200000 ns_per_operation=186.2
+before
+case=tool operations=400000 ns_per_operation=33.1
+case=script operations=120000 ns_per_operation=52.8
+case=recent operations=100000 ns_per_operation=249.2
+case=receipt operations=102400 ns_per_operation=741.9
+case=four_writers operations=200000 ns_per_operation=177.4
+final
+case=tool operations=400000 ns_per_operation=33.0
+case=script operations=120000 ns_per_operation=44.3
+case=recent operations=100000 ns_per_operation=72.8
+case=receipt operations=102400 ns_per_operation=570.9
+case=four_writers operations=200000 ns_per_operation=74.6
+final
+case=tool operations=400000 ns_per_operation=33.0
+case=script operations=120000 ns_per_operation=44.6
+case=recent operations=100000 ns_per_operation=71.7
+case=receipt operations=102400 ns_per_operation=569.3
+case=four_writers operations=200000 ns_per_operation=73.2
+before
+case=tool operations=400000 ns_per_operation=32.0
+case=script operations=120000 ns_per_operation=53.0
+case=recent operations=100000 ns_per_operation=249.2
+case=receipt operations=102400 ns_per_operation=732.5
+case=four_writers operations=200000 ns_per_operation=182.0
+before
+case=tool operations=400000 ns_per_operation=32.2
+case=script operations=120000 ns_per_operation=52.9
+case=recent operations=100000 ns_per_operation=249.4
+case=receipt operations=102400 ns_per_operation=730.5
+case=four_writers operations=200000 ns_per_operation=179.9
+final
+case=tool operations=400000 ns_per_operation=33.1
+case=script operations=120000 ns_per_operation=45.4
+case=recent operations=100000 ns_per_operation=72.9
+case=receipt operations=102400 ns_per_operation=571.1
+case=four_writers operations=200000 ns_per_operation=74.1
+before
+case=tool allocations=400000 bytes=38400000
+case=script allocations=120000 bytes=11520000
+case=recent allocations=100000 bytes=409600000
+case=receipt allocations=1746400 bytes=118620800
+case=four_writers allocations=202027 bytes=27398232
+final
+case=tool allocations=0 bytes=0
+case=script allocations=0 bytes=0
+case=recent allocations=100000 bytes=409600000
+case=receipt allocations=210400 bytes=60252800
+case=four_writers allocations=2027 bytes=8198232
+before log_inline_bytes=40 lazy_slot_bytes=16 new_arc_allocs=1 new_arc_bytes=56 first_record_allocs=2 first_record_bytes=128
+final log_inline_bytes=5664 lazy_slot_bytes=16 new_arc_allocs=1 new_arc_bytes=5680 first_record_allocs=0 first_record_bytes=0

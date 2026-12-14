@@ -7,6 +7,7 @@ import 'package:pb_mapper_ui/l10n/app_localizations.dart';
 import 'package:pb_mapper_ui/src/common/app_toast.dart';
 import 'package:pb_mapper_ui/src/common/l10n_extension.dart';
 import 'package:pb_mapper_ui/src/common/permission_card.dart';
+import 'package:pb_mapper_ui/src/pages/remote/exchange_panel.dart';
 import 'package:pb_mapper_ui/src/pages/remote/invite_qr.dart';
 import 'package:pb_mapper_ui/src/pages/remote/operator_settings.dart';
 import 'package:pb_mapper_ui/src/pages/remote/phone_widgets.dart';
@@ -1000,6 +1001,15 @@ class _SharingCard extends StatelessWidget {
               // Under it, with the card's gap only while it shows.
               if (v.phone && sharing) const PhoneBatteryHint(top: 20),
             ],
+          ),
+        if (sharing &&
+            v.controlAllowed &&
+            !v.held &&
+            !v.background &&
+            v.otherRelay == null)
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: ExchangeButton(store: desktop.hostExchange),
           ),
         if (!v.phone && sharing && !v.held && v.otherRelay == null)
           _SeparateInvitations(desktop: desktop, view: v),

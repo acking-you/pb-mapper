@@ -11,6 +11,8 @@ description = "The MCP tools of pb-mapper's computer-use agent: their catalogue,
 publish = ["crates-io"]
 
 [dependencies]
+pb-mapper-computer-steps.workspace = true
+pb-mapper-exchange.workspace = true
 pb-mapper-computer-agent.workspace = true
 pb-mapper-computer-fleet.workspace = true
 pb-mapper-computer-proto.workspace = true

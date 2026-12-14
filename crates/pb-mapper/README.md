@@ -227,6 +227,24 @@ control and verifies that the agent can no longer obtain pictures.
    submitting `TakeOver` with a unique request number. If the response
    is lost, query again and verify the participant and phase before typing.
 
+### Sequences and shared items
+
+Build a `computer::steps::Script` from its typed steps or deserialize a
+`steps` array inside an object. Call `script.run(&driver).await` to take
+a new observation, or `script.run_on(&driver, Some(shot.capture)).await`
+to use the same caller's observation. `run_reporting` also reports
+step progress. Each call stays on one observed display and stops at the
+first failure.
+
+For an app-hosted desktop call `host.enable_exchange(cache_directory, allow_ssh)`
+while control is allowed. To include the associated native service, call
+`computer_host.follow_exchange(host.exchange_source())`. On the controller,
+`driver.exchange()` or `viewer.exchange()` provides an endpoint. Use
+`snapshot(None)`, bind the returned session with `in_session` and call
+`publish`, `send_file`, `save_file` or `open_ssh`. A host can end the
+exchange without ending desktop sharing with `host.disable_exchange()`.
+See the [protocol and examples](https://github.com/acking-you/pb-mapper/blob/master/docs/agent-remote-control.md).
+
 ### Several operators on one device
 
 ```rust,ignore

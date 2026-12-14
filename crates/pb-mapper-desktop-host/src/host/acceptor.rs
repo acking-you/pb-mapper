@@ -670,7 +670,12 @@ impl Acceptor {
         };
         let stills = capabilities.iter().any(|c| c == CAPABILITY_STILLS);
         let manage = capabilities.iter().any(|c| c == CAPABILITY_MANAGE);
+        let exchange = capabilities == [crate::protocol::CAPABILITY_EXCHANGE]
+            && codecs.is_empty()
+            && standby_for.is_none()
+            && limits.validate().is_ok();
         let channel = match (manage, stills, standby_for.is_some()) {
+            _ if exchange => Channel::Exchange,
             (true, _, _) => Channel::Management,
             (_, true, true) => Channel::StillStandby,
             (_, true, false) => Channel::Still,
@@ -695,6 +700,64 @@ impl Acceptor {
                 return None;
             }
         };
+        if exchange {
+            let Some(room) = self
+                .shared
+                .exchange
+                .get()
+                .filter(|_| self.shared.policy.allowed() && self.admission.is_none())
+            else {
+                send_rejected(stream, RejectReason::Denied).await;
+                return None;
+            };
+            let mut sender = pb_mapper_exchange::Sender::Controller;
+            let permit = if let Some(permit) = access {
+                let view = permit.access();
+                if view.role == pb_mapper_desktop_proto::access::Role::Agent {
+                    if view.collaboration.is_some() {
+                        send_rejected(stream, RejectReason::Denied).await;
+                        return None;
+                    }
+                    sender = pb_mapper_exchange::Sender::Agent;
+                }
+                let Some(bound) = permit.bind(view.revision) else {
+                    send_rejected(stream, RejectReason::Denied).await;
+                    return None;
+                };
+                Some(bound)
+            } else {
+                None
+            };
+            let Some(channel) = room.try_admit(sender) else {
+                send_rejected(stream, RejectReason::Busy).await;
+                return None;
+            };
+            let accepted = HostMessage::Accepted {
+                codec: VideoCodec::Jpeg,
+                limits,
+                nominal_fps: limits.max_fps,
+                quality,
+                capabilities,
+                ticket: None,
+            };
+            tokio::select! {
+                biased;
+                () = async {
+                    if let Some(permit) = &permit {
+                        permit.cancelled().await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {},
+                () = room.cancelled() => {},
+                () = async {
+                    if wire::write_message(&mut stream, &accepted, None).await.is_ok() {
+                        let _ = channel.serve(&mut stream).await;
+                    }
+                } => {},
+            }
+            return None;
+        }
         let collaboration = capabilities == [CAPABILITY_MANAGE, CAPABILITY_SHARED];
         let admin = capabilities
             == [

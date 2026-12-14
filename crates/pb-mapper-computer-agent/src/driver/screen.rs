@@ -79,7 +79,13 @@ impl Driver {
         }
     }
 
-    pub(super) fn capture(&self, id: Option<u32>) -> Result<(u32, Capture), Failure> {
+    // Select just what the next operation needs before releasing the state
+    // lock. Only OCR needs to retain a reference to the image bytes.
+    pub(super) fn with_capture<T>(
+        &self,
+        id: Option<u32>,
+        read: impl FnOnce(u32, &Capture) -> T,
+    ) -> Result<T, Failure> {
         self.check_grant()?;
         let state = self.state();
         let own = state
@@ -89,11 +95,79 @@ impl Driver {
             .find(|(kept, shot)| shot.caller == self.caller && id.is_none_or(|id| *kept == id));
         match own {
             Some((_, shot)) if shot.observed.elapsed() >= CAPTURE_LIFETIME => Err(stale()),
-            Some(pair) => Ok(pair.clone()),
+            Some((id, shot)) => Ok(read(*id, shot)),
             None if id.is_some() || state.needs_picture => Err(stale()),
             None => Err(Failure::invalid(
                 "take a screenshot first: x and y are pixels of a screenshot",
             )),
+        }
+    }
+
+    /// Resolve only a live capture owned by this caller, without reusing
+    /// its image bytes or creating a new target for a stale observation.
+    pub fn capture_size(&self, id: u32) -> Result<(u32, u32), Failure> {
+        self.with_capture(Some(id), |_, shot| (shot.meta.width, shot.meta.height))
+    }
+
+    /// Identify the platform on the same connection as a capture. An old
+    /// desktop without an OS capability cannot receive platform shortcuts.
+    pub async fn capture_os(&self, id: u32) -> Result<Option<String>, Failure> {
+        match self.with_capture(Some(id), |_, shot| shot.source.clone())? {
+            Source::Desktop { link, .. } => Ok(self
+                .live_desktop(&link)?
+                .viewer
+                .status()
+                .host_os
+                .map(|os| os.capability().trim_start_matches("os_").to_owned())),
+            Source::Native { session, .. } => {
+                let (info, _, _) = self
+                    .native_on::<pb_mapper_computer_proto::HostInfo>(
+                        Request::Info,
+                        &[],
+                        GUI_WAIT,
+                        Some(&session),
+                    )
+                    .await
+                    .map_err(|e| self.failure(e))?;
+                Ok(Some(info.os))
+            }
+        }
+    }
+
+    /// Keep keyboard input in a sequence on its own capture, even if the
+    /// caller has another observation in flight. Never retry on a new link.
+    pub async fn keyboard_at(&self, id: u32, action: Action) -> Result<ActionReport, Failure> {
+        if !matches!(action, Action::Keys { .. } | Action::Type { .. }) {
+            return Err(Failure::invalid("expected keyboard input"));
+        }
+        action.validate()?;
+        match self.with_capture(Some(id), |_, shot| shot.source.clone())? {
+            Source::Desktop { shown, link } => {
+                let link = self.live_desktop(&link)?;
+                match action {
+                    Action::Keys { chord } => link.chord(Some(&shown), &chord).await?,
+                    Action::Type { text } => link.text(Some(&shown), &text).await?,
+                    _ => return Err(Failure::invalid("expected keyboard input")),
+                }
+                Ok(ActionReport::new(
+                    Tier::Desktop,
+                    "remote desktop keyboard",
+                    None,
+                ))
+            }
+            Source::Native {
+                target, session, ..
+            } => {
+                self.native_on::<InputReply>(
+                    input_for(action, target),
+                    &[],
+                    GUI_WAIT,
+                    Some(&session),
+                )
+                .await
+                .map_err(|e| self.failure(e))?;
+                Ok(ActionReport::new(Tier::Native, "keyboard", None))
+            }
         }
     }
 
@@ -214,9 +288,11 @@ impl Driver {
         gesture: Gesture,
         capture: Option<u32>,
     ) -> Result<ActionReport, Failure> {
-        // A scroll where the pointer is has no pixels to keep: it takes
-        // whichever path works, whatever path took the last capture.
-        if let Gesture::Scroll { at: None, dx, dy } = gesture {
+        // A scroll at the pointer still belongs to an explicit capture.
+        // Only a standalone scroll without a capture may use the latest path.
+        if capture.is_none()
+            && let Gesture::Scroll { at: None, dx, dy } = gesture
+        {
             return self
                 .unanchored(
                     Action::Scroll { at: None, dx, dy },
@@ -224,8 +300,8 @@ impl Driver {
                 )
                 .await;
         }
-        let (id, record) = self.capture(capture)?;
-        let meta = record.meta;
+        let (id, meta, source) =
+            self.with_capture(capture, |id, shot| (id, shot.meta, shot.source.clone()))?;
         let inside = |(x, y): (f64, f64)| {
             if meta.holds(x, y) {
                 Ok(())
@@ -248,7 +324,7 @@ impl Driver {
                 }
             }
         }
-        match record.source {
+        match source {
             Source::Native {
                 target, session, ..
             } => {

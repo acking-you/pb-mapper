@@ -32,7 +32,8 @@ pub struct GatewayOptions {
     /// What every request but `GET /health` carries as
     /// `Authorization: Bearer <token>`; at least 16 characters.
     pub token: String,
-    /// The largest request body, a file written included.
+    /// The largest buffered request body, including JSON file writes.
+    /// Streaming exchange uploads use bounded blocks and the room quota.
     pub max_body: usize,
     /// Connections served at once. When all are taken, an idle one (no
     /// request under way, and all it answered sent) is closed for a new one:
@@ -122,7 +123,7 @@ pub(crate) struct Shared {
     pub(crate) port: u16,
     token: RwLock<Arc<str>>,
     sessions: Mutex<VecDeque<Session>>,
-    pub(crate) calls: Semaphore,
+    pub(crate) calls: Arc<Semaphore>,
     /// A long-running tool must not consume the owner's last call slot.
     pub(crate) owner_calls: Semaphore,
     pub(crate) max_body: usize,
@@ -196,7 +197,7 @@ impl Gateway {
             port: addr.port(),
             token: RwLock::new(options.token.into()),
             sessions: Mutex::new(VecDeque::new()),
-            calls: Semaphore::new(options.max_calls.max(1)),
+            calls: Arc::new(Semaphore::new(options.max_calls.max(1))),
             owner_calls: Semaphore::new(2),
             max_body: options.max_body,
         });

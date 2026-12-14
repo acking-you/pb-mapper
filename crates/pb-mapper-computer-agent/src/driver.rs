@@ -15,12 +15,13 @@ mod screen;
 mod service;
 mod session;
 
-use crate::actions::{ActionReceipt, Caller, Ledger, Submission};
+use crate::actions::{ActionReceipt, ActivityLog, Caller, Ledger, Submission};
 use crate::desktop::{DesktopLink, Shown};
 use crate::ocr::{self, TextBox};
 use crate::remote::{CallError, Remote, let_go};
 use bytes::Bytes;
 use pb_mapper_client::sdk::{Client, ConnectOptions, Connection};
+use pb_mapper_computer_elements::TreeHistory;
 use pb_mapper_computer_proto::{
     Action, CaptureMeta, CaptureTarget, Captured, ComputerInvitation, DenyReason, Failure,
     FailureKind, ImageFormat, InputReply, InputRequest, MouseButton, Point, Rect, Request,
@@ -31,7 +32,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 /// A little past the host's own wait for its GUI lane (120 s).
@@ -42,8 +43,6 @@ const WORK_WAIT: Duration = Duration::from_secs(60);
 const NATIVE_PAUSE: Duration = Duration::from_secs(20);
 const CAPTURES: usize = 6;
 const OCR_WAIT: Duration = Duration::from_secs(30);
-/// The trees a host keeps elements of; an older id is stale there and here.
-const SNAPSHOTS: usize = 4;
 
 pub use pb_mapper_computer_actions::Tier;
 
@@ -159,7 +158,6 @@ impl ActionReport {
     }
 }
 
-#[derive(Clone)]
 struct Capture {
     caller: Caller,
     observed: Instant,
@@ -226,9 +224,8 @@ fn stale() -> Failure {
 #[derive(Default)]
 struct State {
     captures: VecDeque<(u32, Capture)>,
-    /// Element bounds of the trees the host still keeps (its last
-    /// `SNAPSHOTS`), for a click when accessibility cannot act.
-    elements: VecDeque<Elements>,
+    /// Element bounds for a click when accessibility cannot act.
+    elements: TreeHistory<Elements>,
     last_picture: Option<(pb_mapper_computer_sessions::Source, Instant, u64)>,
     picture_problem: Option<crate::PictureState>,
     application: Option<(crate::ApplicationState, Instant, u64)>,
@@ -246,7 +243,47 @@ pub struct Driver {
     implied: bool,
 }
 
+/// Reuse the driver's existing authenticated client. A peer never keeps
+/// the driver alive or owns a second connection pool.
+pub struct AgentConnector {
+    machine: std::sync::Weak<Machine>,
+    tier: Tier,
+}
+
+impl pb_mapper_exchange::Connector for AgentConnector {
+    async fn connect(&self) -> pb_mapper_exchange::Result<pb_mapper_exchange::Pipe> {
+        use pb_mapper_exchange::Refusal;
+        let machine = self.machine.upgrade().ok_or(Refusal::Disabled)?;
+        if machine.closed.load(Ordering::Acquire) || machine.revoked.load(Ordering::Acquire) {
+            return Err(Refusal::NoControl.into());
+        }
+        if self.tier == Tier::Native {
+            return machine
+                .remote
+                .as_ref()
+                .ok_or(Refusal::Disabled)?
+                .open_exchange()
+                .await;
+        }
+        pb_mapper_desktop_viewer::Viewer::open_exchange(
+            &machine.client,
+            machine
+                .desktop_invitation
+                .as_ref()
+                .ok_or(Refusal::Disabled)?,
+            machine.connect,
+        )
+        .await
+    }
+}
+
+pub type AgentExchange = pb_mapper_exchange::Endpoint<AgentConnector>;
+
 struct Machine {
+    activity: OnceLock<Arc<ActivityLog>>,
+    scripts: tokio::sync::RwLock<()>,
+    stop_steps: tokio::sync::watch::Sender<u64>,
+    exchange: OnceLock<Arc<pb_mapper_exchange::Peer<AgentConnector>>>,
     reading: std::sync::atomic::AtomicUsize,
     ledger: Ledger,
     sessions: pb_mapper_computer_sessions::Sessions,
@@ -270,6 +307,16 @@ fn joined(native: &str, desktop: Failure) -> Failure {
             desktop.message
         ),
     )
+}
+
+impl Drop for Machine {
+    fn drop(&mut self) {
+        // A retained endpoint must not outlive the last driver, even if
+        // it has a warm pipe and would not call the connector again.
+        if let Some(peer) = self.exchange.get() {
+            peer.close();
+        }
+    }
 }
 
 impl Driver {
@@ -333,6 +380,10 @@ impl Driver {
             caller: Caller::new(),
             implied: false,
             inner: Arc::new(Machine {
+                activity: Default::default(),
+                scripts: Default::default(),
+                stop_steps: tokio::sync::watch::channel(0).0,
+                exchange: Default::default(),
                 reading: Default::default(),
                 ledger: Ledger::default(),
                 remote: computer.map(|invitation| {
@@ -422,6 +473,12 @@ impl Driver {
         self.inner.desktop_invitation.is_some()
     }
 
+    /// Only a screen invitation was supplied. Desktop computers may
+    /// share that identity with a native host. Phones never do.
+    pub fn screen_invitation_only(&self) -> bool {
+        self.has_desktop() && (self.implied || self.inner.remote.is_none())
+    }
+
     fn closed(&self) -> bool {
         self.inner.closed.load(Ordering::Relaxed)
     }
@@ -433,6 +490,10 @@ impl Driver {
         self.inner.sessions.native_control(None);
         self.inner.sessions.native_activity(None);
         self.inner.sessions.native_operators(None);
+        self.interrupt_steps();
+        if let Some(peer) = self.inner.exchange.get() {
+            peer.close();
+        }
         if let Some(remote) = &self.inner.remote {
             remote.close();
         }
@@ -611,6 +672,18 @@ impl Driver {
         }
     }
 
+    /// A remembered Android screen and the phone's agent host always
+    /// use separate identities. Never probe that second identity again
+    /// while the current desktop has positively identified the phone.
+    fn phone_screen_only(&self) -> bool {
+        self.implied
+            && self.state().link.as_ref().is_some_and(|link| {
+                link.alive()
+                    && link.viewer.status().host_os
+                        == Some(pb_mapper_desktop_proto::protocol::HostOs::Android)
+            })
+    }
+
     /// The native path's answer, or why to use the desktop instead.
     async fn try_native<T: DeserializeOwned>(
         &self,
@@ -629,6 +702,12 @@ impl Driver {
                 Via::Native => Err(Failure::unsupported("no computer service is configured")),
                 _ => Ok(Err("no computer service is configured".into())),
             };
+        }
+        if via == Via::Auto && expected.is_none() && self.phone_screen_only() {
+            return Ok(Err(
+                "Android screen control. Add the phone's AI agents invitation for native tools."
+                    .into(),
+            ));
         }
         let paused = self
             .state()
@@ -869,9 +948,6 @@ impl Driver {
             session,
             bounds,
         });
-        while state.elements.len() > SNAPSHOTS {
-            state.elements.pop_front();
-        }
         Ok(tree)
     }
 
@@ -929,10 +1005,10 @@ impl Driver {
         query: Option<String>,
         capture: Option<u32>,
     ) -> Result<(u32, Vec<TextBox>), Failure> {
-        let (id, record) = self.capture(capture)?;
-        let (width, height) = (record.meta.width, record.meta.height);
+        let (id, meta, bytes) =
+            self.with_capture(capture, |id, shot| (id, shot.meta, shot.bytes.clone()))?;
         let reading = tokio::task::spawn_blocking(move || {
-            ocr::recognize(&record.bytes, width, height, query.as_deref())
+            ocr::recognize(&bytes, meta.width, meta.height, query.as_deref())
         });
         // Vision finishes on the main dispatch queue, which an embedder must
         // serve; without it the read never ends.

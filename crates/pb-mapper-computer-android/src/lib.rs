@@ -34,12 +34,13 @@ mod tree;
 
 use device::{
     ActCall, Acted, DeviceCall, DeviceInfo, DeviceTree, DeviceWindow, DeviceWindows, Done,
-    Launched, ScreenshotCall, Shot, TreeCall,
+    Launched, NodeAction, ScreenshotCall, Shot, TreeCall,
 };
 use input::{Geometry, Step};
 use pb_mapper_android_bridge::calls::{CallError, CallErrorKind, Calls};
 use pb_mapper_android_bridge::capture::{Capture, Still};
 use pb_mapper_computer_backend::{BackendInfo, ComputerBackend, Picture, plan_capture};
+use pb_mapper_computer_elements::Snapshots;
 use pb_mapper_computer_proto::{
     Action, CaptureMeta, DisplayInfo, Failure, FailureKind, FocusRequest, ImageFormat,
     InputRequest, LaunchReply, LaunchRequest, Outcome, Permissions, Point, Rect, ScreenshotRequest,
@@ -48,7 +49,6 @@ use pb_mapper_computer_proto::{
 use serde::de::DeserializeOwned;
 use std::sync::Arc;
 use std::time::Duration;
-use tree::Snapshots;
 
 /// How long a call is waited for beyond what it takes on the phone.
 const CALL_WAIT: Duration = Duration::from_secs(10);
@@ -70,7 +70,7 @@ pub struct AndroidComputer {
     /// Geometry of the input just planned. Reporting its position
     /// must never wait on a second accessibility service call.
     input_size: Option<(u32, u32)>,
-    snapshots: Snapshots,
+    snapshots: Snapshots<enumset::EnumSet<NodeAction>>,
 }
 
 impl AndroidComputer {
@@ -531,7 +531,14 @@ impl ComputerBackend for AndroidComputer {
         let extra = Duration::from_millis(u64::from(TREE_DEADLINE_MS));
         let (device, _): (DeviceTree, _) = self.ask(&call, extra)?;
         let (nodes, truncated) = tree::flatten(snapshot, &device, request);
-        self.snapshots.keep(snapshot, &device);
+        // Keep capabilities by original index even for nodes omitted from
+        // the flattened view. The service owns the live nodes.
+        let actions = device
+            .nodes
+            .iter()
+            .map(|node| node.actions.iter().copied().collect())
+            .collect();
+        self.snapshots.keep(snapshot, actions);
         Ok(UiTree {
             snapshot,
             window: device.window.as_ref().and_then(tree::window_info),
@@ -542,7 +549,7 @@ impl ComputerBackend for AndroidComputer {
 
     fn ui_act(&mut self, request: &UiActRequest) -> Result<UiActReply, Failure> {
         let (snapshot, index, available) = self.snapshots.resolve(&request.element)?;
-        let (action, value) = tree::native(request.action, available, request.value.as_deref())?;
+        let (action, value) = tree::native(request.action, *available, request.value.as_deref())?;
         let call = DeviceCall::Act(ActCall {
             snapshot,
             index,
@@ -717,19 +724,27 @@ mod tests {
         assert_eq!(tree.window.as_ref().map(|w| w.id), Some(7));
         let ok = &tree.nodes[0];
         assert_eq!((ok.role.as_str(), ok.name.as_str()), ("button", "OK"));
-        let acted = computer
-            .ui_act(&UiActRequest {
-                element: ok.id.clone(),
-                action: UiAction::Press,
-                value: None,
-            })
-            .unwrap();
+        let press = UiActRequest {
+            element: ok.id.clone(),
+            action: UiAction::Press,
+            value: None,
+        };
+        let acted = computer.ui_act(&press).unwrap();
         assert_eq!(acted.route, "ACTION_CLICK");
         let act = seen.lock().unwrap().last().cloned().unwrap();
         assert_eq!(
             (&act["snapshot"], &act["index"], &act["action"]),
             (&json!(tree.snapshot), &json!(1), &json!("click"))
         );
+        // A recycled position in a newer tree must never receive an old press.
+        for _ in 0..4 {
+            computer.ui_tree(&UiTreeRequest::default()).unwrap();
+        }
+        assert_eq!(
+            computer.ui_act(&press).unwrap_err().kind,
+            FailureKind::Stale
+        );
+
         // Pids mean nothing here.
         let by_pid = computer.ui_tree(&UiTreeRequest {
             pid: Some(42),

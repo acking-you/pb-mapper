@@ -1,0 +1,16 @@
+[package]
+name = "pb-mapper-exchange-proto"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Bounded file, chat, clipboard and SSH messages for pb-mapper"
+publish = ["crates-io"]
+
+[dependencies]
+serde.workspace = true
+
+[lints]
+workspace = true

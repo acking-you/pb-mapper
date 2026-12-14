@@ -106,6 +106,7 @@ final class ViewerActions {
     required this.onDisplayMode,
     this.onBack,
     this.onGestureSheet,
+    this.onExchange,
     this.onReconnect,
     this.onPasteNewInvite,
   });
@@ -126,6 +127,7 @@ final class ViewerActions {
   final ValueChanged<DesktopResolution?> onResolution;
   final ValueChanged<int> onMaxFps;
   final VoidCallback onTypeText;
+  final VoidCallback? onExchange;
 
   /// The remote display's real mode (R8): live, never a reconnect.
   final ValueChanged<DisplayModeTarget> onDisplayMode;
@@ -670,8 +672,22 @@ List<ViewerMenuEntry> moreMenu(
   ViewerActions a, {
   required bool touch,
 }) {
+  final exchange = a.desktop.viewerExchange;
+  final sharing = ViewerMenuItem(
+    key: const Key('viewer-exchange'),
+    label: l10n.exchangeTitle,
+    icon: AppIcons.exchange,
+    enabled: a.onExchange != null,
+    detail: exchange.automatic
+        ? l10n.exchangeAutoOn
+        : exchange.active
+        ? l10n.exchangeAvailable
+        : null,
+    onSelected: () => a.onExchange?.call(),
+  );
   if (!touch) {
     return [
+      sharing,
       ViewerMenuItem(
         key: const Key('viewer-type-text'),
         label: l10n.viewerTypeText,
@@ -696,6 +712,7 @@ List<ViewerMenuEntry> moreMenu(
   }
   final session = a.desktop.session.value;
   return [
+    sharing,
     if (a.onGestureSheet case final gestures?)
       ViewerMenuItem(
         key: const Key('more-gestures'),

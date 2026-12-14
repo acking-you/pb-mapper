@@ -5,7 +5,7 @@ use crate::reply::{Part, Reply};
 use base64::Engine;
 use pb_mapper_computer_agent::{
     ActionReceipt, ActionReport, Caller, Driver, Gesture, Shot, Target, Tier, Via,
-    actions::Submission,
+    actions::{ActivityLog, InProgress, Submission},
 };
 use pb_mapper_computer_proto::{
     ExecRequest, Failure, FocusRequest, ImageFormat, JobOutputRequest, LaunchRequest,
@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::Duration;
 
-fn parse<T: DeserializeOwned>(arguments: Value) -> Result<T, Failure> {
+pub(super) fn parse<T: DeserializeOwned>(arguments: Value) -> Result<T, Failure> {
     serde_json::from_value(arguments).map_err(|e| Failure::invalid(format!("bad arguments: {e}")))
 }
 
@@ -160,7 +160,8 @@ struct ReadArgs {
 #[derive(Deserialize)]
 struct WriteArgs {
     path: String,
-    content: String,
+    content: Option<String>,
+    base64: Option<String>,
     #[serde(default)]
     append: bool,
     #[serde(default)]
@@ -319,6 +320,39 @@ pub(crate) async fn invoke(
     arguments: Value,
     fleet: bool,
 ) -> Result<Reply, ToolFailure> {
+    let known = crate::tools::tool_name(name).ok_or_else(|| Failure::invalid("no such tool"))?;
+    let event = driver.record_tool(known);
+    let result = invoke_recorded(driver, name, arguments, fleet, &event).await;
+    match &result {
+        Ok(reply) => event.finish(None, reply.result["completed"].as_u64().map(|n| n as usize)),
+        Err(error) => event.finish(Some(error.failure.kind), None),
+    }
+    result
+}
+
+pub(super) fn reserve<'a>(
+    driver: &'a Driver,
+    id: Option<&str>,
+) -> Result<pb_mapper_computer_agent::actions::Pending<'a>, ToolFailure> {
+    match driver.begin_action(id)? {
+        Submission::Existing(receipt) => Err(ToolFailure {
+            failure: Failure::new(
+                pb_mapper_computer_proto::FailureKind::Stale,
+                "this action_id was already submitted; read its receipt without repeating the write",
+            ),
+            receipt: Some(receipt),
+        }),
+        Submission::New(submission) => Ok(submission),
+    }
+}
+
+async fn invoke_recorded(
+    driver: &Driver,
+    name: &str,
+    arguments: Value,
+    fleet: bool,
+    event: &InProgress<&ActivityLog>,
+) -> Result<Reply, ToolFailure> {
     let id = arguments
         .get("action_id")
         .map(|value| {
@@ -336,20 +370,9 @@ pub(crate) async fn invoke(
         ));
     }
     if !crate::tools::writes(name) || name == "job" && arguments["action"] != "kill" {
-        return Ok(execute(driver, name, arguments).await?);
+        return Ok(execute(driver, name, arguments, |_| {}).await?);
     }
-    let mut submission = match driver.begin_action(id)? {
-        Submission::Existing(receipt) => {
-            return Err(ToolFailure {
-                failure: Failure::new(
-                    pb_mapper_computer_proto::FailureKind::Stale,
-                    "this action_id was already submitted; read its receipt without repeating the write",
-                ),
-                receipt: Some(receipt),
-            });
-        }
-        Submission::New(submission) => submission,
-    };
+    let mut submission = reserve(driver, id)?;
     let submit = async {
         if fleet {
             crate::shared_capture(name, &arguments)?;
@@ -367,7 +390,21 @@ pub(crate) async fn invoke(
                 "use a positive window ID and a wait_ms of 1 to 10000",
             ));
         }
-        Ok((execute(driver, name, arguments).await?, after))
+        let _input = if crate::tools::observes(name)
+            && !matches!(name, "run_steps" | "tap" | "nav" | "swipe" | "shortcut")
+        {
+            Some(driver.single_input()?)
+        } else {
+            None
+        };
+        Ok((
+            execute(driver, name, arguments, |progress| {
+                submission.progress(progress);
+                event.progress(progress.completed.into());
+            })
+            .await?,
+            after,
+        ))
     };
     let (mut reply, after) = match submit.await {
         Ok(pair) => pair,
@@ -446,10 +483,13 @@ pub(crate) async fn invoke(
             }
         }
     }
-    let receipt = submission.finish();
+    Ok(with_receipt(reply, submission.finish()))
+}
+
+pub(super) fn with_receipt(mut reply: Reply, receipt: ActionReceipt) -> Reply {
     reply.parts.insert(0, Part::Text(receipt_text(&receipt)));
     reply.result["receipt"] = json_of(&receipt);
-    Ok(reply)
+    reply
 }
 
 async fn bounded<T>(
@@ -466,8 +506,75 @@ async fn bounded<T>(
         })?
 }
 
-async fn execute(driver: &Driver, name: &str, arguments: Value) -> Result<Reply, Failure> {
+async fn execute(
+    driver: &Driver,
+    name: &str,
+    arguments: Value,
+    mut progress: impl FnMut(pb_mapper_computer_agent::actions::StepProgress),
+) -> Result<Reply, Failure> {
     match name {
+        "exchange_status" | "send_message" | "share_clipboard" | "send_file" | "receive_file"
+        | "open_ssh" => crate::exchange::call(driver, name, arguments).await,
+        "run_steps" | "tap" | "swipe" | "nav" | "shortcut" => {
+            use pb_mapper_computer_steps::{MAX_STEPS, Script, Step};
+            let mut args = arguments;
+            let fields = args
+                .as_object_mut()
+                .ok_or_else(|| Failure::invalid("expected an object"))?;
+            for key in ["action_id", "screenshot", "verify", "wait_ms"] {
+                fields.remove(key);
+            }
+            let capture = fields.remove("capture").map(parse::<u32>).transpose()?;
+            let steps = if name == "run_steps" {
+                match fields.remove("steps") {
+                    Some(Value::Array(steps))
+                        if fields.is_empty() && (1..=MAX_STEPS).contains(&steps.len()) =>
+                    {
+                        steps
+                    }
+                    _ => {
+                        return Err(Failure::invalid(
+                            "give a steps list with 1 to 32 operations",
+                        ));
+                    }
+                }
+            } else {
+                if fields.insert("op".into(), json!(name)).is_some() {
+                    return Err(Failure::invalid("op belongs inside run_steps"));
+                }
+                vec![args]
+            };
+            let total = steps.len() as u8;
+            let steps = steps
+                .into_iter()
+                .enumerate()
+                .map(|(i, value)| {
+                    serde_json::from_value::<Step>(value).map_err(|e| {
+                        progress(pb_mapper_computer_agent::actions::StepProgress {
+                            total,
+                            completed: 0,
+                            failed_step: Some((i + 1) as u8),
+                            cause: Some(pb_mapper_computer_proto::FailureKind::InvalidRequest),
+                        });
+                        Failure::invalid(format!(
+                            "step {} rejected before execution (0 completed): {e}",
+                            i + 1
+                        ))
+                    })
+                })
+                .collect::<Result<_, _>>()?;
+            let outcome = Script { steps }
+                .run_reporting(driver, capture, progress)
+                .await?;
+            Ok(Reply::new(
+                json_of(&outcome),
+                format!(
+                    "{} steps completed. {}",
+                    outcome.completed,
+                    format::report(&outcome.last)
+                ),
+            ))
+        }
         "computer_session_state" => Ok(state_reply(&driver.session_state())),
         "computer_operators" => {
             let view = driver.operators().await?;
@@ -558,6 +665,9 @@ async fn execute(driver: &Driver, name: &str, arguments: Value) -> Result<Reply,
             let args: ScrollArgs = parse(arguments)?;
             if args.dx == 0 && args.dy == 0 {
                 return Err(Failure::invalid("scroll needs dx or dy"));
+            }
+            if args.x.is_some() != args.y.is_some() {
+                return Err(Failure::invalid("scroll takes both x and y or neither"));
             }
             let at = args.x.zip(args.y);
             let report = driver
@@ -778,6 +888,13 @@ async fn execute(driver: &Driver, name: &str, arguments: Value) -> Result<Reply,
         }
         "write_file" => {
             let args: WriteArgs = parse(arguments)?;
+            let data = match (args.content, args.base64) {
+                (Some(text), None) => text.into_bytes(),
+                (None, Some(encoded)) => base64::engine::general_purpose::STANDARD
+                    .decode(encoded)
+                    .map_err(|_| Failure::invalid("invalid base64"))?,
+                _ => return Err(Failure::invalid("give exactly one of content and base64")),
+            };
             let reply = driver
                 .write_file(
                     WriteFileRequest {
@@ -785,7 +902,7 @@ async fn execute(driver: &Driver, name: &str, arguments: Value) -> Result<Reply,
                         append: args.append,
                         create_dirs: args.create_dirs,
                     },
-                    args.content.as_bytes(),
+                    &data,
                 )
                 .await?;
             let text = format!("wrote {} bytes", reply.written);

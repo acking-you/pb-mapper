@@ -131,6 +131,7 @@ pub(super) struct GatewayView {
 /// takes seconds to start holds up neither the gateway nor the list.
 pub(crate) struct ComputerUse {
     pub(super) fleet: Arc<Fleet>,
+    operator: pb_mapper_computer_mcp::Caller,
     pub(super) host: tokio::sync::Mutex<host::Lane>,
     /// Ops that take control away, which a host being started gives way to.
     pub(super) withdrawals: host::Withdrawals,
@@ -199,6 +200,7 @@ impl ComputerUse {
     fn sealed_by(seals: Seals) -> Self {
         Self {
             fleet: Arc::new(Fleet::new()),
+            operator: Default::default(),
             host: Default::default(),
             withdrawals: Default::default(),
             gateway: Default::default(),
@@ -245,6 +247,61 @@ pub(super) async fn call(handle: &PbMapperHandle, request: Request) -> Result<Va
         Request::Rename { id, name } => added::rename(handle, &id, name).await?,
         Request::Check { id } => return computers::check(handle, &id).await,
         Request::LegacyVideo { id } => computers::legacy_video(handle, &id).await?,
+        Request::Tools {} => {
+            use pb_mapper_computer_mcp::{Catalogue, catalogue};
+            return Ok(json!({"tools":catalogue(Catalogue::Shared)}));
+        }
+        Request::Tool {
+            id,
+            name,
+            arguments,
+        } => {
+            if !arguments.is_object() {
+                return Err(CtlError::invalid_argument(
+                    "tool arguments must be an object",
+                ));
+            }
+            let cu = &handle.computer_use;
+            if !matches!(name.as_str(), "computer_session_state" | "action_result") {
+                computers::sync_relay(handle).await;
+                computers::refresh(handle).await;
+            }
+            return Ok(
+                match pb_mapper_computer_mcp::call_from(
+                    &cu.fleet,
+                    &id,
+                    Some(cu.operator),
+                    &name,
+                    arguments,
+                )
+                .await
+                {
+                    Ok(reply) => reply.envelope(),
+                    Err(error) => json!({"ok":false,"error":error.failure,"receipt":error.receipt}),
+                },
+            );
+        }
+        Request::Activity { id } => {
+            let cu = &handle.computer_use;
+            let recent = cu
+                .fleet
+                .active_driver(&id)
+                .map_err(|e| CtlError::not_found(e.to_string()))?
+                .map(|driver| driver.for_caller(cu.operator).activity())
+                .unwrap_or_default();
+            return Ok(json!({"events":recent}));
+        }
+        Request::StopSteps { id } => {
+            if let Some(driver) = handle
+                .computer_use
+                .fleet
+                .active_driver(&id)
+                .map_err(|e| CtlError::not_found(e.to_string()))?
+            {
+                driver.interrupt_steps();
+            }
+            return Ok(json!({}));
+        }
         Request::Preview { id, max_size } => {
             return computers::preview(handle, &id, max_size).await;
         }

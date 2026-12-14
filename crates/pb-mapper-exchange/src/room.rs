@@ -1,0 +1,423 @@
+use super::*;
+use arraydeque::{ArrayDeque, Wrapping};
+use pb_mapper_desktop_transport::security;
+use ring::digest::{Context, SHA256};
+use std::{
+    path::{Path, PathBuf},
+    time::Instant,
+};
+use tokio::{
+    fs,
+    io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
+    sync::{Mutex, Semaphore, SemaphorePermit},
+};
+use tokio_util::sync::CancellationToken;
+
+/// One host run owns this switch. Revoking closes all of the run's
+/// streams, including streams taken over by SSH.
+#[derive(Default)]
+pub struct Slot(parking_lot::Mutex<Option<Arc<Room>>>);
+
+impl Slot {
+    pub fn get(&self) -> Option<Arc<Room>> {
+        self.0.lock().clone().filter(|room| room.active())
+    }
+    pub fn replace(&self, room: Option<Arc<Room>>) {
+        let mut current = self.0.lock();
+        if let Some(old) = current.take() {
+            old.close();
+        }
+        *current = room;
+    }
+}
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.replace(None);
+    }
+}
+
+struct Blob {
+    handle: Mutex<fs::File>,
+    // Unix can unlink the open file immediately. Other systems need
+    // the path until the last read or write finishes.
+    #[cfg(not(unix))]
+    path: PathBuf,
+}
+#[cfg(not(unix))]
+impl Drop for Blob {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+struct Entry {
+    file: File,
+    blob: Arc<Blob>,
+    offset: u64,
+    writing: Option<Context>,
+    last: Instant,
+}
+#[derive(Default)]
+struct State {
+    revision: u64,
+    messages: ArrayDeque<Text, MAX_MESSAGES, Wrapping>,
+    clipboard: Option<Text>,
+    entries: Vec<Entry>,
+}
+impl State {
+    fn prune(&mut self) {
+        self.entries
+            .retain(|e| e.writing.is_none() || e.last.elapsed() < Duration::from_secs(300));
+    }
+}
+
+/// A connection slot held from the acceptance reply through the last
+/// request or SSH byte. Dropping it releases the slot, including on cancel.
+pub struct Admission<'a> {
+    room: &'a Room,
+    sender: Sender,
+    _permit: SemaphorePermit<'a>,
+}
+
+impl Admission<'_> {
+    /// Cancel the future if the control grant or turn expires.
+    pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(self, stream: &mut S) -> Result<()> {
+        tokio::select! {
+            biased;
+            () = self.room.cancelled() => Ok(()),
+            result = self.room.requests(stream, self.sender) => result,
+        }
+    }
+}
+
+pub struct Room {
+    session: String,
+    state: parking_lot::Mutex<State>,
+    directory: PathBuf,
+    cancel: CancellationToken,
+    capacity: Semaphore,
+    ssh: bool,
+}
+
+impl Room {
+    /// The application supplies a private cache directory. Only random
+    /// names are created here, always with exclusive creation.
+    pub fn create(directory: impl AsRef<Path>, ssh: bool) -> Result<Arc<Self>> {
+        let directory = directory.as_ref();
+        if !directory.is_dir() {
+            return Err(Refusal::Storage.into());
+        }
+        Ok(Arc::new(Self {
+            session: security::secret()?,
+            state: parking_lot::Mutex::default(),
+            directory: directory.to_owned(),
+            capacity: Semaphore::new(4),
+            cancel: CancellationToken::new(),
+            ssh: ssh && !cfg!(any(target_os = "android", target_os = "ios")),
+        }))
+    }
+
+    pub fn id(&self) -> &str {
+        &self.session
+    }
+    pub fn active(&self) -> bool {
+        !self.cancel.is_cancelled()
+    }
+    pub fn close(&self) {
+        self.cancel.cancel();
+        if let Some(mut state) = self.state.try_lock() {
+            *state = State::default();
+        }
+    }
+    pub async fn cancelled(&self) {
+        self.cancel.cancelled().await;
+    }
+
+    pub(super) fn snapshot(&self, since: Option<u64>) -> Result<Option<Snapshot>> {
+        let mut state = self.state.lock();
+        if !self.active() {
+            return Err(Refusal::Disabled.into());
+        }
+        state.prune();
+        if Some(state.revision) == since {
+            return Ok(None);
+        }
+        Ok(Some(Snapshot {
+            session: self.session.clone(),
+            revision: state.revision,
+            messages: state.messages.iter().cloned().collect(),
+            files: state
+                .entries
+                .iter()
+                .filter(|e| e.writing.is_none())
+                .map(|e| e.file.clone())
+                .collect(),
+            clipboard: state.clipboard.clone(),
+            ssh: self.ssh,
+        }))
+    }
+
+    fn reserve<S: AsRef<str> + Into<String>>(
+        &self,
+        state: &mut State,
+        sender: Sender,
+        upload: Upload<S>,
+    ) -> Result<Arc<Blob>> {
+        state.prune();
+        let entry = match upload.id {
+            Some(id) => state
+                .entries
+                .iter_mut()
+                .find(|entry| {
+                    entry.file.id == id.as_ref()
+                        && entry.file.sender == sender
+                        && entry.file.name == upload.name.as_ref()
+                        && entry.file.size == upload.size
+                        && entry.offset == upload.offset
+                        && entry.writing.is_some()
+                })
+                .ok_or(Refusal::Conflict)?,
+            None => {
+                if state.entries.len() >= MAX_FILES
+                    || state.entries.iter().map(|e| e.file.size).sum::<u64>() + upload.size
+                        > MAX_TOTAL
+                {
+                    return Err(Refusal::Full.into());
+                }
+                let id = security::secret().map_err(|_| Refusal::Storage)?;
+                let path = self
+                    .directory
+                    .join(security::secret().map_err(|_| Refusal::Storage)?);
+                let file = File {
+                    id,
+                    name: upload.name.into(),
+                    size: upload.size,
+                    sender,
+                    sha256: String::new(),
+                };
+                let mut options = std::fs::OpenOptions::new();
+                options.write(true).create_new(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    options.mode(0o600);
+                }
+                // Keep ownership of the open handle. No later request
+                // resolves the file's display name or opens a user path.
+                let handle = options
+                    .read(true)
+                    .open(&path)
+                    .map_err(|_| Refusal::Storage)?;
+                #[cfg(unix)]
+                std::fs::remove_file(&path).map_err(|_| Refusal::Storage)?;
+                state.entries.push(Entry {
+                    file,
+                    blob: Arc::new(Blob {
+                        handle: Mutex::new(fs::File::from_std(handle)),
+                        #[cfg(not(unix))]
+                        path,
+                    }),
+                    offset: 0,
+                    writing: Some(Context::new(&SHA256)),
+                    last: Instant::now(),
+                });
+                state.entries.last_mut().ok_or(Error::Protocol)?
+            }
+        };
+        Ok(entry.blob.clone())
+    }
+
+    async fn store<S: AsRef<str> + Into<String>>(
+        &self,
+        sender: Sender,
+        upload: Upload<S>,
+        bytes: &[u8],
+    ) -> Result<Response> {
+        let first = upload.id.is_none();
+        let offset = upload.offset;
+        let blob;
+        let mut out = {
+            // Check the offset and claim the writer together. Only the file
+            // stays locked across I/O, so chat and other files can progress.
+            let mut state = self.state.lock();
+            blob = self.reserve(&mut state, sender, upload)?;
+            blob.handle.try_lock().map_err(|_| Refusal::Busy)?
+        };
+        // Until the first write succeeds the sender has no ID to abort.
+        // Roll back on error or cancellation, keeping later chunks resumable.
+        let rollback = scopeguard::guard((), |()| {
+            if first {
+                self.state
+                    .lock()
+                    .entries
+                    .retain(|e| !Arc::ptr_eq(&e.blob, &blob));
+            }
+        });
+        out.seek(io::SeekFrom::Start(offset)).await?;
+        out.write_all(bytes).await?;
+        out.flush().await?;
+
+        let mut state = self.state.lock();
+        let entry = state
+            .entries
+            .iter_mut()
+            .find(|e| Arc::ptr_eq(&e.blob, &blob))
+            .ok_or(Refusal::Conflict)?;
+        let id = entry.file.id.clone();
+        let digest = entry.writing.as_mut().ok_or(Error::Protocol)?;
+        digest.update(bytes);
+        entry.offset += bytes.len() as u64;
+        entry.last = Instant::now();
+        let next = entry.offset;
+        let file = if next == entry.file.size {
+            entry.file.sha256 = super::transfer::hash(entry.writing.take().ok_or(Error::Protocol)?);
+            let file = entry.file.clone();
+            state.revision += 1;
+            Some(file)
+        } else {
+            None
+        };
+        scopeguard::ScopeGuard::into_inner(rollback);
+        Ok(Response::Stored { id, next, file })
+    }
+
+    async fn chunk(&self, id: &str, offset: u64, limit: u32) -> Result<(Response, Bytes)> {
+        let (file, blob) = {
+            let state = self.state.lock();
+            let entry = state
+                .entries
+                .iter()
+                .find(|e| e.file.id == id && e.writing.is_none())
+                .ok_or(Refusal::Missing)?;
+            (entry.file.clone(), entry.blob.clone())
+        };
+        let len = file
+            .size
+            .checked_sub(offset)
+            .ok_or(Refusal::Invalid)?
+            .min(limit as u64) as usize;
+        let mut bytes = vec![0; len];
+        let mut input = blob.handle.lock().await;
+        input.seek(io::SeekFrom::Start(offset)).await?;
+        input.read_exact(&mut bytes).await?;
+        Ok((Response::Chunk { file, offset }, bytes.into()))
+    }
+
+    pub(super) async fn handle<S: AsRef<str> + Into<String>>(
+        &self,
+        sender: Sender,
+        request: Request<S>,
+        bytes: &[u8],
+    ) -> Result<(Response, Bytes)> {
+        tokio::select! {
+            biased;
+            () = self.cancelled() => Err(Refusal::Disabled.into()),
+            reply = self.process(sender, request, bytes) => reply,
+        }
+    }
+
+    async fn process<S: AsRef<str> + Into<String>>(
+        &self,
+        sender: Sender,
+        request: Request<S>,
+        bytes: &[u8],
+    ) -> Result<(Response, Bytes)> {
+        let response = match request {
+            Request::List { since } => {
+                let Some(snapshot) = self.snapshot(since)? else {
+                    return Ok((Response::Unchanged, Bytes::new()));
+                };
+                let data = serde_json::to_vec(&snapshot).map_err(|_| Error::Protocol)?;
+                if data.len() > MAX_SNAPSHOT {
+                    return Err(Error::Protocol);
+                }
+                return Ok((Response::Snapshot, data.into()));
+            }
+            Request::Get { id, offset, limit } => {
+                return self.chunk(id.as_ref(), offset, limit).await;
+            }
+            Request::Message | Request::Clipboard => {
+                let text = std::str::from_utf8(bytes)
+                    .map_err(|_| Refusal::Invalid)?
+                    .to_owned();
+                let mut state = self.state.lock();
+                state.revision += 1;
+                let seq = state.revision;
+                let message = Text { sender, text, seq };
+                if matches!(request, Request::Clipboard) {
+                    state.clipboard = (!message.text.is_empty()).then_some(message);
+                } else {
+                    state.messages.push_back(message);
+                }
+                Response::Sent { seq }
+            }
+            Request::Put(upload) => self.store(sender, upload, bytes).await?,
+            Request::Abort { id } => {
+                // The continuation ID is never listed before completion.
+                let mut state = self.state.lock();
+                state.entries.retain(|e| {
+                    e.file.id != id.as_ref() || e.file.sender != sender || e.writing.is_none()
+                });
+                Response::Aborted
+            }
+            Request::Ssh => return Err(Refusal::Invalid.into()),
+        };
+        Ok((response, Bytes::new()))
+    }
+
+    /// Reserve after authenticating and before accepting the upgrade.
+    /// A full room must reject the request before a write can be sent.
+    pub fn try_admit(&self, sender: Sender) -> Option<Admission<'_>> {
+        Some(Admission {
+            room: self,
+            sender,
+            _permit: self.capacity.try_acquire().ok()?,
+        })
+    }
+
+    async fn requests<S: AsyncRead + AsyncWrite + Unpin>(
+        &self,
+        stream: &mut S,
+        sender: Sender,
+    ) -> Result<()> {
+        let mut channel = Channel::new(stream);
+        while let Some(Record {
+            header,
+            bytes,
+            session,
+        }) = channel.read::<Request>(Duration::from_secs(75)).await?
+        {
+            if !header.valid(bytes as usize) {
+                return Err(Refusal::Invalid.into());
+            }
+            let data = channel.payload(bytes).await?;
+            if session.is_some_and(|id| id != self.session) {
+                channel
+                    .write(
+                        Response::Refused {
+                            reason: Refusal::Conflict,
+                        },
+                        &[],
+                        None,
+                    )
+                    .await?;
+                continue;
+            }
+            if matches!(header, Request::Ssh) {
+                return ssh::bridge(&mut channel, self.ssh).await;
+            }
+            let (reply, data) = match self.handle(sender, header, &data).await {
+                Ok(answer) => answer,
+                Err(error) => {
+                    let reason = match error {
+                        Error::Refused(reason) => reason,
+                        _ => Refusal::Storage,
+                    };
+                    (Response::Refused { reason }, Bytes::new())
+                }
+            };
+            channel.write(reply, &data, None).await?;
+        }
+        Ok(())
+    }
+}

@@ -99,6 +99,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5f0e0fee31ef5ed1ba1316088939cea399010ed7731dba877ed44aeb407a75ea"
 
 [[package]]
+name = "arraydeque"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7d902e3d592a523def97af8f317b08ce16b7ab854c1985a0c671e6f15cebc236"
+
+[[package]]
+name = "arrayvec"
+version = "0.7.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
+
+[[package]]
 name = "asn1-rs"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -785,6 +797,40 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b365fabc795046672053e29c954733ec3b05e4be654ab130fe8f1f94d7051f35"
 
 [[package]]
+name = "darling"
+version = "0.21.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9cdf337090841a411e2a7f3deb9187445851f91b309c0c0a29e05f74a00a48c0"
+dependencies = [
+ "darling_core",
+ "darling_macro",
+]
+
+[[package]]
+name = "darling_core"
+version = "0.21.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1247195ecd7e3c85f83c8d2a366e4210d588e802133e1e355180a9870b517ea4"
+dependencies = [
+ "fnv",
+ "ident_case",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.114",
+]
+
+[[package]]
+name = "darling_macro"
+version = "0.21.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d38308df82d1080de0afee5d069fa14b0326a88c14f15c5ccda35b4a6c414c81"
+dependencies = [
+ "darling_core",
+ "quote",
+ "syn 2.0.114",
+]
+
+[[package]]
 name = "data-encoding"
 version = "2.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1022,6 +1068,27 @@ version = "0.7.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "67c78a4d8fdf9953a5c9d458f9efe940fd97a0cab0941c075a813ac594733827"
 dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.114",
+]
+
+[[package]]
+name = "enumset"
+version = "1.1.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2e6bd2d7c76d078cd7a460fa169f778c42c026fe16d90e37d7a45d37181bdce5"
+dependencies = [
+ "enumset_derive",
+]
+
+[[package]]
+name = "enumset_derive"
+version = "0.15.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f60587c2044cabd91c4d4c73e3912e9f1ea7d76905f31c7eec51869305dae044"
+dependencies = [
+ "darling",
  "proc-macro2",
  "quote",
  "syn 2.0.114",
@@ -1725,6 +1792,12 @@ name = "id-arena"
 version = "2.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d3067d79b975e8844ca9eb072e16b31c3c1c36928edf9c6789548c524d0d954"
+
+[[package]]
+name = "ident_case"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 
 [[package]]
 name = "idna"
@@ -3098,6 +3171,7 @@ dependencies = [
  "pb-mapper-computer-mcp",
  "pb-mapper-computer-proto",
  "pb-mapper-computer-sessions",
+ "pb-mapper-computer-steps",
  "pb-mapper-desktop",
  "pb-mapper-server",
  "serde_json",
@@ -3193,6 +3267,8 @@ dependencies = [
 name = "pb-mapper-computer-actions"
 version = "0.20.0"
 dependencies = [
+ "arraydeque",
+ "arrayvec",
  "parking_lot",
  "pb-mapper-computer-proto",
  "rand 0.10.2",
@@ -3207,6 +3283,7 @@ dependencies = [
  "bytes",
  "pb-mapper-client",
  "pb-mapper-computer-actions",
+ "pb-mapper-computer-elements",
  "pb-mapper-computer-host",
  "pb-mapper-computer-mcp",
  "pb-mapper-computer-ocr",
@@ -3216,6 +3293,7 @@ dependencies = [
  "pb-mapper-desktop-proto",
  "pb-mapper-desktop-transport",
  "pb-mapper-desktop-viewer",
+ "pb-mapper-exchange",
  "pb-mapper-testkit",
  "quinn-plus",
  "serde",
@@ -3229,8 +3307,10 @@ dependencies = [
 name = "pb-mapper-computer-android"
 version = "0.20.0"
 dependencies = [
+ "enumset",
  "pb-mapper-android-bridge",
  "pb-mapper-computer-backend",
+ "pb-mapper-computer-elements",
  "pb-mapper-computer-proto",
  "serde",
  "serde_json",
@@ -3267,6 +3347,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pb-mapper-computer-elements"
+version = "0.20.0"
+dependencies = [
+ "arraydeque",
+ "pb-mapper-computer-proto",
+]
+
+[[package]]
 name = "pb-mapper-computer-fleet"
 version = "0.20.0"
 dependencies = [
@@ -3291,6 +3379,7 @@ version = "0.20.0"
 dependencies = [
  "base64 0.23.1",
  "bytes",
+ "futures-util",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -3299,7 +3388,11 @@ dependencies = [
  "pb-mapper-computer-host",
  "pb-mapper-computer-mcp",
  "pb-mapper-computer-proto",
+ "pb-mapper-core",
  "pb-mapper-desktop-host",
+ "pb-mapper-desktop-viewer",
+ "pb-mapper-exchange",
+ "pb-mapper-server",
  "pb-mapper-testkit",
  "ring",
  "serde",
@@ -3314,6 +3407,7 @@ dependencies = [
 name = "pb-mapper-computer-host"
 version = "0.20.0"
 dependencies = [
+ "parking_lot",
  "pb-mapper-client",
  "pb-mapper-computer-android",
  "pb-mapper-computer-backend",
@@ -3323,6 +3417,7 @@ dependencies = [
  "pb-mapper-computer-win",
  "pb-mapper-desktop-access",
  "pb-mapper-desktop-transport",
+ "pb-mapper-exchange",
  "rand 0.10.2",
  "serde",
  "serde_json",
@@ -3347,6 +3442,7 @@ dependencies = [
  "objc2-image-io",
  "objc2-screen-capture-kit",
  "pb-mapper-computer-backend",
+ "pb-mapper-computer-elements",
  "pb-mapper-computer-proto",
 ]
 
@@ -3359,6 +3455,8 @@ dependencies = [
  "pb-mapper-computer-agent",
  "pb-mapper-computer-fleet",
  "pb-mapper-computer-proto",
+ "pb-mapper-computer-steps",
+ "pb-mapper-exchange",
  "serde",
  "serde_json",
  "tokio",
@@ -3413,12 +3511,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "pb-mapper-computer-steps"
+version = "0.20.0"
+dependencies = [
+ "pb-mapper-computer-agent",
+ "pb-mapper-computer-proto",
+ "serde",
+ "tokio",
+]
+
+[[package]]
 name = "pb-mapper-computer-win"
 version = "0.20.0"
 dependencies = [
  "dirs",
  "image",
  "pb-mapper-computer-backend",
+ "pb-mapper-computer-elements",
  "pb-mapper-computer-proto",
  "windows 0.62.2",
  "xcap",
@@ -3456,6 +3565,7 @@ dependencies = [
  "pb-mapper-desktop-host",
  "pb-mapper-desktop-proto",
  "pb-mapper-desktop-viewer",
+ "pb-mapper-exchange",
  "pb-mapper-server",
  "pb-mapper-testkit",
  "quinn-plus",
@@ -3542,6 +3652,7 @@ dependencies = [
  "pb-mapper-desktop-still",
  "pb-mapper-desktop-transport",
  "pb-mapper-desktop-viewer",
+ "pb-mapper-exchange",
  "pb-mapper-testkit",
  "quinn-plus",
  "ring",
@@ -3684,6 +3795,7 @@ dependencies = [
  "pb-mapper-desktop-proto",
  "pb-mapper-desktop-qos",
  "pb-mapper-desktop-transport",
+ "pb-mapper-exchange",
  "pb-mapper-testkit",
  "quinn-plus",
  "serde",
@@ -3705,12 +3817,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "pb-mapper-exchange"
+version = "0.20.0"
+dependencies = [
+ "arraydeque",
+ "bytes",
+ "data-encoding",
+ "parking_lot",
+ "pb-mapper-client",
+ "pb-mapper-desktop-transport",
+ "pb-mapper-exchange-proto",
+ "ring",
+ "scopeguard",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+]
+
+[[package]]
+name = "pb-mapper-exchange-proto"
+version = "0.20.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "pb-mapper-ffi"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "better_mimalloc_rs",
  "clap",
+ "data-encoding",
  "dirs",
  "objc2-core-foundation",
  "parking_lot",
@@ -3722,6 +3862,7 @@ dependencies = [
  "pb-mapper-computer-android",
  "pb-mapper-computer-gateway",
  "pb-mapper-computer-host",
+ "pb-mapper-computer-mcp",
  "pb-mapper-computer-proto",
  "pb-mapper-core",
  "pb-mapper-desktop-video-ffi",
@@ -3733,6 +3874,7 @@ dependencies = [
  "ring",
  "serde",
  "serde_json",
+ "slab",
  "tokio",
  "tokio-util",
  "tracing",

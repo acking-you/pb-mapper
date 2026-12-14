@@ -45,6 +45,15 @@ DesktopViewerStatus stoppedStatus(String reason) =>
 class FakeDesktopApi with FakeComputerUse implements DesktopApiClient {
   final List<(String op, Map<String, Object?> args)> calls = [];
 
+  @override
+  Future<Map<String, dynamic>> exchangeCall(
+    String action,
+    Map<String, Object?> arguments,
+  ) async {
+    calls.add(('exchange_$action', arguments));
+    return {};
+  }
+
   /// What `capabilities` returns.
   DesktopCapabilities available = const DesktopCapabilities(
     host: true,

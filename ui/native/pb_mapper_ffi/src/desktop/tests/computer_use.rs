@@ -227,6 +227,60 @@ fn computer_use_serves_beside_the_apps_host_while_it_allows_control() {
     powers(false);
     run(403);
 
+    // Owner-selected files can cross from the ordinary host UI to the
+    // workbench while the machine's general file API is disabled.
+    let enabled = call_json(
+        handle,
+        json!({
+            "op":"exchange_enable","directory":root.path(),"ssh":false
+        }),
+    );
+    let session = enabled["data"]["snapshot"]["session"].as_str().unwrap();
+    let joined = call_json(
+        handle,
+        json!({
+            "op":"exchange_snapshot","host":false,"computer":"this"
+        }),
+    );
+    assert_eq!(joined["data"]["snapshot"]["session"], session, "{joined}");
+    let source = root.path().join("sample");
+    let saved = root.path().join("received");
+    std::fs::write(&source, [0, 1, 255]).unwrap();
+    let sent = call_json(
+        handle,
+        json!({
+            "op":"exchange_transfer","host":true,"session":session,
+            "transfer":"send","path":source,"name":"sample.bin"
+        }),
+    );
+    let id = sent["data"]["file"]["id"].as_str().unwrap();
+    let downloaded = call_json(
+        handle,
+        json!({
+            "op":"exchange_transfer","host":false,"session":session,"computer":"this",
+            "transfer":"save","path":saved,"id":id
+        }),
+    );
+    assert_eq!(downloaded["success"], true, "{downloaded}");
+    assert_eq!(std::fs::read(&saved).unwrap(), [0, 1, 255]);
+    let published = call_json(
+        handle,
+        json!({
+            "op":"computer_use_tool","id":"this","name":"share_clipboard",
+            "arguments":{"text":" 000004 ","exchange_session":session}
+        }),
+    );
+    assert_eq!(published["data"]["ok"], true, "{published}");
+    let host = call_json(
+        handle,
+        json!({"op":"exchange_snapshot","host":true,"session":session}),
+    );
+    assert_eq!(host["data"]["snapshot"]["clipboard"]["text"], " 000004 ");
+    let history = call_json(handle, json!({"op":"computer_use_activity","id":"this"}));
+    assert_eq!(history["data"]["events"][0]["name"], "share_clipboard");
+    assert_eq!(history["data"]["events"][0]["mine"], true);
+    assert!(!history.to_string().contains("000004 "));
+
     // Agent access off lets go of what agents worked: the computer stays
     // listed, its connections do not.
     assert_eq!(computer_use(handle)["computers"][0]["connected"], true);
@@ -249,6 +303,11 @@ fn computer_use_serves_beside_the_apps_host_while_it_allows_control() {
         json!({"op": "host_permission", "allow_control": false}),
     );
     assert_eq!(view_only["success"], true, "{view_only}");
+    let ended = call_json(
+        handle,
+        json!({"op":"exchange_snapshot","host":true,"session":session}),
+    );
+    assert_eq!(ended["success"], false);
     let status = computer_use(handle);
     assert_eq!(
         (&status["host"]["running"], &status["host"]["blocked"]),

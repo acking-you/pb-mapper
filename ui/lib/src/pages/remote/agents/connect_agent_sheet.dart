@@ -41,6 +41,7 @@ class ConnectAgentPanel extends StatefulWidget {
 
 class _ConnectAgentPanelState extends State<ConnectAgentPanel> {
   bool _showToken = false;
+  String? _target;
 
   @override
   Widget build(BuildContext context) {
@@ -58,11 +59,14 @@ class _ConnectAgentPanelState extends State<ConnectAgentPanel> {
             : _showToken
             ? token
             : maskToken(token);
-        final computerId = store.computers.firstOrNull?.id ?? 'COMPUTER_ID';
+        final computerId = store.computers.any((c) => c.id == _target)
+            ? _target!
+            : 'COMPUTER_ID';
         final comments = (
           list: l10n.agentsRestList,
           screenshot: l10n.agentsRestScreenshot,
           click: l10n.agentsRestClick,
+          file: l10n.agentsRestFile,
         );
         return Padding(
           key: const Key('agents-connect-panel'),
@@ -131,6 +135,34 @@ class _ConnectAgentPanelState extends State<ConnectAgentPanel> {
                   copied: AgentSnippets.mcpJson(mcpUrl: mcpUrl, token: token),
                 ),
                 const SizedBox(height: 18),
+                if (store.computers.isNotEmpty) ...[
+                  DropdownButtonFormField<String>(
+                    icon: const Icon(AppIcons.chevronDown, size: 18),
+                    key: ValueKey(computerId),
+                    isExpanded: true,
+                    initialValue: computerId,
+                    decoration: InputDecoration(
+                      labelText: l10n.workbenchSendTarget,
+                      border: const OutlineInputBorder(),
+                    ),
+                    items: [
+                      const DropdownMenuItem(
+                        value: 'COMPUTER_ID',
+                        child: Text('COMPUTER_ID'),
+                      ),
+                      for (final c in store.computers)
+                        DropdownMenuItem(
+                          value: c.id,
+                          child: Text(
+                            '${c.name}  ·  ${c.id}',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                    ],
+                    onChanged: (id) => setState(() => _target = id),
+                  ),
+                  const SizedBox(height: 16),
+                ],
                 _Snippet(
                   id: 'rest',
                   title: 'REST',

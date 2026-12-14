@@ -204,6 +204,8 @@ pub enum Request {
     /// Splice the connection to a local TCP port the host allows, after the
     /// reply: ssh's `ProxyCommand` path.
     Forward(ForwardRequest),
+    /// Upgrade the authenticated stream to the optional exchange protocol.
+    Exchange,
     /// A request of a newer controller.
     #[serde(other)]
     Unknown,
@@ -230,6 +232,7 @@ impl Request {
             Self::WriteFile(_) => "write_file",
             Self::ListDir(_) => "list_dir",
             Self::Forward(_) => "forward",
+            Self::Exchange => "exchange",
             Self::Unknown => "unknown",
         }
     }

@@ -3,7 +3,7 @@ export interface ComputerOptions {
   token: string;
   /** Loopback only. Defaults to 47391. */
   port?: number;
-  /** Total request deadline in milliseconds. Defaults to 90,000. */
+  /** Request deadline in ms, refreshed on file progress. Defaults to 90,000. */
   timeoutMs?: number;
 }
 
@@ -211,6 +211,7 @@ export interface Picture {
 }
 
 export interface ActionReceipt {
+  progress?: { total: number; completed: number; failed_step?: number; cause?: string };
   action_id: string;
   status: "not_sent" | "accepted" | "verified" | "unknown" | "partial" | "revoked" | "stale_capture";
   in_progress: boolean;
@@ -221,7 +222,33 @@ export interface ActionReceipt {
   age_ms: number;
 }
 
-export type InputTool = "click" | "drag" | "move_pointer" | "scroll" | "type_text" | "press_keys" | "ui_action";
+export type InputTool = "tap" | "swipe" | "shortcut" | "nav" | "run_steps" | "click" | "drag" | "move_pointer" | "scroll" | "type_text" | "press_keys" | "ui_action";
+
+export type MouseButton = "left" | "middle" | "right";
+/** All positions and swipe distances are fractions of the current image. */
+export type Step =
+  | { op: "tap"; x: number; y: number; button?: MouseButton; count?: 1 | 2 | 3 }
+  | { op: "move"; x: number; y: number }
+  | { op: "drag"; from_x: number; from_y: number; to_x: number; to_y: number; button?: MouseButton }
+  | { op: "swipe"; direction: "up" | "down" | "left" | "right"; x?: number; y?: number; distance?: number }
+  | { op: "scroll"; x?: number; y?: number; dx?: number; dy?: number }
+  | { op: "nav"; key: "back" | "home" | "recents" }
+  | { op: "shortcut"; key: "copy" | "cut" | "paste" | "select_all" | "undo" | "redo" | "find" | "save" | "switch_window" | "new_tab" | "close_tab" }
+  | { op: "keys"; chord: string }
+  | { op: "type"; text: string }
+  | { op: "wait"; ms: number };
+
+export type Sender = "host" | "controller" | "agent";
+export interface SharedText { sender: Sender; text: string; seq: number }
+export interface SharedFile { id: string; name: string; size: number; sender: Sender; sha256: string }
+export interface Exchange {
+  session: string;
+  revision: number;
+  messages: SharedText[];
+  files: SharedFile[];
+  clipboard: SharedText | null;
+  ssh: boolean;
+}
 
 export interface ActionOptions extends Record<string, unknown> {
   action_id?: string;
@@ -279,6 +306,13 @@ export interface ComputerOwner {
 export class ComputerClient {
   constructor(options: ComputerOptions);
   computers(): Promise<Computer[]>;
+  runSteps(computer: string, steps: readonly Step[], options?: ActionOptions): Promise<ToolReply<InputResult & { completed: number }>>;
+  exchange(computer: string, exchange?: Pick<Exchange, "session">): Promise<Exchange>;
+  sendMessage(computer: string, text: string, exchange?: Pick<Exchange, "session">): Promise<ToolReply<{ seq: number; receipt: ActionReceipt }>>;
+  shareClipboard(computer: string, text: string, exchange?: Pick<Exchange, "session">): Promise<ToolReply<{ seq: number; receipt: ActionReceipt }>>;
+  sendFile(computer: string, path: string, name?: string, exchange?: Pick<Exchange, "session">): Promise<SharedFile>;
+  receiveFile(computer: string, id: string, path: string, exchange?: Pick<Exchange, "session">): Promise<SharedFile>;
+  openSsh(computer: string, exchange?: Pick<Exchange, "session">): Promise<{ host: "127.0.0.1"; port: number; connect_within_secs: number }>;
   tools(): Promise<Tool[]>;
   /** Local observations only. Does not open a connection or reset its idle timer. */
   sessionState(computer: string): Promise<SessionState>;

@@ -1,4 +1,4 @@
-//! What each path answers. Every answer is JSON; a refusal or a failure is
+//! All answers except a successful file download are JSON. Any failure before the body is
 //! `{"ok": false, "error": {"kind", "message"}}` under a status that says
 //! the same.
 //!
@@ -10,16 +10,20 @@
 //! GET  /v1/computers                            the fleet
 //! GET  /v1/tools                                every tool's schema, no computer argument;
 //!                                               pixels require their capture
+//! POST /v1/computers/{id or name}/steps         run_steps, including optional final screenshot
 //! POST /v1/computers/{id or name}/tools/{tool}  the tool's arguments as a JSON object
+//! PUT /v1/computers/{id or name}/files/{name}    stream one file to the exchange
+//! GET /v1/computers/{id or name}/files/{id}      stream one published file
 //! GET /v1/computers/{id or name}/actions/{action_id}   local receipt
 //! POST /v1/computers/{id or name}/owner         one authenticated owner command
 //! GET /v1/computers/{id or name}/session-state  local observations only
 //! POST /v1/computers/{id or name}/check         which path works
 //! ```
 
+mod files;
+
 use crate::server::{Api, Shared};
 use crate::{guard, mcp_http};
-use base64::Engine;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::body::Incoming;
@@ -35,13 +39,16 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{AcquireError, SemaphorePermit};
 
-pub(crate) type Body = Full<Bytes>;
+pub(crate) type Body = http_body_util::Either<
+    Full<Bytes>,
+    http_body_util::combinators::UnsyncBoxBody<Bytes, std::io::Error>,
+>;
 
 /// A request's body must arrive within this once its head did.
 const BODY_WAIT: Duration = Duration::from_secs(60);
 
 pub(crate) fn json(status: StatusCode, value: &Value) -> Response<Body> {
-    let mut response = Response::new(Full::new(Bytes::from(value.to_string())));
+    let mut response = Response::new(Body::Left(Full::new(Bytes::from(value.to_string()))));
     *response.status_mut() = status;
     let headers = response.headers_mut();
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
@@ -51,7 +58,7 @@ pub(crate) fn json(status: StatusCode, value: &Value) -> Response<Body> {
 
 /// A bodiless answer: 202 to a notification, 204 to a session ended.
 pub(crate) fn empty(status: StatusCode) -> Response<Body> {
-    let mut response = Response::new(Full::new(Bytes::new()));
+    let mut response = Response::new(Body::Left(Full::new(Bytes::new())));
     *response.status_mut() = status;
     response
 }
@@ -177,7 +184,7 @@ fn decode(segment: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-pub(crate) async fn answer(shared: &Shared, request: Request<Incoming>) -> Response<Body> {
+pub(crate) async fn answer(shared: &Arc<Shared>, request: Request<Incoming>) -> Response<Body> {
     if let Some(refused) = guard::refuse(shared.port, &request) {
         return refused;
     }
@@ -269,6 +276,21 @@ pub(crate) async fn answer(shared: &Shared, request: Request<Incoming>) -> Respo
         (["v1", "computers"] | ["v1", "tools"] | ["v1", "computers", _, "session-state"], _) => {
             not_allowed("GET")
         }
+        (["v1", "computers", computer, "files", name], Method::GET | Method::PUT) => {
+            let (computer, name) = (computer.to_string(), name.to_string());
+            files::transfer(shared, token, request, &computer, &name).await
+        }
+        (["v1", "computers", _, "files", _], _) => not_allowed("GET, PUT"),
+        (["v1", "computers", computer, "steps"], Method::POST) => {
+            let computer = computer.to_string();
+            call(shared, &token, request, &computer, "run_steps").await
+        }
+        (["v1", "computers", computer, tool], Method::POST)
+            if matches!(*tool, "tap" | "nav" | "swipe" | "shortcut") =>
+        {
+            let (computer, tool) = (computer.to_string(), tool.to_string());
+            call(shared, &token, request, &computer, &tool).await
+        }
         (["v1", "computers", computer, "tools", tool], Method::POST) => {
             let (computer, tool) = (computer.to_string(), tool.to_string());
             call(shared, &token, request, &computer, &tool).await
@@ -277,9 +299,16 @@ pub(crate) async fn answer(shared: &Shared, request: Request<Incoming>) -> Respo
             let computer = computer.to_string();
             check(shared, &token, &computer).await
         }
-        (["v1", "computers", _, "tools", _] | ["v1", "computers", _, "check"], _) => {
-            not_allowed("POST")
-        }
+        (
+            ["v1", "computers", _, "tools", _]
+            | [
+                "v1",
+                "computers",
+                _,
+                "check" | "steps" | "tap" | "nav" | "swipe" | "shortcut",
+            ],
+            _,
+        ) => not_allowed("POST"),
         _ => refusal(StatusCode::NOT_FOUND, "not_found", "no such path"),
     }
 }
@@ -440,25 +469,17 @@ async fn respond(
     tool: &str,
     arguments: Value,
 ) -> Response<Body> {
-    match pb_mapper_computer_mcp::call_from(&shared.fleet, computer, Some(caller), tool, arguments)
-        .await
-    {
-        Ok(reply) => {
-            let text = reply.text();
-            let images: Vec<Value> = reply
-                .images()
-                .map(|image| {
-                    json!({
-                        "mime": image.mime,
-                        "data": base64::engine::general_purpose::STANDARD.encode(&image.bytes),
-                    })
-                })
-                .collect();
-            json(
-                StatusCode::OK,
-                &json!({ "ok": true, "result": reply.for_programs(), "text": text, "images": images }),
-            )
-        }
+    tool_response(
+        pb_mapper_computer_mcp::call_from(&shared.fleet, computer, Some(caller), tool, arguments)
+            .await,
+    )
+}
+
+fn tool_response(
+    result: Result<pb_mapper_computer_mcp::Reply, pb_mapper_computer_mcp::ToolFailure>,
+) -> Response<Body> {
+    match result {
+        Ok(reply) => json(StatusCode::OK, &reply.envelope()),
         Err(error) => json(
             status_of(error.failure.kind),
             &json!({

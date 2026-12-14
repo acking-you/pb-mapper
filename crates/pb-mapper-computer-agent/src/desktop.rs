@@ -556,6 +556,13 @@ impl DesktopLink {
     pub(crate) async fn chord(&self, shown: Option<&Shown>, chord: &str) -> Result<(), Failure> {
         let status = self.viewer.status();
         let mac = status.host_os == Some(HostOs::Macos);
+        // Match the host's Android key bindings on both input paths.
+        let chord = match (status.host_os, chord) {
+            (Some(HostOs::Android), "back") => "escape",
+            (Some(HostOs::Android), "home") => "meta+h",
+            (Some(HostOs::Android), "recents") => "alt+tab",
+            _ => chord,
+        };
         let chord = Chord::parse(chord, mac).map_err(|e| Failure::invalid(e.to_string()))?;
         let physical = status.capabilities.iter().any(|c| c == "physical_keys");
         let inputs = if physical {

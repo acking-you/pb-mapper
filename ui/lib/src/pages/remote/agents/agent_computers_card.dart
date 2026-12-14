@@ -7,6 +7,7 @@ import 'package:pb_mapper_ui/src/common/l10n_extension.dart';
 import 'package:pb_mapper_ui/src/ffi/desktop_api.dart';
 import 'package:pb_mapper_ui/src/pages/remote/agents/add_agent_computer.dart';
 import 'package:pb_mapper_ui/src/pages/remote/agents/agent_widgets.dart';
+import 'package:pb_mapper_ui/src/pages/remote/agents/agent_workbench.dart';
 import 'package:pb_mapper_ui/src/pages/remote/add_computer.dart'
     show PanelHeader;
 import 'package:pb_mapper_ui/src/pages/remote/remote_actions.dart'
@@ -426,12 +427,24 @@ class _ComputerRow extends StatelessWidget {
           icon: spinnerOr(previewing, AppIcons.agentPreview),
           label: Text(l10n.agentsPreview),
         ),
+        FilledButton.tonalIcon(
+          key: Key('agents-workbench-${c.id}'),
+          style: small,
+          onPressed: () => showAgentWorkbench(
+            context,
+            store.api,
+            c,
+            AppScope.of(context).store.desktop.agentExchange,
+          ),
+          icon: const Icon(AppIcons.workbench, size: 16),
+          label: Text(l10n.workbenchTitle),
+        ),
         if (c.editable) _RowMenu(computer: c, store: store),
       ],
     );
     return LayoutBuilder(
       builder: (context, box) {
-        final wide = box.maxWidth >= 560;
+        final wide = box.maxWidth >= 740;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [

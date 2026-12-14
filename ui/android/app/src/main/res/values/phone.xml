@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="document_error">Could not open or save the file. Check available space and file access.</string>
+    <string name="document_limits">Choose up to 32 files totalling no more than 8 GiB.</string>
     <!-- Sharing the phone and working it need Android 11: off below, on
          from values-v30. -->
     <bool name="phone_services">false</bool>
@@ -11,4 +13,13 @@
     <string name="screen_share_stop">Stop sharing</string>
     <string name="screen_share_ended_title">Screen sharing ended</string>
     <string name="screen_share_ended_text">Android ends a screen share when the phone locks. Tap to open pb-mapper and share again.</string>
+    <string name="clipboard_send">Send clipboard</string>
+    <string name="clipboard_tile">Send to pb-mapper</string>
+    <string name="clipboard_tile_action">Send text</string>
+    <string name="clipboard_tile_ready">Send to pb-mapper is in Quick Settings.</string>
+    <string name="clipboard_tile_guide">Edit Quick Settings and add “Send to pb-mapper”.</string>
+    <string name="clipboard_sending">Sending clipboard to the current session…</string>
+    <string name="clipboard_sent">Clipboard sent to the current session.</string>
+    <string name="clipboard_no_text">Copy some text first.</string>
+    <string name="clipboard_unavailable">Could not send. Check that clipboard sync is still on.</string>
 </resources>

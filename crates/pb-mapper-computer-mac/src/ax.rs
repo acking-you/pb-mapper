@@ -12,11 +12,9 @@ use pb_mapper_computer_proto::{
     DEFAULT_TREE_NODES, Failure, FailureKind, MAX_TREE_NODES, Rect, UiActReply, UiActRequest,
     UiAction, UiNode, UiTree, UiTreeRequest, WindowInfo,
 };
-use std::collections::VecDeque;
 use std::ptr::NonNull;
 use std::time::{Duration, Instant};
 
-const KEPT: usize = 4;
 const MAX_VISITED: usize = 20_000;
 const DEADLINE: Duration = Duration::from_secs(5);
 const MAX_TEXT: usize = 200;
@@ -47,17 +45,7 @@ pub(super) fn prompt_trust() -> bool {
     }
 }
 
-#[derive(Default)]
-pub(super) struct Snapshots {
-    next: u32,
-    kept: VecDeque<(u32, Vec<CFRetained<AXUIElement>>)>,
-}
-
-impl Snapshots {
-    pub(super) fn clear(&mut self) {
-        self.kept.clear();
-    }
-}
+pub(super) type Snapshots = pb_mapper_computer_elements::Snapshots<CFRetained<AXUIElement>>;
 
 fn ax_failure(error: AXError, what: &str) -> Failure {
     let kind = match error.0 {
@@ -394,8 +382,7 @@ pub(super) fn tree(snapshots: &mut Snapshots, request: &UiTreeRequest) -> Result
         windows.iter().find(|window| window.id == id).cloned()
     });
 
-    snapshots.next = snapshots.next.wrapping_add(1);
-    let snapshot = snapshots.next;
+    let snapshot = snapshots.begin();
     let max_nodes = request
         .max_nodes
         .unwrap_or(DEFAULT_TREE_NODES)
@@ -486,42 +473,13 @@ pub(super) fn tree(snapshots: &mut Snapshots, request: &UiTreeRequest) -> Result
         });
         elements.push(element);
     }
-    snapshots.kept.push_back((snapshot, elements));
-    while snapshots.kept.len() > KEPT {
-        snapshots.kept.pop_front();
-    }
+    snapshots.keep(snapshot, elements);
     Ok(UiTree {
         snapshot,
         window,
         nodes,
         truncated,
     })
-}
-
-fn resolve<'a>(snapshots: &'a Snapshots, id: &str) -> Result<&'a AXUIElement, Failure> {
-    let parsed = id
-        .strip_prefix('s')
-        .and_then(|rest| rest.split_once(':'))
-        .and_then(|(snapshot, index)| {
-            Some((snapshot.parse::<u32>().ok()?, index.parse::<usize>().ok()?))
-        });
-    let Some((snapshot, index)) = parsed else {
-        return Err(Failure::invalid(format!(
-            "{id:?} is not an element id (s<snapshot>:<index>)"
-        )));
-    };
-    snapshots
-        .kept
-        .iter()
-        .find(|(kept, _)| *kept == snapshot)
-        .and_then(|(_, elements)| elements.get(index))
-        .map(|element| &**element)
-        .ok_or_else(|| {
-            Failure::new(
-                FailureKind::Stale,
-                format!("{id} is from a tree that is gone; read the tree again"),
-            )
-        })
 }
 
 fn perform(element: &AXUIElement, name: &'static str) -> Result<(), AXError> {
@@ -550,7 +508,7 @@ fn set(element: &AXUIElement, name: &'static str, value: &CFType) -> Result<(), 
 }
 
 pub(super) fn act(snapshots: &Snapshots, request: &UiActRequest) -> Result<UiActReply, Failure> {
-    let element = resolve(snapshots, &request.element)?;
+    let element: &AXUIElement = snapshots.get(&request.element)?;
     // A disabled element takes nothing: say so, rather than let the agent
     // click or type at it instead.
     let enabled = attribute(element, &named("AXEnabled")).ok().flatten();

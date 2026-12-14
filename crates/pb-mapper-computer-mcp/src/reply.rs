@@ -55,6 +55,14 @@ impl Reply {
         result
     }
 
+    /// The same image and data layout in the native workbench and REST.
+    pub fn envelope(&self) -> Value {
+        let images:Vec<_>=self.images().map(|image|json!({
+            "mime":image.mime,"data":base64::engine::general_purpose::STANDARD.encode(&image.bytes)
+        })).collect();
+        json!({"ok":true,"result":self.for_programs(),"text":self.text(),"images":images})
+    }
+
     /// The text parts, a line apart.
     pub fn text(&self) -> String {
         let texts: Vec<&str> = self

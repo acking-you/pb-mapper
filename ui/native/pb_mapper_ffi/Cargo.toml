@@ -22,6 +22,8 @@ desktop-test-source = ["pb-mapper-desktop-video-ffi/desktop-test-source"]
 phone-probe = ["dep:pb-mapper-phone-probe"]
 
 [dependencies]
+data-encoding.workspace = true
+slab.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
@@ -77,6 +79,7 @@ pb-mapper-computer-proto.workspace = true
 # desktop host runs. On Android only the host (above); on iOS neither.
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 pb-mapper-computer-gateway.workspace = true
+pb-mapper-computer-mcp.workspace = true
 pb-mapper-computer-proto.workspace = true
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]

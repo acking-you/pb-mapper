@@ -1,0 +1,18 @@
+old retention_ns=3430
+final retention_ns=351
+final retention_ns=351
+old retention_ns=3629
+old retention_ns=3375
+final retention_ns=343
+final retention_ns=341
+old retention_ns=3272
+old retention_ns=3496
+final retention_ns=341
+final retention_ns=344
+old retention_ns=3436
+old retention_ns=3400
+final retention_ns=346
+old tree_size=40 allocations=6020000 bytes=168000000
+final tree_size=152 allocations=20000 bytes=12000000
+old driver=32 state=176 machine=1912 capture=208 element=88
+final driver=32 state=512 machine=2248 capture=208 element=88

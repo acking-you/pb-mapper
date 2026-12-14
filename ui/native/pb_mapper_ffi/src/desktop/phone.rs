@@ -240,11 +240,7 @@ pub(crate) fn default_name(screen: &HostIdentity) -> Result<String, CtlError> {
         .invitation("desktop:phone".into())
         .map_err(io)?
         .fingerprint;
-    let digits: String = fingerprint
-        .iter()
-        .take(4)
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let digits = data_encoding::HEXLOWER.encode(&fingerprint[..4]);
     Ok(format!("android-{digits}"))
 }
 

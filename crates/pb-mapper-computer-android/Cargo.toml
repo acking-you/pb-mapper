@@ -15,7 +15,9 @@ publish = ["crates-io"]
 [dependencies]
 pb-mapper-android-bridge.workspace = true
 pb-mapper-computer-backend.workspace = true
+pb-mapper-computer-elements.workspace = true
 pb-mapper-computer-proto.workspace = true
+enumset.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

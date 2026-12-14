@@ -47,7 +47,10 @@ with `PB_MAPPER_SERVER`, `MSG_HEADER_KEY` and the comma-separated invitations
 in `PB_MAPPER_GATEWAY_COMPUTERS`. Keep secrets out of command arguments. The
 `pb-mapper/computer` entry point connects only to 127.0.0.1. It works
 independently of the native addon. Pass the gateway token as a secret.
-Owner invitations stay with the person operating the viewer.
+Owner invitations stay with the person operating the viewer. When running
+Bun before 1.4.5 with an HTTP proxy, include `127.0.0.1` in `NO_PROXY`.
+The client requests a [direct connection](https://bun.com/docs/runtime/networking/fetch#proxying-requests)
+and refuses to send through a proxy on older runtimes.
 
 ```ts
 import { ComputerClient } from "pb-mapper/computer";
@@ -71,6 +74,35 @@ available argument schemas. Each `call(id, tool, args)` returns a structured
 pixel coordinates. A transport failure or timeout after a write can
 leave its outcome unknown. The client never replays a request.
 
+For a short sequence, select and verify the device ID first. Coordinates
+are fractions of the display from the top left. Stop for a new observation
+before choosing a target that might have moved.
+
+```js
+const run = await agent.runSteps(id, [
+  { op: "swipe", direction: "up", x: 0.5, y: 0.8, distance: 0.5 },
+  { op: "wait", ms: 350 },
+], { screenshot: true });
+console.log(run.result.receipt.progress);
+```
+
+Files & messages must be enabled on the host. Pass the optional snapshot
+to keep each call on the same exchange. The client uploads or downloads a file
+in one HTTP request, checks SHA-256 and requires a new, explicitly chosen
+local destination. A transfer refreshes the timeout as bytes move.
+
+```js
+const room = await agent.exchange(id);
+const sent = await agent.sendFile(id, "./report.pdf", "report.pdf", room);
+await agent.sendMessage(id, "Report ready", room);
+await agent.shareClipboard(id, "Shared text", room);
+await agent.receiveFile(id, sent.id, "./received-report.pdf", room);
+```
+
+`await agent.openSsh(id, room)` returns a one-use local `host` and `port`
+plus `connect_within_secs`. Use your normal SSH client and credentials.
+The remote computer must already offer SSH on loopback port 22.
+
 Keep one client per agent. It manages its own local session, capture IDs,
 element IDs and receipts. Reuse that client across calls. A remote identity
 comes from the invitation used to register the computer. Take a new picture
@@ -78,7 +110,9 @@ when focus changes, the GUI connection closes or the capture reaches 30 s.
 
 Supply an opaque `action_id` such as a UUID for a write, or keep the
 generated one in `result.receipt.action_id` or `ComputerError.actionId`.
-Read a lost result with `await agent.actionResult(id, actionId)`. A pending
+Read a lost result with `await agent.actionResult(id, actionId)`. If the
+connection breaks during an upload, `sendFile` checks for that receipt
+once in the original session. It never resends the file. A pending
 or missing receipt never authorizes a retry. Duplicates return HTTP 409
 with the original receipt in `error.receipt`. Entries last ten minutes
 on the same driver and session. Closing the client ends the session.

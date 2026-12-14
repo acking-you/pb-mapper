@@ -309,6 +309,7 @@ mod serving {
         let mut host = ComputerHost::start(&local.relay.client, &local.identity, options)
             .await
             .map_err(start_error)?;
+        host.follow_exchange(local.exchange.clone());
         host.with_desktop(desired.desktop.clone());
         Ok(Running { host, desired })
     }

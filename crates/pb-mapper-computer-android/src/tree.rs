@@ -7,68 +7,15 @@
 
 use crate::device::{DeviceNode, DeviceTree, DeviceWindow, NodeAction};
 use pb_mapper_computer_proto::{
-    DEFAULT_TREE_NODES, Failure, FailureKind, MAX_TREE_NODES, Rect, UiAction, UiNode,
-    UiTreeRequest, WindowInfo,
+    DEFAULT_TREE_NODES, Failure, MAX_TREE_NODES, Rect, UiAction, UiNode, UiTreeRequest, WindowInfo,
 };
-use std::collections::VecDeque;
 
-/// Snapshots kept, here and by the service.
-pub const KEPT: usize = 4;
 /// Nodes the service walks before it stops, truncated.
 pub const MAX_VISITED: u32 = 5000;
 /// Levels below the root the service walks.
 pub const MAX_WALK_DEPTH: u32 = 64;
 const DEFAULT_DEPTH: u32 = 40;
 const MAX_TEXT: usize = 200;
-
-#[derive(Default)]
-pub struct Snapshots {
-    next: u32,
-    kept: VecDeque<(u32, Vec<Vec<NodeAction>>)>,
-}
-
-impl Snapshots {
-    /// The number of the next snapshot.
-    pub fn begin(&mut self) -> u32 {
-        self.next = self.next.wrapping_add(1);
-        self.next
-    }
-
-    /// What each node of `snapshot` can do, by its position.
-    pub fn keep(&mut self, snapshot: u32, tree: &DeviceTree) {
-        let actions = tree.nodes.iter().map(|node| node.actions.clone()).collect();
-        self.kept.push_back((snapshot, actions));
-        while self.kept.len() > KEPT {
-            self.kept.pop_front();
-        }
-    }
-
-    /// The node `id` names, and what it can do.
-    pub fn resolve(&self, id: &str) -> Result<(u32, u32, &[NodeAction]), Failure> {
-        let (snapshot, index) = parse_id(id)?;
-        let actions = self
-            .kept
-            .iter()
-            .find(|(kept, _)| *kept == snapshot)
-            .and_then(|(_, nodes)| nodes.get(usize::try_from(index).ok()?))
-            .ok_or_else(|| {
-                Failure::new(
-                    FailureKind::Stale,
-                    format!("{id} is from a tree that is gone; read the tree again"),
-                )
-            })?;
-        Ok((snapshot, index, actions))
-    }
-}
-
-fn parse_id(id: &str) -> Result<(u32, u32), Failure> {
-    id.strip_prefix('s')
-        .and_then(|rest| rest.split_once(':'))
-        .and_then(|(snapshot, index)| Some((snapshot.parse().ok()?, index.parse().ok()?)))
-        .ok_or_else(|| {
-            Failure::invalid(format!("{id:?} is not an element id (s<snapshot>:<index>)"))
-        })
-}
 
 fn rect([left, top, right, bottom]: [i32; 4]) -> Option<Rect> {
     let (width, height) = (right.saturating_sub(left), bottom.saturating_sub(top));
@@ -303,10 +250,10 @@ pub fn flatten(snapshot: u32, tree: &DeviceTree, request: &UiTreeRequest) -> (Ve
 /// `available`, with the value it takes.
 pub fn native(
     action: UiAction,
-    available: &[NodeAction],
+    available: enumset::EnumSet<NodeAction>,
     value: Option<&str>,
 ) -> Result<(NodeAction, Option<String>), Failure> {
-    let has = |wanted: NodeAction| available.contains(&wanted);
+    let has = |wanted: NodeAction| available.contains(wanted);
     let first = |wanted: &[NodeAction]| wanted.iter().copied().find(|action| has(*action));
     let chosen = match action {
         UiAction::Press | UiAction::Toggle => first(&[NodeAction::Click]),

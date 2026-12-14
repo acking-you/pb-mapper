@@ -37,12 +37,12 @@ struct Answer {
 
 impl hyper::body::Body for Answer {
     type Data = Bytes;
-    type Error = Infallible;
+    type Error = <Body as hyper::body::Body>::Error;
 
     fn poll_frame(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+    ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
         Pin::new(&mut self.get_mut().body).poll_frame(cx)
     }
 

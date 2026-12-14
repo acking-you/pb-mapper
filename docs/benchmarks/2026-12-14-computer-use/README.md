@@ -55,3 +55,163 @@ observer and paused the agent on owner input. The additional roster
 costs processing. Across the entire two-controller harness, allocations
 rose from 166.73 to 194.65 per video unit. These are single runs on
 one machine. Small differences in throughput are within run-to-run noise.
+
+## Optional file, chat and clipboard sharing
+
+On the same Apple M6, arm64 macOS 27.0 and Rust 1.99.1, we ran the
+release command above at `1c8f00e1` and again with sharing implemented
+but switched off. Each cell gives the baseline followed by the new
+measurement. The [full second run](exchange-disabled.txt) includes the
+other workloads. These are single runs of the synthetic desktop path.
+
+| Workload | Video units/s | Allocations/unit | Allocated bytes/unit |
+| --- | ---: | ---: | ---: |
+| Video | 60.0 → 60.0 | 18.89 → 18.88 | 40,256 → 40,256 |
+| Video and pointer | 60.0 → 60.0 | 69.00 → 68.79 | 50,307 → 50,306 |
+| Requested stills | 60.0 → 60.0 | 105.74 → 105.81 | 60,186 → 60,187 |
+| Two controllers | 60.0 → 60.0 | 195.09 → 194.98 | 111,429 → 111,421 |
+
+Median peer cursor latency was 160 µs before and 163 µs after. The
+four workloads sustained the target frame rate in both runs. Active file
+transfer throughput and performance over a wide area network were outside
+this measurement.
+
+## Active exchange, 2026-12-15
+
+Measured on Apple M6, arm64 macOS 27.0 with Rust 1.99.1 in release mode.
+The benchmark warms each case once, then counts allocations and reallocations
+across the entire process. The remote path includes the loopback relay,
+authenticated TLS connection, temporary files and both endpoints. Video
+stays off. Each local snapshot contains 32 messages of 512 bytes each.
+Each file case uploads and downloads 8 MiB with SHA-256 verification.
+
+```sh
+cargo run --release --locked -p pb-mapper-desktop --example exchange_bench
+```
+
+The same harness ran three times in alternating order on the initial
+[PR implementation](exchange-before.txt) and [the revised implementation](exchange-after.txt).
+The table reports the median of the three per-run means.
+
+| Workload | Iterations per run | Allocations per operation before | After |
+| --- | ---: | ---: | ---: |
+| Host snapshot | 1,000 | 79.0 | 34.0 |
+| Unchanged remote snapshot | 256 | 21.0 | 10.0 |
+| Host file round trip | 8 | 126.2 | 87.2 |
+| Remote file round trip | 8 | 2,813.9 | 2,538.4 |
+
+The host returns a typed snapshot. Network calls reuse the header buffer
+and borrow request strings. The bytes allocated during remote file transfers
+remained similar. The loopback measurements do not predict internet throughput.
+
+The [first-write rollback comparison](exchange-reservation.txt) uses the
+same setup, with the two builds taking turns going first in seven pairs.
+The baseline used the exchange code from `c3ebed94`. The revised build
+releases the reservation if the first write fails or is cancelled. The
+median host file round trip took 8.105 ms before and 8.115 ms after, with
+87.2 allocations in both builds. The remote median was 32.024 ms before
+and 32.670 ms after. Remote times ranged from 30.475 to 33.289 ms before
+and 29.371 to 33.536 ms after. These runs show overlapping timings.
+
+## JavaScript upload memory, 2026-12-15
+
+On the same Apple M6 and macOS 27.0, a fresh client process sends a
+128 MiB zero-filled file with three trailing bytes to the synthetic desktop.
+The gateway runs separately, built with Rust 1.99.1 using
+`cargo build --release --locked -p pb-mapper --features computer-gateway --example computer_loopback`.
+Each client reads the file back and verifies the SHA-256 digest.
+
+The table shows the median of three alternating runs per implementation.
+Sample `process.memoryUsage().rss` every 5 ms during `sendFile` and subtract
+the reading just before the upload. The values are rounded to MiB. Sampling
+can miss brief peaks, and the runtime can reuse or retain heap pages.
+
+| Client | Original upload, MiB | Streamed upload, MiB |
+| --- | ---: | ---: |
+| Node.js 26.13.1 | 67 | 1 |
+| Bun 1.3.9 | 316 | 22 |
+| Bun 1.4.5 | 29 | 19 |
+
+Node reuses a 1 MiB buffer after each write callback. Bun pulls separate
+chunks from a Web stream because older implementations of `node:http`
+can retain chunks after the callback has run. These figures describe the
+client process only.
+
+## Workbench activity, 2026-12-15
+
+Apple M6, arm64 macOS 27.0, Rust 1.99.1 in release mode. The same example
+ran on [2fa96f0b](https://github.com/acking-you/pb-mapper/commit/2fa96f0b9fc970ced506f5f8646195997494fd68)
+and the revised implementation. Copy the example to the older checkout
+before running it. [Raw measurements](activity.txt) include seven pairs of
+runs, alternating which checkout ran first. Each value is the median of
+the per-run means. Times cover the in-memory log and receipt operations
+only. They exclude the tools themselves, serialization and network traffic.
+
+```sh
+cargo run --release --locked -p pb-mapper-computer-actions --example activity_bench
+```
+
+| Workload | Operations per run | Before, ns/op | Revised, ns/op |
+| --- | ---: | ---: | ---: |
+| Begin and finish one tool | 400,000 | 32.1 | 33.1 |
+| Record one script with eight progress updates | 120,000 | 52.9 | 44.6 |
+| Read a page of 64 events | 100,000 | 249.4 | 72.6 |
+| Submit, update eight times, accept, finish and read a receipt | 102,400 | 733.7 | 570.9 |
+| Four writers, two progress updates and one read per 100 tools per writer | 200,000 | 180.9 | 74.1 |
+
+The last row divides wall time by the total number of tools across four
+threads. Each writer has its own caller. A fresh ledger holds 128 distinct
+IDs in each of 800 rounds of the receipt workload.
+
+The driver previously embedded a 40-byte log. Its first event allocated
+128 bytes in two allocations. The revised driver holds a 16-byte `OnceLock`
+and allocates the shared 64-entry `ArrayDeque` on first use (5,680 bytes
+including the `Arc` header). This costs more for a short history. After
+warm-up, tool and script logging dropped from one allocation per event to
+zero. The single-tool path took 1 ns longer in these runs. Reading a page
+still allocates one output vector. Storing receipt IDs inline with
+`ArrayString` reduced allocations from 1,746,400 to 210,400 across the
+receipt workload, including map growth and two owned result strings.
+
+Allocation counts came from separate runs with the workspace's
+[allocator counter](../../../crates/pb-mapper-desktop/examples/video_bench/counting.rs).
+Subtract `counting::now()` immediately before each workload from its value
+immediately after. The final two lines report `size_of` and the separately
+counted first use, wrapping each log in an `Arc` for the measurement.
+
+[Three more runs of the exchange benchmark](exchange-ring.txt) compare
+the same revisions after switching the chat history to a bounded ring.
+Median host snapshot, unchanged peer snapshot and host file allocations
+held at 34.0, 10.0 and 87.2 per operation. The remote file round trip
+moved from 2,538.1 to 2,539.1 allocations per operation.
+
+## Android accessibility snapshots, 2026-12-15
+
+Apple M6, arm64 macOS 27.0, Rust 1.99.1 in release mode. This compares the
+Rust backend at [c3ebed94](https://github.com/acking-you/pb-mapper/commit/c3ebed949187eb6a790d8d5e6d7a54899ff7722e)
+with the shared snapshot store. No Android calls, JSON conversion, tree
+traversal or UI rendering are timed. [Raw measurements](accessibility.txt)
+give seven pairs of runs with alternating order. The table reports
+medians of the per-run means and separate allocation counts.
+
+| Retain actions for 300 nodes | Before | Revised |
+| --- | ---: | ---: |
+| Time per tree, ns | 3,430 | 344 |
+| Allocations per tree | 301 | 1 |
+| Bytes allocated per tree | 8,400 | 600 |
+| Inline backend history, bytes | 40 | 152 |
+| Controller machine, bytes before first tree | 1,912 | 2,248 |
+
+Build a `DeviceTree` with 300 default nodes offering `Click`, `LongClick`,
+`Select` and `ShowOnScreen`. Reserve a snapshot number, retain all nodes'
+actions in order, and pass a reference to the store to `black_box`.
+Warm up with eight trees, then repeat 20,000 times using the same input
+tree through `black_box`. Count separately with the allocator above.
+The original code cloned each list. The revised code collects one
+`EnumSet<NodeAction>` per node into a single vector. Node positions and
+the order in which the backend prefers actions stay the same.
+
+The four-entry ring stores its slots inline, including the controller's
+cached element bounds. This increases idle storage. Screenshot history
+keeps its growable backing store because six empty capture slots alone
+would reserve another 1,248 bytes per controller on this target.

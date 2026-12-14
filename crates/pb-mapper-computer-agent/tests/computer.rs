@@ -620,6 +620,27 @@ async fn a_secure_desktop_falls_back_to_the_remote_desktop() {
         .await
         .unwrap();
     assert_eq!(shot.tier, Tier::Native);
+
+    // A newer observation on the other path cannot redirect a sequence,
+    // even when the scroll uses the current pointer position.
+    driver
+        .screenshot(Default::default(), Via::Desktop)
+        .await
+        .unwrap();
+    mcp::call(
+        driver,
+        "run_steps",
+        serde_json::json!({"capture": shot.capture, "steps": [
+            {"op":"move", "x":0.5, "y":0.5},
+            {"op":"scroll", "dy":1}
+        ]}),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        machine.seen.actions.lock().unwrap().as_slice(),
+        [Action::Move { .. }, Action::Scroll { dy: 1, .. }]
+    ));
     machine.stop().await;
 }
 

@@ -207,6 +207,10 @@ pub(super) async fn serve(app: &App<'_>, request: Request) -> Result<Value, CtlE
         | Request::Rename { .. }
         | Request::LegacyVideo { .. }
         | Request::Check { .. }
+        | Request::Tools { .. }
+        | Request::Tool { .. }
+        | Request::Activity { .. }
+        | Request::StopSteps { .. }
         | Request::Preview { .. } => {
             return Err(CtlError::unsupported(
                 "a phone serves agents but runs none: add it in the app on a computer",
@@ -324,6 +328,13 @@ pub(super) async fn apply(app: &App<'_>) -> Option<CtlError> {
     }
     let view = match &lane.running {
         Some(running) => {
+            if let DesktopShare::Local(local) = &share
+                && local.control_allowed
+            {
+                running.host.follow_exchange(local.exchange.clone());
+            } else {
+                running.host.follow_exchange(Default::default());
+            }
             let invitation = running.host.invitation();
             View {
                 running: true,
@@ -680,6 +691,7 @@ mod tests {
             let shared = identity.invitation("desktop:my-phone".into()).unwrap();
             let share = |control_allowed| {
                 DesktopShare::Local(Box::new(crate::desktop::LocalShare {
+                    exchange: Default::default(),
                     identity: identity.clone(),
                     invitation: shared.clone(),
                     control_allowed,

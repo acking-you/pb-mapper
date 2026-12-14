@@ -67,6 +67,7 @@ pub use video::{
 use pb_mapper_desktop_proto::{input, invite, modes, protocol, video};
 use pb_mapper_desktop_qos as qos;
 use pb_mapper_desktop_transport::{security, wire};
+use pb_mapper_exchange::{Connector, Endpoint, Peer, Pipe};
 // The host that the tests connect to, at the paths they name it by.
 #[cfg(test)]
 use pb_mapper_desktop_host::*;
@@ -112,6 +113,22 @@ const _: () = {
     shared::<crate::VideoConsumer>();
 };
 
+/// Parameters for an exchange opened without joining a video room.
+#[derive(Clone)]
+pub struct DesktopConnector {
+    client: Client,
+    invitation: Invitation,
+    options: ConnectOptions,
+}
+
+impl Connector for DesktopConnector {
+    async fn connect(&self) -> pb_mapper_exchange::Result<Pipe> {
+        Viewer::open_exchange(&self.client, &self.invitation, self.options).await
+    }
+}
+
+pub type DesktopExchange = Endpoint<DesktopConnector>;
+
 pub struct Viewer {
     shared: Arc<ViewerShared>,
     sink: Arc<VideoSink>,
@@ -119,6 +136,8 @@ pub struct Viewer {
     /// takes the session; `None` only for sessions over a test stream.
     connection: ConnectionSlot,
     cancel: CancellationToken,
+    sharing: Option<DesktopConnector>,
+    exchange: std::sync::OnceLock<Arc<Peer<DesktopConnector>>>,
     join: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
@@ -200,13 +219,7 @@ impl Viewer {
         invitation: &Invitation,
         options: ConnectOptions,
         config: &ViewerConfig,
-    ) -> std::result::Result<
-        (
-            impl AsyncRead + AsyncWrite + Unpin + Send + 'static + use<>,
-            Connection,
-        ),
-        ConnectError,
-    > {
+    ) -> std::result::Result<(pb_mapper_exchange::Stream, Connection), ConnectError> {
         // The service is public, so check what an SDK caller may have changed.
         if !valid_service(&invitation.service) {
             return Err(ConnectError::InvalidRequest);
@@ -321,13 +334,34 @@ impl Viewer {
         requested: Vec<String>,
         command: T,
     ) -> std::result::Result<R, ConnectError> {
-        use protocol::{HostMessage, ViewerMessage};
-        use std::time::Duration;
         if invitation.format() != invite::InvitationFormat::Owner {
             return Err(ConnectError::Denied);
         }
+        let (mut stream, _connection) =
+            Self::control_channel(client, invitation, options, requested).await?;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            wire::write_message(&mut stream, &command, None)
+                .await
+                .map_err(|failure| ConnectError::Transport(failure.into()))?;
+            let receipt = wire::read_header(&mut stream, Duration::from_secs(6))
+                .await
+                .map_err(|failure| ConnectError::Transport(failure.into()))?
+                .ok_or_else(|| ConnectError::Protocol("missing control receipt".into()))?;
+            Ok(receipt)
+        })
+        .await
+        .map_err(|_| ConnectError::Transport(io::ErrorKind::TimedOut.into()))?
+    }
+
+    async fn control_channel(
+        client: &Client,
+        invitation: &Invitation,
+        options: ConnectOptions,
+        requested: Vec<String>,
+    ) -> std::result::Result<(pb_mapper_exchange::Stream, Connection), ConnectError> {
+        use protocol::{HostMessage, ViewerMessage};
         let config = ViewerConfig::new(Vec::new());
-        let (mut stream, _connection) = Self::open(client, invitation, options, &config).await?;
+        let (mut stream, connection) = Self::open(client, invitation, options, &config).await?;
         let handshake = ViewerMessage::Authenticate {
             token: invitation.token_text(),
             codecs: Vec::new(),
@@ -345,20 +379,69 @@ impl Viewer {
                 .map_err(|failure| ConnectError::Transport(failure.into()))?
             {
                 Some(HostMessage::Accepted { capabilities, .. }) if capabilities == requested => {}
+                Some(HostMessage::Rejected {
+                    reason: RejectReason::Busy,
+                }) => return Err(ConnectError::Busy),
                 Some(HostMessage::Rejected { .. }) => return Err(ConnectError::Denied),
                 _ => return Err(ConnectError::VersionMismatch),
             }
-            wire::write_message(&mut stream, &command, None)
-                .await
-                .map_err(|failure| ConnectError::Transport(failure.into()))?;
-            let receipt = wire::read_header(&mut stream, Duration::from_secs(6))
-                .await
-                .map_err(|failure| ConnectError::Transport(failure.into()))?
-                .ok_or_else(|| ConnectError::Protocol("missing control receipt".into()))?;
-            Ok(receipt)
+            Ok((stream, connection))
         })
         .await
         .map_err(|_| ConnectError::Transport(io::ErrorKind::TimedOut.into()))?
+    }
+
+    /// Make a lazy exchange client without joining a video room. The
+    /// handshake must echo the extension before either side sends data.
+    pub fn exchange_peer(
+        client: Client,
+        invitation: Invitation,
+        options: ConnectOptions,
+    ) -> Arc<Peer<DesktopConnector>> {
+        Peer::new(DesktopConnector {
+            client,
+            invitation,
+            options,
+        })
+    }
+
+    /// The authenticated upgrade is shared by viewers and agents using
+    /// a desktop invitation. A rejected extension never sends a request.
+    pub async fn open_exchange(
+        client: &Client,
+        invitation: &Invitation,
+        options: ConnectOptions,
+    ) -> pb_mapper_exchange::Result<Pipe> {
+        use pb_mapper_exchange::{Error, Refusal};
+        let (stream, connection) = Self::control_channel(
+            client,
+            invitation,
+            options,
+            vec![protocol::CAPABILITY_EXCHANGE.into()],
+        )
+        .await
+        .map_err(|e| match e {
+            ConnectError::Denied | ConnectError::VersionMismatch => {
+                Error::Refused(Refusal::Disabled)
+            }
+            ConnectError::Busy => Error::Refused(Refusal::Busy),
+            ConnectError::Transport(e) => Error::Io(e),
+            ConnectError::IdentityChanged => Error::Refused(Refusal::IdentityChanged),
+            _ => Error::Protocol,
+        })?;
+        Ok(Pipe::new(stream, Arc::new(connection)))
+    }
+
+    /// Shares this viewer's lifetime. Allocate the peer and its pipe
+    /// cache only when the user opens sharing, never for video alone.
+    pub fn exchange(&self) -> Option<DesktopExchange> {
+        let sharing = self.sharing.as_ref()?;
+        let peer = self.exchange.get_or_init(|| Peer::new(sharing.clone()));
+        if self.cancel.is_cancelled() {
+            peer.close();
+            return None;
+        }
+        Some(Endpoint::Remote(peer.clone()))
     }
 
     async fn connect_with(
@@ -370,14 +453,20 @@ impl Viewer {
     ) -> std::result::Result<Self, ConnectError> {
         config.validate()?;
         let (stream, connection) = Self::open(client, invitation, options, &config).await?;
-        Self::start(
+        let mut viewer = Self::start(
             stream,
             invitation.token_text(),
             config,
             Some(Arc::new(connection)),
             base,
         )
-        .await
+        .await?;
+        viewer.sharing = Some(DesktopConnector {
+            client: client.clone(),
+            invitation: invitation.clone(),
+            options,
+        });
+        Ok(viewer)
     }
 
     /// A session over a stream whose other end plays the host from
@@ -489,6 +578,8 @@ impl Viewer {
             sink,
             connection,
             cancel,
+            sharing: None,
+            exchange: Default::default(),
             join: tokio::sync::Mutex::new(Some(join)),
         })
     }
@@ -540,6 +631,9 @@ impl Viewer {
 impl Drop for Viewer {
     fn drop(&mut self) {
         self.cancel.cancel();
+        if let Some(peer) = self.exchange.get() {
+            peer.close();
+        }
     }
 }
 

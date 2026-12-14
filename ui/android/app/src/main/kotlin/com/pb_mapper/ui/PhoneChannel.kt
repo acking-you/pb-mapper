@@ -30,6 +30,8 @@ import io.flutter.plugin.common.MethodChannel
  */
 class PhoneChannel(private val activity: Activity, messenger: BinaryMessenger) {
     private val channel = MethodChannel(messenger, CHANNEL)
+    private val clipboard = AndroidClipboard(activity, messenger)
+    private val documents = AndroidDocuments(activity, messenger)
 
     /** Who waits for the owner's answer to Android's dialogs. */
     private var sharing: MethodChannel.Result? = null
@@ -46,6 +48,8 @@ class PhoneChannel(private val activity: Activity, messenger: BinaryMessenger) {
     }
 
     fun dispose() {
+        documents.dispose()
+        clipboard.dispose()
         channel.setMethodCallHandler(null)
         sharing?.success(false)
         sharing = null
@@ -120,6 +124,7 @@ class PhoneChannel(private val activity: Activity, messenger: BinaryMessenger) {
 
     /** Whether [requestCode] was this channel's; the owner's answer to the consent dialog. */
     fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
+        if (documents.onActivityResult(requestCode, resultCode, data)) return true
         if (requestCode != REQUEST_SHARE) return false
         val result = sharing ?: return true
         sharing = null

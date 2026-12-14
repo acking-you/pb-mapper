@@ -28,6 +28,10 @@ pub(super) async fn call(_: &PbMapperHandle, request: Request) -> Result<Value, 
         | Request::Rename { .. }
         | Request::LegacyVideo { .. }
         | Request::Check { .. }
+        | Request::Tools { .. }
+        | Request::Tool { .. }
+        | Request::Activity { .. }
+        | Request::StopSteps { .. }
         | Request::Preview { .. } => Err(CtlError::unsupported(
             "computer use runs in the desktop app on macOS, Windows and Linux",
         )),

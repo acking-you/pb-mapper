@@ -38,6 +38,8 @@ pb-mapper-desktop-android = { path = "crates/pb-mapper-desktop-android", version
 pb-mapper-desktop-activity = { path = "crates/pb-mapper-desktop-activity", version = "0.20.0" }
 pb-mapper-desktop-cursors = { path = "crates/pb-mapper-desktop-cursors", version = "0.20.0" }
 pb-mapper-desktop-operators = { path = "crates/pb-mapper-desktop-operators", version = "0.20.0" }
+pb-mapper-exchange-proto = { path = "crates/pb-mapper-exchange-proto", version = "0.20.0" }
+pb-mapper-exchange = { path = "crates/pb-mapper-exchange", version = "0.20.0" }
 pb-mapper-desktop-access = { path = "crates/pb-mapper-desktop-access", version = "0.20.0" }
 pb-mapper-desktop-host = { path = "crates/pb-mapper-desktop-host", version = "0.20.0" }
 pb-mapper-desktop-mac = { path = "crates/pb-mapper-desktop-mac", version = "0.20.0" }
@@ -54,9 +56,11 @@ pb-mapper-network-hints = { path = "crates/pb-mapper-network-hints", version = "
 pb-mapper-computer-proto = { path = "crates/pb-mapper-computer-proto", version = "0.20.0" }
 pb-mapper-computer-host = { path = "crates/pb-mapper-computer-host", version = "0.20.0" }
 pb-mapper-computer-actions = { path = "crates/pb-mapper-computer-actions", version = "0.20.0" }
+pb-mapper-computer-steps = { path = "crates/pb-mapper-computer-steps", version = "0.20.0" }
 pb-mapper-computer-agent = { path = "crates/pb-mapper-computer-agent", version = "0.20.0" }
 pb-mapper-computer-android = { path = "crates/pb-mapper-computer-android", version = "0.20.0" }
 pb-mapper-phone-probe = { path = "crates/pb-mapper-phone-probe" }
+pb-mapper-computer-elements = { path = "crates/pb-mapper-computer-elements", version = "0.20.0" }
 pb-mapper-computer-backend = { path = "crates/pb-mapper-computer-backend", version = "0.20.0" }
 pb-mapper-computer-sessions = { path = "crates/pb-mapper-computer-sessions", version = "0.20.0" }
 pb-mapper-computer-fleet = { path = "crates/pb-mapper-computer-fleet", version = "0.20.0" }
@@ -72,7 +76,12 @@ pb-mapper-galaxy = { path = "ui/native/pb_mapper_galaxy" }
 # Test support only; never a dependency of a shipped crate.
 pb-mapper-testkit = { path = "crates/pb-mapper-testkit" }
 
+arraydeque = "0.5.1"
+arrayvec = "0.7.9"
 base64 = "0.23.1"
+data-encoding = "2.10"
+enumset = "1.1.15"
+slab = "0.4.11"
 enigo = { version = "0.6.1", default-features = false }
 image = { version = "0.25.9", default-features = false, features = ["jpeg"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
@@ -91,6 +100,7 @@ hashbrown = { version = "0.17.1" }
 hickory-resolver = { version = "0.26.1" }
 # The computer-use gateway's HTTP/1.1 server on loopback. Already locked
 # through portmapper's UPnP client.
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 http-body-util = "0.1.5"
 hyper = { version = "1.12", features = ["server", "http1"] }
 hyper-util = { version = "0.1.21", features = ["tokio"] }
@@ -134,6 +144,7 @@ portmapper = { package = "portmapper-plus", path = "deps/portmapper/portmapper",
 rand = "0.10"
 ring = "0.17.14"
 rolling-file = "0.2.0"
+scopeguard = "1.2.0"
 # Pinned forks, published by `release-sdk.yml` as quinn-plus (with
 # quinn-proto-plus and quinn-udp-plus) and rcgen-plus, under the crate names
 # the code imports. Bump a fork's version whenever its pinned source changes:

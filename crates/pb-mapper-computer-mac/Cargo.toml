@@ -12,6 +12,7 @@ publish = ["crates-io"]
 
 [target.'cfg(target_os = "macos")'.dependencies]
 pb-mapper-computer-backend.workspace = true
+pb-mapper-computer-elements.workspace = true
 pb-mapper-computer-proto.workspace = true
 block2.workspace = true
 dirs.workspace = true

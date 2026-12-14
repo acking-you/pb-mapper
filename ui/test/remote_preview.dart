@@ -143,7 +143,7 @@ Future<RemoteDesktop> viewPreviewComputer(
   await tester.pump(const Duration(milliseconds: 100));
   if (live) {
     api.desktop.viewerStatusValue = liveStatus(
-      controlling: controlAllowed,
+      controlling: false,
       controlAllowed: controlAllowed,
       stats: stats,
     );
@@ -151,6 +151,11 @@ Future<RemoteDesktop> viewPreviewComputer(
     api.desktop.emitJpeg(png, generation: 1, frameId: 1);
   }
   await decodePreviewPicture(tester);
+  if (live && controlAllowed) {
+    // Permission on the host and the viewer choosing control are separate.
+    scope.remote.desktop.control(true);
+    await tester.pump(const Duration(milliseconds: 300));
+  }
   return scope.remote;
 }
 

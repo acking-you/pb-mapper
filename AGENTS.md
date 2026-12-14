@@ -74,8 +74,16 @@ done.
   controller is `pb-mapper-computer-agent` (its fallback chain) over
   `pb-mapper-computer-ocr`; above it `pb-mapper-computer-fleet` (the
   computers agents may use, each with its driver), then
-  `pb-mapper-computer-mcp` (the tools, and the MCP server). All of them sit
-  on `pb-mapper-computer-proto`, no I/O. The host
+  `pb-mapper-computer-mcp` (the tools and MCP server).
+  `pb-mapper-computer-elements` keeps the controller and native backends
+  on the same four-tree history. A backend retains its own handles on the
+  GUI thread. Keep this limit in sync with Android's `PhoneTree.KEPT`.
+  `pb-mapper-computer-steps` runs input sequences over the driver.
+  `pb-mapper-computer-actions` owns receipts and the local activity log.
+  Desktop and computer use share `pb-mapper-exchange` over the bounded
+  messages in `pb-mapper-exchange-proto`. Check the control grant before
+  admitting a participant and cancel the room when sharing stops.
+  Computer-use messages live in `pb-mapper-computer-proto`, with no I/O. The host
   side and the agent side never depend on each other outside tests; the
   service shares the desktop's identity under its own ALPN
   (`pb-mapper/computer/1`), and the agent's fallback is an ordinary desktop
@@ -189,6 +197,12 @@ done.
   workflows change together.
 
 ## Performance
+- Keep one owner for a bounded collection where possible. Review nested locks,
+  per-entry reference counts and repeated clones. Explain what must outlive
+  its owner, how stale handles expire and what happens at capacity.
+- On hot paths, prefer borrowed inputs and trait bounds for static dispatch.
+  Measure allocations, reads, writes and contention for changes to shared
+  data structures. Report trade-offs, including any increase in idle memory.
 - Zero cost by default: an unused feature must not add work, allocation or size
   to the relay path. Box rare, large enum variants carried by hot channels.
 - Do not copy, queue or spawn per packet on a data path; filter in place.
@@ -197,6 +211,15 @@ done.
   `docs/benchmarks/`. Never put an unmeasured figure in docs or images.
 
 ## Dependencies
+- Before building a data structure, codec, concurrency primitive or platform
+  adapter, check the workspace and established third-party libraries. Prefer
+  a maintained library that handles the hard part and fits our semantics.
+  Check its license, supported toolchains and targets, dependency cost and
+  failure behavior. Reuse an existing dependency when it fits.
+- Keep product policy here, including quotas, authorization and wire
+  compatibility. If a library cannot express a required invariant or a
+  measured performance constraint rules it out, explain the gap in the PR.
+  Use ordinary standard library operations directly when they suffice.
 - A direct dependency that needs a patch is a fork under `acking-you`, a
   submodule in `deps/` on the maintenance branch `deps/README.md` documents.
   Cargo takes it only as `path` + `version` in `[workspace.dependencies]`,

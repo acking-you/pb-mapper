@@ -27,6 +27,9 @@ pub use pb_mapper_computer_ocr as ocr;
 pub use pb_mapper_computer_sessions::{ApplicationState, PictureState, Recovery};
 
 pub use desktop::{DesktopLink, jpeg_size};
-pub use driver::{ActionReport, Driver, Gesture, Shot, Submitted, Target, Tier, Via};
+pub use driver::{
+    ActionReport, AgentConnector, AgentExchange, Driver, Gesture, Shot, Submitted, Target, Tier,
+    Via,
+};
 pub use ocr::{Match, TextBox};
 pub use remote::{CallError, Remote};

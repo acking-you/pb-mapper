@@ -25,6 +25,7 @@ import 'side_panel.dart';
 import 'touch_controls.dart';
 import 'touch_gestures.dart';
 import 'viewer_menus.dart';
+import '../exchange_panel.dart';
 import 'viewer_overlays.dart';
 import 'viewer_stage.dart';
 import 'virtual_mouse.dart';
@@ -240,6 +241,10 @@ class _TouchViewerState extends State<TouchViewer> {
     onDisplayMode: (target) =>
         (widget.onDisplayMode ?? _desktop.setDisplayMode)(target),
     onMaxFps: (fps) => (widget.onMaxFps ?? _desktop.setMaxFps)(fps),
+    onExchange: () {
+      _input.releaseAll();
+      unawaited(showExchange(context, _desktop.viewerExchange));
+    },
     onTypeText: _textInput.show,
     onBack: () => widget.onBack(),
     onGestureSheet: () => unawaited(_showGestures()),
@@ -460,6 +465,10 @@ class _TouchViewerState extends State<TouchViewer> {
                   session: _desktop.session,
                   stats: _desktop.stats,
                 ),
+              ExchangeIndicator(
+                store: _desktop.viewerExchange,
+                open: _actions.onExchange,
+              ),
             ],
           ),
         ),

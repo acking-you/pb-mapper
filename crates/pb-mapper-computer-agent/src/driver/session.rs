@@ -2,10 +2,11 @@
 //! opens when it needs the fallback, kept while calls use it, let go of
 //! when none has for a while, and closed for good with the driver.
 
-use super::Driver;
+use super::{AgentConnector, AgentExchange, Driver, Tier};
+use crate::actions::{Activity, ActivityLog, InProgress};
 use crate::desktop::DesktopLink;
 use crate::remote::{Remote, let_go};
-use pb_mapper_computer_proto::Failure;
+use pb_mapper_computer_proto::{Failure, FailureKind};
 use pb_mapper_computer_sessions::{
     Application, ApplicationState, LastPicture, PictureState, Recovery, Source, ms, unix_ms,
 };
@@ -15,6 +16,89 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 impl Driver {
+    pub fn activity(&self) -> Vec<Activity> {
+        self.inner
+            .activity
+            .get()
+            .map_or_else(Vec::new, |log| log.recent(self.caller))
+    }
+
+    pub fn record_tool(&self, name: &'static str) -> InProgress<&ActivityLog> {
+        self.inner
+            .activity
+            .get_or_init(Default::default)
+            .begin(self.caller, name)
+    }
+
+    /// HTTP response bodies finish independently of their request.
+    pub fn record_download(&self) -> InProgress<Arc<ActivityLog>> {
+        self.inner
+            .activity
+            .get_or_init(Default::default)
+            .begin_owned(self.caller, "receive_file")
+    }
+
+    /// One local sequence owns this driver's input until it finishes.
+    /// A person can still take over from the host or the viewer.
+    pub fn sequence(
+        &self,
+    ) -> Result<
+        (
+            tokio::sync::RwLockWriteGuard<'_, ()>,
+            tokio::sync::watch::Receiver<u64>,
+        ),
+        Failure,
+    > {
+        let stop = self.inner.stop_steps.subscribe();
+        let guard = self
+            .inner
+            .scripts
+            .try_write()
+            .map_err(|_| Failure::new(FailureKind::Busy, "another input is active"))?;
+        Ok((guard, stop))
+    }
+
+    pub fn single_input(&self) -> Result<tokio::sync::RwLockReadGuard<'_, ()>, Failure> {
+        self.inner
+            .scripts
+            .try_read()
+            .map_err(|_| Failure::new(FailureKind::Busy, "a sequence is active"))
+    }
+
+    pub fn interrupt_steps(&self) {
+        self.inner
+            .stop_steps
+            .send_modify(|generation| *generation = generation.wrapping_add(1));
+    }
+
+    pub fn exchange_tier(&self) -> Tier {
+        if self.inner.remote.is_some() && (!self.implied || !self.has_desktop()) {
+            Tier::Native
+        } else {
+            Tier::Desktop
+        }
+    }
+
+    /// A saved desktop is sufficient. Use the independent agent channel
+    /// when explicitly configured, never a merely inferred native identity.
+    pub fn exchange(&self) -> Result<AgentExchange, Failure> {
+        if self.closed() {
+            return Err(let_go());
+        }
+        self.check_grant()?;
+        let peer = self.inner.exchange.get_or_init(|| {
+            pb_mapper_exchange::Peer::new(AgentConnector {
+                machine: Arc::downgrade(&self.inner),
+                tier: self.exchange_tier(),
+            })
+        });
+        if self.closed() || self.inner.revoked.load(Ordering::Acquire) {
+            peer.close();
+            return Err(let_go());
+        }
+        Ok(pb_mapper_exchange::Endpoint::Remote(peer.clone()))
+    }
+
     /// A local read. In particular, this does not renew the idle lease.
     pub fn session_state(&self) -> pb_mapper_computer_sessions::SessionState {
         let mut snapshot = self.inner.sessions.snapshot();
@@ -271,17 +355,6 @@ impl Driver {
 
     /// Both paths as they stand, connecting the desktop if it is configured.
     pub async fn status(&self) -> serde_json::Value {
-        let native = match &self.inner.remote {
-            None => serde_json::json!({ "configured": false }),
-            Some(remote) => match self.info().await {
-                Ok(info) => {
-                    serde_json::json!({ "service": remote.invitation().service, "info": info })
-                }
-                Err(failure) => {
-                    serde_json::json!({ "service": remote.invitation().service, "error": failure.to_string() })
-                }
-            },
-        };
         let desktop = match &self.inner.desktop_invitation {
             None => serde_json::json!({ "configured": false }),
             Some(invitation) => match self.desktop().await {
@@ -290,6 +363,21 @@ impl Driver {
                 }
                 Err(failure) => {
                     serde_json::json!({ "service": invitation.service, "error": failure.to_string() })
+                }
+            },
+        };
+        let native = match &self.inner.remote {
+            _ if self.phone_screen_only() => serde_json::json!({
+                "configured": false, "reason":"separate_android_identity",
+                "next":"Use the Android AI agents invitation for native tools. Screen controls are independent."
+            }),
+            None => serde_json::json!({ "configured": false }),
+            Some(remote) => match self.info().await {
+                Ok(info) => {
+                    serde_json::json!({ "service": remote.invitation().service, "info": info })
+                }
+                Err(failure) => {
+                    serde_json::json!({ "service": remote.invitation().service, "error": failure.to_string() })
                 }
             },
         };
@@ -306,6 +394,10 @@ impl Driver {
         self.inner.sessions.native_control(None);
         self.inner.sessions.native_activity(None);
         self.inner.sessions.native_operators(None);
+        self.interrupt_steps();
+        if let Some(peer) = self.inner.exchange.get() {
+            peer.close();
+        }
         if let Some(remote) = &self.inner.remote {
             remote.close();
         }
