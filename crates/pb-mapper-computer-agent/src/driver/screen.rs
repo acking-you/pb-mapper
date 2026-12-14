@@ -79,7 +79,13 @@ impl Driver {
         }
     }
 
-    pub(super) fn capture(&self, id: Option<u32>) -> Result<(u32, Capture), Failure> {
+    // Select just what the next operation needs before releasing the state
+    // lock. Only OCR needs to retain a reference to the image bytes.
+    pub(super) fn with_capture<T>(
+        &self,
+        id: Option<u32>,
+        read: impl FnOnce(u32, &Capture) -> T,
+    ) -> Result<T, Failure> {
         self.check_grant()?;
         let state = self.state();
         let own = state
@@ -89,7 +95,7 @@ impl Driver {
             .find(|(kept, shot)| shot.caller == self.caller && id.is_none_or(|id| *kept == id));
         match own {
             Some((_, shot)) if shot.observed.elapsed() >= CAPTURE_LIFETIME => Err(stale()),
-            Some(pair) => Ok(pair.clone()),
+            Some((id, shot)) => Ok(read(*id, shot)),
             None if id.is_some() || state.needs_picture => Err(stale()),
             None => Err(Failure::invalid(
                 "take a screenshot first: x and y are pixels of a screenshot",
@@ -100,14 +106,13 @@ impl Driver {
     /// Resolve only a live capture owned by this caller, without reusing
     /// its image bytes or creating a new target for a stale observation.
     pub fn capture_size(&self, id: u32) -> Result<(u32, u32), Failure> {
-        let meta = self.capture(Some(id))?.1.meta;
-        Ok((meta.width, meta.height))
+        self.with_capture(Some(id), |_, shot| (shot.meta.width, shot.meta.height))
     }
 
     /// Identify the platform on the same connection as a capture. An old
     /// desktop without an OS capability cannot receive platform shortcuts.
     pub async fn capture_os(&self, id: u32) -> Result<Option<String>, Failure> {
-        match self.capture(Some(id))?.1.source {
+        match self.with_capture(Some(id), |_, shot| shot.source.clone())? {
             Source::Desktop { link, .. } => Ok(self
                 .live_desktop(&link)?
                 .viewer
@@ -136,7 +141,7 @@ impl Driver {
             return Err(Failure::invalid("expected keyboard input"));
         }
         action.validate()?;
-        match self.capture(Some(id))?.1.source {
+        match self.with_capture(Some(id), |_, shot| shot.source.clone())? {
             Source::Desktop { shown, link } => {
                 let link = self.live_desktop(&link)?;
                 match action {
@@ -295,8 +300,8 @@ impl Driver {
                 )
                 .await;
         }
-        let (id, record) = self.capture(capture)?;
-        let meta = record.meta;
+        let (id, meta, source) =
+            self.with_capture(capture, |id, shot| (id, shot.meta, shot.source.clone()))?;
         let inside = |(x, y): (f64, f64)| {
             if meta.holds(x, y) {
                 Ok(())
@@ -319,7 +324,7 @@ impl Driver {
                 }
             }
         }
-        match record.source {
+        match source {
             Source::Native {
                 target, session, ..
             } => {

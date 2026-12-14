@@ -158,7 +158,6 @@ impl ActionReport {
     }
 }
 
-#[derive(Clone)]
 struct Capture {
     caller: Caller,
     observed: Instant,
@@ -1006,10 +1005,10 @@ impl Driver {
         query: Option<String>,
         capture: Option<u32>,
     ) -> Result<(u32, Vec<TextBox>), Failure> {
-        let (id, record) = self.capture(capture)?;
-        let (width, height) = (record.meta.width, record.meta.height);
+        let (id, meta, bytes) =
+            self.with_capture(capture, |id, shot| (id, shot.meta, shot.bytes.clone()))?;
         let reading = tokio::task::spawn_blocking(move || {
-            ocr::recognize(&record.bytes, width, height, query.as_deref())
+            ocr::recognize(&bytes, meta.width, meta.height, query.as_deref())
         });
         // Vision finishes on the main dispatch queue, which an embedder must
         // serve; without it the read never ends.
