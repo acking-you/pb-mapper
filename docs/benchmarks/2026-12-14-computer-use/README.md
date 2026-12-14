@@ -103,3 +103,27 @@ The table reports the median of the three per-run means.
 The host returns a typed snapshot. Network calls reuse the header buffer
 and borrow request strings. The bytes allocated during remote file transfers
 remained similar. The loopback measurements do not predict internet throughput.
+
+## JavaScript upload memory, 2026-12-15
+
+On the same Apple M6 and macOS 27.0, a fresh client process sends a
+128 MiB zero-filled file with three trailing bytes to the synthetic desktop.
+The gateway runs separately, built with Rust 1.99.1 using
+`cargo build --release --locked -p pb-mapper --features computer-gateway --example computer_loopback`.
+Each client reads the file back and verifies the SHA-256 digest.
+
+The table shows the median of three alternating runs per implementation.
+Sample `process.memoryUsage().rss` every 5 ms during `sendFile` and subtract
+the reading just before the upload. The values are rounded to MiB. Sampling
+can miss brief peaks, and the runtime can reuse or retain heap pages.
+
+| Client | Original upload, MiB | Streamed upload, MiB |
+| --- | ---: | ---: |
+| Node.js 26.13.1 | 67 | 1 |
+| Bun 1.3.9 | 316 | 22 |
+| Bun 1.4.5 | 29 | 19 |
+
+Node reuses a 1 MiB buffer after each write callback. Bun pulls separate
+chunks from a Web stream because older implementations of `node:http`
+can retain chunks after the callback has run. These figures describe the
+client process only.

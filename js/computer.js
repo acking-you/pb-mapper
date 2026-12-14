@@ -8,6 +8,8 @@ const { createHash, randomInt, randomUUID } = require("node:crypto");
 const { open, unlink } = require("node:fs/promises");
 const { basename } = require("node:path");
 const chunk = 1024 * 1024;
+const sendRequest = process.versions.bun ? bunRequest : nodeRequest;
+const checkProxy = process.versions.bun && !Bun.semver?.satisfies(Bun.version, ">=1.4.5");
 const writes = new Set([
   "run_steps", "tap", "swipe", "nav", "shortcut",
   "send_file", "send_message", "share_clipboard", "open_ssh",
@@ -31,23 +33,73 @@ function segment(value) {
   return encodeURIComponent(value);
 }
 
-// Use a separate buffer for each write. Bun's node:http can retain a
-// view of the chunk beyond the write callback.
-// Progress refreshes the inactivity deadline, even for multi-gigabyte files.
-async function writeUpload(request, { source, digest, size }, deadline) {
+// On Node the write callback releases the buffer. Older Bun node:http
+// implementations enqueue it before the socket drains, so let Bun pull
+// independent chunks directly from a Web stream.
+async function readChunk({ source, digest, size }, offset, buffer) {
+  const { bytesRead } = await source.read(buffer, 0, Math.min(buffer.length, size - offset), offset);
+  if (!bytesRead) throw new ComputerError("changed", "The file changed during upload");
+  const data = buffer.subarray(0, bytesRead);
+  digest.update(data);
+  return data;
+}
+
+async function writeUpload(request, transfer, deadline) {
+  const buffer = Buffer.allocUnsafe(Math.min(chunk, transfer.size));
   let offset = 0;
-  while (offset < size && !request.destroyed) {
-    const buffer = Buffer.allocUnsafe(Math.min(chunk, size - offset));
-    const { bytesRead } = await source.read(buffer, 0, buffer.length, offset);
-    if (!bytesRead) throw new ComputerError("changed", "The file changed during upload");
-    const data = buffer.subarray(0, bytesRead);
-    digest.update(data);
+  while (offset < transfer.size && !request.destroyed) {
+    const data = await readChunk(transfer, offset, buffer);
     await new Promise((resolve, reject) =>
       request.write(data, (error) => error ? reject(error) : resolve()));
     deadline.refresh();
-    offset += bytesRead;
+    offset += data.length;
   }
   request.end();
+}
+
+function uploadStream(transfer, deadline) {
+  let offset = 0;
+  return new ReadableStream({
+    async pull(controller) {
+      if (offset === transfer.size) return controller.close();
+      const buffer = Buffer.allocUnsafe(Math.min(chunk, transfer.size - offset));
+      const data = await readChunk(transfer, offset, buffer);
+      offset += data.length;
+      controller.enqueue(data);
+      deadline.refresh();
+    },
+  });
+}
+
+function nodeRequest(options, body, transfer, deadline) {
+  return new Promise((resolve, reject) => {
+    const request = http.request({ ...options, agent: false });
+    request.once("error", reject);
+    request.once("response", (response) => {
+      resolve({ headers: response.headers, status: response.statusCode, body: response });
+    });
+    if (transfer?.source) {
+      writeUpload(request, transfer, deadline).catch((error) => request.destroy(error));
+    } else {
+      request.end(body);
+    }
+  });
+}
+
+async function bunRequest({ port, path, method, headers, signal }, body, transfer, deadline) {
+  // Older Bun runtimes ignore proxy:false. Refuse to route local requests
+  // through an environment proxy, without changing process-wide settings.
+  const env = process.env;
+  if (checkProxy &&
+      (env.http_proxy || env.HTTP_PROXY || env.all_proxy || env.ALL_PROXY) &&
+      !(env.no_proxy || env.NO_PROXY || "").split(",").some((host) => host === "127.0.0.1" || host === "*")) {
+    throw new ComputerError("proxy", "Set NO_PROXY=127.0.0.1 for this Bun process or upgrade Bun");
+  }
+  const response = await fetch("http://127.0.0.1:" + port + path, {
+    method, headers, signal, redirect: "error", proxy: false, keepalive: false,
+    body: transfer?.source ? uploadStream(transfer, deadline) : body,
+  });
+  return { headers: Object.fromEntries(response.headers), status: response.status, body: response.body };
 }
 
 async function readDownload(response, { output, id }, deadline) {
@@ -58,7 +110,7 @@ async function readDownload(response, { output, id }, deadline) {
   }
   let received = 0;
   const digest = createHash("sha256");
-  for await (const data of response) {
+  for await (const data of response.body) {
     deadline.refresh();
     received += data.length;
     if (received > file.size) throw new ComputerError("invalid_response", "Unexpected file size");
@@ -262,7 +314,7 @@ class ComputerClient {
 
   // No configurable origin, redirect following or request retries. A lost
   // response to a write leaves its outcome unknown.
-  #request(path, args, method = args === undefined ? "GET" : "POST", transfer) {
+  async #request(path, args, method = args === undefined ? "GET" : "POST", transfer) {
     const body = args === undefined ? undefined : Buffer.from(JSON.stringify(args));
     if (body && body.length > 16 << 20) {
       throw new RangeError("Gateway request exceeds 16 MiB");
@@ -275,7 +327,7 @@ class ComputerClient {
     }
     if (transfer?.source) {
       // Some Bun versions replace Content-Length with chunked framing
-      // when streaming through node:http. Retain the exact file size.
+      // when streaming a request body. Retain the exact file size.
       headers["content-length"] = transfer.size;
       headers["pb-mapper-file-size"] = transfer.size;
       headers["content-type"] = "application/octet-stream";
@@ -285,76 +337,55 @@ class ComputerClient {
       headers["content-type"] = "application/json";
       headers["content-length"] = body.length;
     }
-    return new Promise((resolve, reject) => {
-      const request = http.request({
-        hostname: "127.0.0.1",
-        port: this.#port,
-        agent: false,
-        path: "/v1" + path,
-        method,
-        headers,
-      });
-      const deadline = setTimeout(() => {
-        reject(new ComputerError("timeout", "Gateway response timed out"));
-        request.destroy();
-      }, this.#timeout);
-      const failed = () => reject(new ComputerError("transport", "Gateway connection failed"));
-      request.once("close", () => clearTimeout(deadline));
-      request.once("error", failed);
-      request.once("response", async (response) => {
-        try {
-          if (transfer?.output && response.statusCode === 200) {
-            resolve(await readDownload(response, transfer, deadline));
-            return;
-          }
-          let length = 0;
-          const parts = [];
-          for await (const chunk of response) {
-            length += chunk.length;
-            if (length > 32 << 20) {
-              throw new ComputerError("too_large", "Gateway response exceeds 32 MiB");
-            }
-            parts.push(chunk);
-          }
-          if (method === "DELETE" && response.statusCode === 204) {
-            resolve();
-            return;
-          }
-          const payload = JSON.parse(Buffer.concat(parts, length).toString("utf8"));
-          if (response.statusCode !== 200 || payload?.ok !== true) {
-            const error = new ComputerError(
-              payload?.error?.kind ?? "invalid_response",
-              payload?.error?.message ?? "Gateway rejected the request",
-              response.statusCode,
-            );
-            if (error.kind === "no_session" && this.#session === session) this.#session = undefined;
-            if (payload?.receipt) error.receipt = payload.receipt;
-            throw error;
-          }
-          if (path === "/sessions" && method === "POST") {
-            const id = response.headers["pb-mapper-session-id"];
-            if (typeof id !== "string" || !/^[A-Za-z0-9_-]{22}$/.test(id)) {
-              throw new ComputerError("invalid_response", "Missing gateway session ID");
-            }
-            this.#session = id;
-          }
-          resolve(payload);
-        } catch (error) {
-          reject(error instanceof ComputerError ? error :
-            new ComputerError("invalid_response", "Incomplete or invalid gateway response", response.statusCode));
-        } finally {
-          clearTimeout(deadline);
-        }
-      });
-      if (transfer?.source) {
-        writeUpload(request, transfer, deadline).catch((error) => {
-          reject(error);
-          request.destroy();
-        });
-      } else {
-        request.end(body);
+    const controller = new AbortController();
+    const deadline = setTimeout(() => controller.abort(), this.#timeout);
+    let response;
+    try {
+      response = await sendRequest({
+        hostname: "127.0.0.1", port: this.#port, path: "/v1" + path,
+        method, headers, signal: controller.signal,
+      }, body, transfer, deadline);
+      if (transfer?.output && response.status === 200) {
+        return await readDownload(response, transfer, deadline);
       }
-    });
+      if (method === "DELETE" && response.status === 204) return;
+      let length = 0;
+      const parts = [];
+      for await (const chunk of response.body) {
+        length += chunk.length;
+        if (length > 32 << 20) {
+          throw new ComputerError("too_large", "Gateway response exceeds 32 MiB");
+        }
+        parts.push(chunk);
+      }
+      const payload = JSON.parse(Buffer.concat(parts, length).toString("utf8"));
+      if (response.status !== 200 || payload?.ok !== true) {
+        const error = new ComputerError(
+          payload?.error?.kind ?? "invalid_response",
+          payload?.error?.message ?? "Gateway rejected the request",
+          response.status,
+        );
+        if (error.kind === "no_session" && this.#session === session) this.#session = undefined;
+        if (payload?.receipt) error.receipt = payload.receipt;
+        throw error;
+      }
+      if (path === "/sessions" && method === "POST") {
+        const id = response.headers["pb-mapper-session-id"];
+        if (typeof id !== "string" || !/^[A-Za-z0-9_-]{22}$/.test(id)) {
+          throw new ComputerError("invalid_response", "Missing gateway session ID");
+        }
+        this.#session = id;
+      }
+      return payload;
+    } catch (error) {
+      if (controller.signal.aborted) throw new ComputerError("timeout", "Gateway response timed out");
+      if (error instanceof ComputerError) throw error;
+      if (!response) throw new ComputerError("transport", "Gateway connection failed");
+      throw new ComputerError("invalid_response", "Incomplete or invalid gateway response", response.status);
+    } finally {
+      clearTimeout(deadline);
+      controller.abort();
+    }
   }
 }
 

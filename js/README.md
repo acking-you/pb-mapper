@@ -47,7 +47,10 @@ with `PB_MAPPER_SERVER`, `MSG_HEADER_KEY` and the comma-separated invitations
 in `PB_MAPPER_GATEWAY_COMPUTERS`. Keep secrets out of command arguments. The
 `pb-mapper/computer` entry point connects only to 127.0.0.1. It works
 independently of the native addon. Pass the gateway token as a secret.
-Owner invitations stay with the person operating the viewer.
+Owner invitations stay with the person operating the viewer. When running
+Bun before 1.4.5 with an HTTP proxy, include `127.0.0.1` in `NO_PROXY`.
+The client requests a [direct connection](https://bun.com/docs/runtime/networking/fetch#proxying-requests)
+and refuses to send through a proxy on older runtimes.
 
 ```ts
 import { ComputerClient } from "pb-mapper/computer";
