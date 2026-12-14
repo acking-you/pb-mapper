@@ -105,7 +105,17 @@ class PhoneEndToEndTest {
         await("accessibility service", 30_000) { PhoneAccessibilityService.connected }
         val intent = Intent(context, ProbeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         activity = instrumentation.startActivitySync(intent) as ProbeActivity
-        instrumentation.waitForIdleSync()
+        // After wake the main thread can be idle while Android still
+        // presents a black frame. Check the display independently before
+        // asking the application for its first picture.
+        await("visible probe window", 10_000) {
+            val screen = automation?.takeScreenshot() ?: return@await false
+            try {
+                red(topSample(screen))
+            } finally {
+                screen.recycle()
+            }
+        }
         note("set up")
     }
 
@@ -189,18 +199,19 @@ class PhoneEndToEndTest {
         assertTrue("the finger was lifted, not cancelled: $seen", MotionEvent.ACTION_CANCEL !in seen)
     }
 
+    private fun topSample(screen: Bitmap) = screen.getPixel(screen.width / 2, screen.height * 12 / 100)
+
+    private fun red(pixel: Int) = Color.red(pixel) > 170 && Color.green(pixel) < 90 && Color.blue(pixel) < 90
+
     /** The last picture the probe took shows [ProbeActivity] the right way up: red above, blue below. */
     private fun assertPictureOfTheProbe(): Bitmap {
         val bytes = PhoneProbe.picture()
         assertNotNull("a picture was taken", bytes)
         val picture = BitmapFactory.decodeByteArray(bytes, 0, bytes!!.size)
         assertNotNull("the picture decodes", picture)
-        val above = picture.getPixel(picture.width / 2, picture.height * 12 / 100)
+        val above = topSample(picture)
         val below = picture.getPixel(picture.width / 2, picture.height * 80 / 100)
-        assertTrue(
-            "red above: #${Integer.toHexString(above)}",
-            Color.red(above) > 170 && Color.green(above) < 90 && Color.blue(above) < 90,
-        )
+        assertTrue("red above: #${Integer.toHexString(above)}", red(above))
         assertTrue(
             "blue below: #${Integer.toHexString(below)}",
             Color.blue(below) > 170 && Color.red(below) < 90 && Color.green(below) < 90,
