@@ -10,7 +10,7 @@ same relay ([Remote desktop](#remote-desktop)).
 
 ```toml
 [dependencies]
-pb-mapper = "0.20"
+pb-mapper = "0.21"
 tokio = { version = "1", features = ["full"] }
 ```
 
@@ -390,7 +390,7 @@ uses this same loopback gateway. Keep the gateway token out of logs.
 ## Remote desktop
 
 ```toml
-pb-mapper = { version = "0.20", features = ["desktop"] }
+pb-mapper = { version = "0.21", features = ["desktop"] }
 ```
 
 The `desktop` feature exposes `pb_mapper::desktop`: a host shares a display,
