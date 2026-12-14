@@ -10,7 +10,7 @@ same relay ([Remote desktop](#remote-desktop)).
 
 ```toml
 [dependencies]
-pb-mapper = "0.20"
+pb-mapper = "0.21"
 tokio = { version = "1", features = ["full"] }
 ```
 
@@ -344,11 +344,16 @@ To alternate input, keep the owner viewer connected and use
 `desktop::access::Action::SharedStatus` to read the revision. Send
 `Share { seconds: 300 }` with that revision and a fresh command number.
 Switching turns stops the previous turn’s commands, background jobs
-and port forwards. Save work first. New writes wait for cleanup.
-Observe `ViewerStatus.access` and its optional `collaboration`. Owner
-input pauses the agent. After checking any partially entered input,
-use `Resume` and take a fresh screenshot. Renew an expired turn with
-`Share`. `HandOver` restores independent agent access and `TakeOver`
+and port forwards. Save work first. Owner input pauses the agent.
+Check any partially entered input before using `Resume`. Renew an
+expired turn with `Share`.
+
+An `Applied` receipt can arrive while the previous turn is releasing
+input. After `Share` or `Resume`, wait for `ViewerStatus.access` to show
+the receipt's revision with `collaboration.paused` unset and
+`collaboration.draining` false. Take a fresh screenshot before input.
+
+`HandOver` restores independent agent access and `TakeOver`
 revokes it. Only the owner invitation can authorize these commands.
 The agent can inspect `Driver::session_state().agent_control` passively.
 
@@ -390,7 +395,7 @@ uses this same loopback gateway. Keep the gateway token out of logs.
 ## Remote desktop
 
 ```toml
-pb-mapper = { version = "0.20", features = ["desktop"] }
+pb-mapper = { version = "0.21", features = ["desktop"] }
 ```
 
 The `desktop` feature exposes `pb_mapper::desktop`: a host shares a display,

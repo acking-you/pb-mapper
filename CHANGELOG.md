@@ -2,19 +2,21 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.21.0] - 2026-12-15
 
-- Desktop screenshots for agents wake as soon as a matching JPEG arrives. The host keeps its existing capture rate limit.
-- The Rust SDK offers `Viewer::input_state` for a quick check of control and frame freshness. Agent input uses the same checks without collecting playback statistics for each step.
-- On Android, switching from a smaller video stream to a full-screen screenshot now fills the picture instead of leaving black bands along the right and bottom edges.
-- On Android, pick multiple files with their original names, save a verified file directly to a folder or share it with another app. Each selected document is staged separately.
-- Android can receive clipboard text while you use another app. With sync on, send a copy back from the screen sharing notification or the Quick Settings tile. Your keyboard stays selected.
-- Local scripts can upload and download whole files with a single HTTP request in each direction. The gateway streams the bytes and checks SHA-256. Each upload has one action receipt. A failed or cancelled first write releases its upload quota immediately.
-- Scrolling with an explicit screenshot ID stays on that screenshot's connection, including when using the current pointer. Provide both coordinates or omit both.
+- Use the app's Workbench to compose actions on a screenshot, run the same tools as an agent, follow progress and stop a sequence. Copy a REST example for the selected device.
 - Agents can run short, ordered input sequences with one REST or MCP call, use directional swipes and Android navigation, and apply desktop shortcuts. Optional final screenshots and session-scoped receipts help check the outcome.
-- The app's Workbench lets you compose actions on a screenshot, run the same tools as an agent, follow live progress and stop a sequence. The REST example targets a device you select.
-- Hosts can enable Files & messages for a sharing session. Viewers, the Workbench and agents can exchange messages, arbitrary files with SHA-256 and plain clipboard text. Optional two-way clipboard sync preserves verification codes and whitespace. Computers can offer a one-use path to their existing SSH server.
+- Enable Files & messages for a sharing session. Send messages and files, verify SHA-256 on download and sync clipboard text, including verification codes and whitespace. Computers can offer a one-use connection to an existing SSH server.
+- Android can receive clipboard text while you use another app. With sync on, send a copy back from the screen sharing notification or the Quick Settings tile. Your keyboard stays selected.
+- On Android, pick multiple files with their original names, save a verified file directly to a folder or share it with another app. Each selected document is staged separately.
+- Local scripts can upload and download whole files with a single HTTP request in each direction. The gateway streams the bytes and checks SHA-256. Each upload has one action receipt. A failed or cancelled first write releases its upload quota immediately.
 - The Rust SDK exposes `computer::steps` and `computer::exchange`. The local Node.js and Bun client adds sequences, shared messages, clipboard text, streamed files and SSH.
+- The Rust SDK offers `Viewer::input_state` for a quick check of control and frame freshness. Agent input uses the same checks without collecting playback statistics for each step.
+- Agents receive desktop screenshots as soon as a matching JPEG arrives. The host keeps its existing capture rate limit.
+- On Android, switching from a smaller video stream to a full-screen screenshot now fills the picture instead of leaving black bands along the right and bottom edges.
+- Scrolling with an explicit screenshot ID stays on that screenshot's connection, including when using the current pointer. Provide both coordinates or omit both.
+
+[Remote control guide](https://github.com/acking-you/pb-mapper/blob/v0.21.0/docs/agent-remote-control.md) · [中文指南](https://github.com/acking-you/pb-mapper/blob/v0.21.0/docs/agent-remote-control.zh-CN.md)
 
 ## [0.20.0] - 2026-12-14
 

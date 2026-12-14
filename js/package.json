@@ -1,6 +1,6 @@
 {
   "name": "pb-mapper",
-  "version": "0.20.0",
+  "version": "0.21.0",
   "description": "Node-API client for pb-mapper: peer-to-peer tunnels to private TCP/UDP services with automatic relay fallback",
   "main": "index.js",
   "types": "index.d.ts",
@@ -67,10 +67,10 @@
     "@napi-rs/cli": "^3.3.0"
   },
   "optionalDependencies": {
-    "pb-mapper-darwin-arm64": "0.20.0",
-    "pb-mapper-darwin-x64": "0.20.0",
-    "pb-mapper-linux-arm64-gnu": "0.20.0",
-    "pb-mapper-linux-x64-gnu": "0.20.0"
+    "pb-mapper-darwin-arm64": "0.21.0",
+    "pb-mapper-darwin-x64": "0.21.0",
+    "pb-mapper-linux-arm64-gnu": "0.21.0",
+    "pb-mapper-linux-x64-gnu": "0.21.0"
   },
   "engines": {
     "node": ">= 18",

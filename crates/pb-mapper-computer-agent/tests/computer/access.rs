@@ -386,6 +386,16 @@ async fn shared_input_requires_a_new_turn_and_a_new_picture() {
         assert_eq!(receipt.outcome, Outcome::Applied, "{receipt:?}");
         receipt.access.revision
     };
+    // Applied advances the revision. Before sending input, also wait for
+    // the desktop thread to release the previous turn's held input.
+    let active = |revision| {
+        move |s: &pb_mapper_desktop_viewer::ViewerStatus| {
+            s.access
+                .filter(|a| a.revision == revision && a.controls())
+                .and_then(|a| a.collaboration)
+                .is_some_and(|c| c.paused.is_none() && !c.draining)
+        }
+    };
     let paused = |reason| {
         move |s: &pb_mapper_desktop_viewer::ViewerStatus| {
             s.access
@@ -423,15 +433,7 @@ async fn shared_input_requires_a_new_turn_and_a_new_picture() {
         viewer.resume();
         drop(changes.wait_for(|s| s.fresh).await.unwrap());
         let shared = manage(Manage::Share { seconds: 120 }, revision).await;
-        drop(
-            changes
-                .wait_for(|s| {
-                    s.access
-                        .is_some_and(|a| a.revision == shared && a.controls())
-                })
-                .await
-                .unwrap(),
-        );
+        drop(changes.wait_for(active(shared)).await.unwrap());
         viewer.request_control(true).unwrap();
         drop(
             changes
@@ -552,7 +554,8 @@ async fn shared_input_requires_a_new_turn_and_a_new_picture() {
             click(before.capture).await.unwrap_err().kind,
             FailureKind::ControlDenied
         );
-        manage(Manage::Resume, paused_at).await;
+        let resumed = manage(Manage::Resume, paused_at).await;
+        drop(changes.wait_for(active(resumed)).await.unwrap());
         assert_eq!(
             click(before.capture).await.unwrap_err().kind,
             FailureKind::Stale
@@ -575,7 +578,8 @@ async fn shared_input_requires_a_new_turn_and_a_new_picture() {
             .access
             .unwrap()
             .revision;
-        manage(Manage::Resume, focus).await;
+        let resumed = manage(Manage::Resume, focus).await;
+        drop(changes.wait_for(active(resumed)).await.unwrap());
         machine.seen.secure.store(true, Ordering::Release);
         assert_eq!(
             driver
@@ -601,7 +605,8 @@ async fn shared_input_requires_a_new_turn_and_a_new_picture() {
             .access
             .unwrap()
             .revision;
-        manage(Manage::Share { seconds: 120 }, expired).await;
+        let shared = manage(Manage::Share { seconds: 120 }, expired).await;
+        drop(changes.wait_for(active(shared)).await.unwrap());
         // Even with a fresh observation, the owner's departure below
         // must stop writes on both services.
         driver
