@@ -964,7 +964,9 @@ Nothing in the SDK crates knows it exists.
   - `remote.rs`: `Remote`, the pinned connections (one for the GUI, up to
     four for work), resend only what changes nothing; `desktop.rs`:
     `DesktopLink`, a JPEG viewer that presents every picture and sends the
-    desktop's input
+    desktop's input. A Tokio watch channel keeps only the latest JPEG.
+    The picture thread reports presentation before waking readers. They
+    check the frame's generation, request ID and arrival time before use.
   - `driver.rs` holds the fallback chain and caller handles.
     `driver/screen.rs` binds captures to the caller, connection and frame.
     In the fallback chain a computer service only a desktop invitation

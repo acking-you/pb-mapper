@@ -10,11 +10,10 @@ use pb_mapper_computer_proto::{Chord, Failure, FailureKind, KeyName, MouseButton
 use pb_mapper_desktop_proto::{
     Button, DesktopKind, Display, HostOs, Input, Invitation, Key, KeyframeReason, VideoCodec,
 };
-use pb_mapper_desktop_viewer::{
-    ConnectError, DesktopView, InputError, Pull, Viewer, ViewerState, ViewerStatus,
-};
-use std::sync::{Arc, Mutex, PoisonError};
+use pb_mapper_desktop_viewer::{ConnectError, DesktopView, InputError, Pull, Viewer, ViewerState};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::{sync::watch, time::timeout};
 
 /// Inputs the viewer takes in one call.
 const BATCH: usize = 16;
@@ -57,15 +56,11 @@ fn changed() -> Failure {
 /// A live desktop session used as the agent's fallback.
 pub struct DesktopLink {
     pub(crate) viewer: Arc<Viewer>,
-    latest: Arc<Mutex<Option<Frame>>>,
+    latest: watch::Receiver<Option<Frame>>,
     /// Serialize observation and input. The sole permitted change in
     /// generation is the one induced by our own first control request.
     /// It applies to all unexpired captures from that uninterrupted view.
     transition: tokio::sync::Mutex<Option<(u64, u64)>>,
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn connect_failure(error: ConnectError) -> Failure {
@@ -137,8 +132,7 @@ impl DesktopLink {
             .video_sink()
             .attach()
             .map_err(|e| Failure::failed(format!("cannot watch the remote desktop: {e}")))?;
-        let latest = Arc::new(Mutex::new(None));
-        let shared = Arc::clone(&latest);
+        let (publish, latest) = watch::channel(None);
         std::thread::Builder::new()
             .name("pb-mapper-computer-frames".into())
             .spawn(move || {
@@ -154,15 +148,19 @@ impl DesktopLink {
                                 && (1..=8192).contains(&height)
                                 && u64::from(width) * u64::from(height) <= 16_777_216
                             {
-                                *lock(&shared) = Some(Frame {
-                                    bytes: unit.bytes.clone(),
+                                let frame = Frame {
+                                    bytes: unit.bytes,
                                     width,
                                     height,
                                     at: Instant::now(),
                                     frame_id: unit.frame_id,
                                     generation: unit.generation,
-                                });
+                                };
+                                // A woken reader may submit input immediately.
                                 consumer.presented(unit.generation, unit.frame_id);
+                                if publish.send(Some(frame)).is_err() {
+                                    return;
+                                }
                             }
                         }
                         Pull::NeedCapacity(needed) => capacity = needed,
@@ -172,7 +170,7 @@ impl DesktopLink {
                 }
             })
             .map_err(|e| Failure::failed(format!("cannot start the picture thread: {e}")))?;
-        let link = Self {
+        let mut link = Self {
             viewer: Arc::new(viewer),
             latest,
             transition: tokio::sync::Mutex::new(None),
@@ -189,13 +187,18 @@ impl DesktopLink {
         // Legacy JPEG video starts without a request.
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(5)
-            && lock(&link.latest).is_none()
+            && link.latest.borrow().is_none()
             && matches!(
                 link.viewer.input_state().state,
                 ViewerState::Connecting | ViewerState::Streaming
             )
         {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            if matches!(
+                timeout(Duration::from_millis(20), link.latest.changed()).await,
+                Ok(Err(_))
+            ) {
+                break;
+            }
         }
         Ok(link)
     }
@@ -233,32 +236,38 @@ impl DesktopLink {
         if request.is_none() {
             self.viewer.request_keyframe(KeyframeReason::User);
         }
-        let shown = |frame: Frame, status: &ViewerStatus| {
-            let shown = Shown {
-                width: frame.width,
-                height: frame.height,
-                display: status.display.clone(),
-                desktop: status.desktop,
-                revision: status.access.map(|a| a.revision),
-                generation: status.generation,
-            };
-            (frame, shown)
-        };
+        let requested =
+            |frame: &Frame| frame.at >= asked && request.is_none_or(|id| frame.frame_id >= id);
+        let mut latest = self.latest.clone();
         loop {
-            let status = self.viewer.status();
             let waited = asked.elapsed();
-            // A picture of the current generation shows the display and
-            // desktop the status names: another of either starts a new one.
-            let current = lock(&self.latest)
-                .clone()
-                .filter(|frame| frame.generation == status.generation);
-            if let Some(frame) = &current
-                && frame.at >= asked
-                && request.is_none_or(|id| frame.frame_id >= id)
-            {
-                return Ok(shown(frame.clone(), &status));
+            // Only legacy video can reuse a recent picture if no new frame
+            // arrives. Never let it mask a stopped or unavailable screen.
+            let reuse = !fresh && request.is_none() && waited > Duration::from_millis(700);
+            let current = latest
+                .borrow_and_update()
+                .as_ref()
+                .filter(|f| requested(f) || (reuse && f.at.elapsed() < RECENT))
+                .cloned();
+            if let Some(frame) = current {
+                let status = self.viewer.status();
+                if status.generation == frame.generation
+                    && status.state != ViewerState::Stopped
+                    && (requested(&frame) || status.state == ViewerState::Streaming)
+                {
+                    let shown = Shown {
+                        width: frame.width,
+                        height: frame.height,
+                        display: status.display,
+                        desktop: status.desktop,
+                        revision: status.access.map(|a| a.revision),
+                        generation: status.generation,
+                    };
+                    return Ok((frame, shown));
+                }
             }
-            if status.state == ViewerState::Stopped {
+            let status = self.viewer.input_state();
+            if status.state == ViewerState::Stopped || latest.has_changed().is_err() {
                 if status.reason == Some(pb_mapper_desktop_viewer::ViewerReason::Revoked) {
                     return Err(Failure::new(
                         FailureKind::Revoked,
@@ -270,42 +279,31 @@ impl DesktopLink {
                     "the desktop session ended",
                 ));
             }
-            if waited > Duration::from_millis(700) {
-                // An older picture stands for the screen only while the
-                // session streams and it is recent: a capture that stopped
-                // (a lock screen, the secure desktop) must not be hidden
-                // behind the last picture before it.
-                if !fresh
-                    && request.is_none()
-                    && let Some(frame) = current
-                    && status.state == ViewerState::Streaming
-                    && frame.at.elapsed() < RECENT
-                {
-                    return Ok(shown(frame, &status));
-                }
-                if waited > Duration::from_secs(6)
-                    || status.state == ViewerState::CaptureUnavailable
-                {
-                    return Err(Failure::new(
-                        if status.reason
-                            == Some(pb_mapper_desktop_viewer::ViewerReason::StillUnsupported)
-                        {
-                            FailureKind::Unsupported
-                        } else if status.reason
-                            == Some(pb_mapper_desktop_viewer::ViewerReason::SecureDesktop)
-                        {
-                            FailureKind::SecureDesktop
-                        } else {
-                            FailureKind::Timeout
-                        },
-                        format!(
-                            "the remote desktop sent no current picture: {}",
-                            status.message
-                        ),
-                    ));
-                }
+            if waited > Duration::from_secs(6)
+                || (waited > Duration::from_millis(700)
+                    && status.state == ViewerState::CaptureUnavailable)
+            {
+                return Err(Failure::new(
+                    if status.reason
+                        == Some(pb_mapper_desktop_viewer::ViewerReason::StillUnsupported)
+                    {
+                        FailureKind::Unsupported
+                    } else if status.reason
+                        == Some(pb_mapper_desktop_viewer::ViewerReason::SecureDesktop)
+                    {
+                        FailureKind::SecureDesktop
+                    } else {
+                        FailureKind::Timeout
+                    },
+                    format!(
+                        "the remote desktop sent no current picture: {}",
+                        self.viewer.status().message
+                    ),
+                ));
             }
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            // A new frame wakes us immediately. A state change such as
+            // capture loss can arrive without a frame.
+            let _ = timeout(Duration::from_millis(25), latest.changed()).await;
         }
     }
 

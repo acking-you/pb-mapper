@@ -4,6 +4,7 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Desktop screenshots for agents wake as soon as a matching JPEG arrives. The host keeps its existing capture rate limit.
 - The Rust SDK offers `Viewer::input_state` for a quick check of control and frame freshness. Agent input uses the same checks without collecting playback statistics for each step.
 - On Android, switching from a smaller video stream to a full-screen screenshot now fills the picture instead of leaving black bands along the right and bottom edges.
 - On Android, pick multiple files with their original names, save a verified file directly to a folder or share it with another app. Each selected document is staged separately.
