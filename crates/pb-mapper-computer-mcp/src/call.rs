@@ -666,6 +666,9 @@ async fn execute(
             if args.dx == 0 && args.dy == 0 {
                 return Err(Failure::invalid("scroll needs dx or dy"));
             }
+            if args.x.is_some() != args.y.is_some() {
+                return Err(Failure::invalid("scroll takes both x and y or neither"));
+            }
             let at = args.x.zip(args.y);
             let report = driver
                 .gesture(

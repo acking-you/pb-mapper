@@ -67,7 +67,7 @@
 }
 ```
 
-将这段 JSON 发给 `POST /v1/computers/{id}/steps` 或 MCP `run_steps`。先做完整参数与平台检查，最多 32 步，显式等待合计最多 10 秒。执行器固定本次观察来源，依次下发。失败即停止，指出失败步骤与之前已完成的数量。等待只用于过渡动画。涉及支付、发送、删除等有后果的操作，在动作前留观察和人工确认点。没有任意代码、循环、递归脚本或自动重放。相同设备和调用会话在回执保留期间按 `action_id` 去重。访客不能借脚本扩大权限。
+将这段 JSON 发给 `POST /v1/computers/{id}/steps` 或 MCP `run_steps`。先做完整参数与平台检查，最多 32 步，显式等待合计最多 10 秒。所有步骤都沿用所选截图的连接，包括在当前指针位置滚动。执行期间的新截图不会改变操作目标。失败即停止，指出失败步骤与之前已完成的数量。等待只用于过渡动画。涉及支付、发送、删除等有后果的操作，在动作前留观察和人工确认点。没有任意代码、循环、递归脚本或自动重放。相同设备和调用会话在回执保留期间按 `action_id` 去重。访客不能借脚本扩大权限。
 
 ### 最短调用
 
@@ -113,7 +113,7 @@ printf '%s\n' "$dest"
 
 | 用途 | 可用操作 |
 | --- | --- |
-| 指针 | `tap(x,y,button?,count?)`、`move(x,y)`、`drag(from_x,from_y,to_x,to_y,button?)`、`scroll(dx?,dy?,x?,y?)` |
+| 指针 | `tap(x,y,button?,count?)`、`move(x,y)`、`drag(from_x,from_y,to_x,to_y,button?)`、`scroll(dx?,dy?,x?,y?)`。滚动时同时提供两个坐标，或同时省略以使用当前指针位置。 |
 | 手机 | `swipe(direction,x?,y?,distance?)` 支持 `up/down/left/right`，默认沿画面中间滑过一半。`nav(key)` 支持 `back/home/recents` |
 | 电脑 | `shortcut(key)` 支持 `copy/cut/paste/select_all/undo/redo/find/save/switch_window/new_tab/close_tab`。`keys(chord)` 支持 `primary+f` 等组合键 |
 | 连招 | `type(text)` 合计最多 8 KiB，`wait(ms)` 用于动画过渡。需要决定下一步时结束本组并观察新画面 |

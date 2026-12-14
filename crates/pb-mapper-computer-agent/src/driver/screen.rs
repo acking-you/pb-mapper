@@ -283,9 +283,11 @@ impl Driver {
         gesture: Gesture,
         capture: Option<u32>,
     ) -> Result<ActionReport, Failure> {
-        // A scroll where the pointer is has no pixels to keep: it takes
-        // whichever path works, whatever path took the last capture.
-        if let Gesture::Scroll { at: None, dx, dy } = gesture {
+        // A scroll at the pointer still belongs to an explicit capture.
+        // Only a standalone scroll without a capture may use the latest path.
+        if capture.is_none()
+            && let Gesture::Scroll { at: None, dx, dy } = gesture
+        {
             return self
                 .unanchored(
                     Action::Scroll { at: None, dx, dy },

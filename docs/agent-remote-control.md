@@ -67,7 +67,7 @@ Set the local gateway address and token once. A single request handles an ordina
 }
 ```
 
-Post this JSON to `/v1/computers/{id}/steps` or call MCP `run_steps`. Validate arguments and platform before executing, at most 32 steps with ten seconds of explicit waits in total. Bind the sequence to its observation source. Stop on the first failure and give the step and the number completed. Use waits for transitions. Leave an observation and human confirmation point before consequential actions such as purchases, sending or deletion. No arbitrary code, loops, nested scripts or automatic replay. Action IDs deduplicate within one device and caller session for the life of the receipt. A script cannot extend a grant.
+Post this JSON to `/v1/computers/{id}/steps` or call MCP `run_steps`. Validate arguments and platform before executing, at most 32 steps with ten seconds of explicit waits in total. Every step stays on the connection that produced the selected capture, even a scroll at the current pointer position. A newer picture cannot redirect the sequence. Stop on the first failure and give the step and the number completed. Use waits for transitions. Leave an observation and human confirmation point before consequential actions such as purchases, sending or deletion. No arbitrary code, loops, nested scripts or automatic replay. Action IDs deduplicate within one device and caller session for the life of the receipt. A script cannot extend a grant.
 
 ### Short invocation
 
@@ -113,7 +113,7 @@ printf '%s\n' "$dest"
 
 | Task | Operations |
 | --- | --- |
-| Pointer | `tap(x,y,button?,count?)`, `move(x,y)`, `drag(from_x,from_y,to_x,to_y,button?)`, `scroll(dx?,dy?,x?,y?)` |
+| Pointer | `tap(x,y,button?,count?)`, `move(x,y)`, `drag(from_x,from_y,to_x,to_y,button?)`, `scroll(dx?,dy?,x?,y?)`. Supply both coordinates or omit both to use the current pointer. |
 | Phone | `swipe(direction,x?,y?,distance?)` takes `up/down/left/right` and defaults to half a screen through the center. `nav(key)` takes `back/home/recents` |
 | Computer | `shortcut(key)` supports `copy/cut/paste/select_all/undo/redo/find/save/switch_window/new_tab/close_tab`. `keys(chord)` accepts combinations such as `primary+f` |
 | Sequence | `type(text)` takes up to 8 KiB in total. Use `wait(ms)` for transitions. End the sequence with a picture when the next step requires a decision |
