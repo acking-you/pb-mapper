@@ -272,3 +272,18 @@ means, in milliseconds per request.
 The host still coalesces requests for 12 ms and spaces capture batches
 by 250 ms. Waking the reader early saves time between batches. The test
 excludes real screen capture and internet latency.
+
+## Command pipes, 2026-12-15
+
+A temporary `shell_bench` example compared [the parent](https://github.com/acking-you/pb-mapper/commit/da078e3bd0484da68fffb1d5e2e9e56e90cc7c63) and the revised command runner in the same release binary. Apple M6, macOS 27.0 arm64, Rust 1.99.1, Tokio current-thread runtime. [Raw measurements](command-pipes.txt) contain seven pairs per workload, with the first implementation alternating after two warmups per implementation. Each cell is the median of the per-command means.
+
+| Workload | Version | Wall time, µs | Allocation calls | Bytes requested |
+| --- | --- | ---: | ---: | ---: |
+| Small | Before | 1,566 | 382 | 74,395 |
+| Small | Revised | 1,539 | 373 | 73,270 |
+| Full pipes | Before | 2,020 | 407 | 2,328,235 |
+| Full pipes | Revised | 2,054 | 383 | 2,216,171 |
+
+Run 60 sequential `Shell::Sh` requests per small sample with `printf ok; printf err >&2`. For full pipes, run 12 direct requests per sample. The child reads 2,097,166 bytes from stdin and uses two threads to write 1,048,583 bytes to stdout and 1,048,587 bytes to stderr. Each stream repeats a different ASCII letter. Keep 8,192 bytes per output and check the retained content, omitted counts and exit status each time.
+
+Count `System` allocations and reallocations in the parent process, including the cloned request, process setup and reply handling. Counts depend on the inherited environment. Bytes requested are cumulative, including the full new size of each reallocation. The child has its own allocator. Process startup and scheduling dominate these short runs. Both workloads used fewer allocations, and the full-pipe sample took slightly longer.

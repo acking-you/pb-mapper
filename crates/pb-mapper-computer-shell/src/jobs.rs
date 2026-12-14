@@ -3,13 +3,14 @@
 //! addressed by absolute offsets, so a reader that falls behind learns what
 //! it missed instead of reading it twice.
 
-use crate::exec::{Completion, DRAIN_AFTER_EXIT, Tree, command, lock, pump, spawn_failure};
+use crate::exec::{Stop, Tree, command, keep_tail, on_exit, spawn_failure, supervise};
+use parking_lot::Mutex;
 use pb_mapper_computer_proto::{
     Failure, FailureKind, JobInfo, JobOutputReply, JobOutputRequest, SpawnReply, SpawnRequest,
 };
 use std::collections::{BTreeMap, VecDeque};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// Jobs kept, running or finished.
 const MAX_JOBS: usize = 32;
@@ -26,14 +27,14 @@ pub struct Jobs {
 #[derive(Default)]
 struct Table {
     next: u32,
-    jobs: BTreeMap<u32, Job>,
+    jobs: BTreeMap<u32, Arc<Job>>,
 }
 
 struct Job {
     pid: Option<u32>,
     command: String,
-    shared: Arc<Mutex<Shared>>,
-    tree: Arc<Tree>,
+    shared: Mutex<Shared>,
+    tree: Tree,
 }
 
 struct Shared {
@@ -61,12 +62,7 @@ impl Ring {
         self.start + self.data.len() as u64
     }
     pub fn push(&mut self, bytes: &[u8]) {
-        self.data.extend(bytes);
-        let excess = self.data.len().saturating_sub(self.capacity);
-        if excess > 0 {
-            self.data.drain(..excess);
-            self.start += excess as u64;
-        }
+        self.start += keep_tail(&mut self.data, bytes, self.capacity);
     }
     /// Up to `max` bytes from `offset`, or from the oldest kept, cut at a
     /// character boundary: where they start, and them.
@@ -102,7 +98,7 @@ impl Ring {
 /// table kills them itself.
 impl Drop for Jobs {
     fn drop(&mut self) {
-        for job in lock(&self.table).jobs.values() {
+        for job in self.table.lock().jobs.values() {
             job.tree.kill();
         }
     }
@@ -121,13 +117,13 @@ impl Jobs {
         cancelled: impl Future<Output = ()> + Send + 'static,
         finished: impl FnOnce(bool, bool) + Send + 'static,
     ) -> Result<SpawnReply, Failure> {
-        let mut table = lock(&self.table);
+        let mut table = self.table.lock();
         if table.jobs.len() >= MAX_JOBS {
             // Forget the oldest finished job to make room.
             let finished = table
                 .jobs
                 .iter()
-                .find(|(_, job)| !lock(&job.shared).running)
+                .find(|(_, job)| !job.shared.lock().running)
                 .map(|(id, _)| *id);
             match finished {
                 Some(id) => {
@@ -150,81 +146,18 @@ impl Jobs {
         )?;
         command.stdin(Stdio::null());
         let mut child = command.spawn().map_err(spawn_failure)?;
-        let completion = Completion::new(finished);
+        let report = on_exit(finished);
         let pid = child.id();
         let tree = match Tree::adopt(&child) {
-            Ok(tree) => Arc::new(tree),
+            Ok(tree) => tree,
             Err(failure) => {
                 let _ = child.start_kill();
                 return Err(failure);
             }
         };
-        let shared = Arc::new(Mutex::new(Shared {
-            ring: Ring::new(RING),
-            running: true,
-            exit_code: None,
-        }));
-        let (out, err) = (child.stdout.take(), child.stderr.take());
-        let pumps = {
-            let shared = Arc::clone(&shared);
-            async move {
-                let into =
-                    |shared: Arc<Mutex<Shared>>| move |bytes: &[u8]| lock(&shared).ring.push(bytes);
-                let out = async {
-                    if let Some(out) = out {
-                        pump(out, into(Arc::clone(&shared))).await;
-                    }
-                };
-                let err = async {
-                    if let Some(err) = err {
-                        pump(err, into(Arc::clone(&shared))).await;
-                    }
-                };
-                tokio::join!(out, err);
-            }
-        };
-        let mut pumping = tokio::spawn(pumps);
-        {
-            let shared = Arc::clone(&shared);
-            let tree = Arc::clone(&tree);
-            tokio::spawn(async move {
-                let (status, cancelled) = tokio::select! {
-                    biased;
-                    result = child.wait() => (result, false),
-                    () = cancelled => {
-                        tree.kill();
-                        let _ = child.start_kill();
-                        (child.wait().await, true)
-                    }
-                };
-                // What is still in the pipes is read before the job says it
-                // ended; a straggler holding them dies with the tree.
-                if tokio::time::timeout(DRAIN_AFTER_EXIT, &mut pumping)
-                    .await
-                    .is_err()
-                {
-                    tree.kill();
-                    if tokio::time::timeout(DRAIN_AFTER_EXIT, &mut pumping)
-                        .await
-                        .is_err()
-                    {
-                        pumping.abort();
-                    }
-                }
-                // A job ends with its first process: what it left running
-                // goes with it, and its group is never signalled again.
-                let cleaned = tree.finish();
-                let mut shared = lock(&shared);
-                shared.running = false;
-                let confirmed = status.is_ok();
-                shared.exit_code = status.ok().and_then(|status| status.code());
-                drop(shared);
-                completion.report(cancelled, confirmed && cleaned);
-            });
-        }
         table.next += 1;
         let id = table.next;
-        let mut shown = request.command.clone();
+        let mut shown = request.command;
         if let Some(args) = &request.args {
             shown.push(' ');
             shown.push_str(&args.join(" "));
@@ -235,24 +168,45 @@ impl Jobs {
                 .nth(200)
                 .map_or(shown.len(), |(at, _)| at),
         );
-        table.jobs.insert(
-            id,
-            Job {
-                pid,
-                command: shown,
-                shared,
-                tree,
-            },
-        );
+        let job = Arc::new(Job {
+            pid,
+            command: shown,
+            shared: Mutex::new(Shared {
+                ring: Ring::new(RING),
+                running: true,
+                exit_code: None,
+            }),
+            tree,
+        });
+        table.jobs.insert(id, Arc::clone(&job));
+        tokio::spawn(async move {
+            let stop = async {
+                cancelled.await;
+                Stop::Cancelled
+            };
+            let into = |bytes: &[u8]| job.shared.lock().ring.push(bytes);
+            let outcome = supervise(child, &job.tree, stop, None, into, into).await;
+            {
+                let mut shared = job.shared.lock();
+                shared.running = false;
+                shared.exit_code = outcome
+                    .status
+                    .as_ref()
+                    .ok()
+                    .and_then(|status| status.code());
+            }
+            report(&outcome);
+        });
         Ok(SpawnReply { job: id, pid })
     }
 
     pub fn list(&self) -> Vec<JobInfo> {
-        lock(&self.table)
+        self.table
+            .lock()
             .jobs
             .iter()
             .map(|(id, job)| {
-                let shared = lock(&job.shared);
+                let shared = job.shared.lock();
                 JobInfo {
                     job: *id,
                     pid: job.pid,
@@ -266,26 +220,27 @@ impl Jobs {
     }
 
     pub fn output(&self, request: &JobOutputRequest) -> Result<JobOutputReply, Failure> {
-        let table = lock(&self.table);
+        let table = self.table.lock();
         let job = table
             .jobs
             .get(&request.job)
             .ok_or_else(|| Failure::not_found(format!("no job {}", request.job)))?;
-        let shared = lock(&job.shared);
+        let shared = job.shared.lock();
         let max = request.max_bytes.unwrap_or(DEFAULT_READ).clamp(1, MAX_READ) as usize;
         let (offset, bytes) = shared.ring.read(request.offset, max, shared.running);
         Ok(JobOutputReply {
             job: request.job,
             offset,
             next: offset + bytes.len() as u64,
-            data: String::from_utf8_lossy(&bytes).into_owned(),
+            data: String::from_utf8(bytes)
+                .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()),
             running: shared.running,
             exit_code: shared.exit_code,
         })
     }
 
     pub fn kill(&self, id: u32) -> Result<(), Failure> {
-        let table = lock(&self.table);
+        let table = self.table.lock();
         let job = table
             .jobs
             .get(&id)

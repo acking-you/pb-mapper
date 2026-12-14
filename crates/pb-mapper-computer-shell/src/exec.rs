@@ -11,12 +11,12 @@ use pb_mapper_computer_proto::{
     MAX_EXEC_TIMEOUT_MS, MAX_OUTPUT, Shell,
 };
 use std::collections::{BTreeMap, VecDeque};
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::process::Command;
+use tokio::process::{Child, Command};
 
 pub(crate) use crate::process::Tree;
 
@@ -130,8 +130,19 @@ fn cmd(_: &str) -> Result<Command, Failure> {
     ))
 }
 
+/// Discard bytes before extending the queue so a full output buffer
+/// never grows just to accommodate the next read.
+pub(crate) fn keep_tail(queue: &mut VecDeque<u8>, bytes: &[u8], limit: usize) -> u64 {
+    let skip = bytes.len().saturating_sub(limit);
+    let bytes = &bytes[skip..];
+    let evict = queue.len().saturating_sub(limit - bytes.len());
+    queue.drain(..evict);
+    queue.extend(bytes);
+    (skip + evict) as u64
+}
+
 /// The start and the end of a stream, at most `limit` bytes in all.
-pub(crate) struct Capture {
+struct Capture {
     head_limit: usize,
     tail_limit: usize,
     head: Vec<u8>,
@@ -158,12 +169,7 @@ impl Capture {
             self.head.extend_from_slice(first);
             bytes = rest;
         }
-        self.tail.extend(bytes);
-        let excess = self.tail.len().saturating_sub(self.tail_limit);
-        if excess > 0 {
-            self.tail.drain(..excess);
-            self.dropped += excess as u64;
-        }
+        self.dropped += keep_tail(&mut self.tail, bytes, self.tail_limit);
     }
 
     /// The text kept, with a marker where the middle went, and how many
@@ -171,49 +177,114 @@ impl Capture {
     /// decode as one; otherwise each end keeps whole characters. Control
     /// characters but tab and line breaks show as U+FFFD, which no encoding
     /// of the reply widens past three bytes.
-    pub fn finish(self) -> (String, u64) {
-        let (front, back) = self.tail.as_slices();
-        if self.dropped == 0 {
-            let whole = [self.head.as_slice(), front, back].concat();
-            return (printable(&whole), 0);
-        }
+    pub fn finish(mut self) -> (String, u64) {
         let mut head = self.head;
+        let tail = self.tail.make_contiguous();
+        let mut text = String::new();
+        if self.dropped == 0 {
+            head.extend_from_slice(tail);
+            append_printable(&mut text, &head);
+            return (text, 0);
+        }
         if let Err(error) = std::str::from_utf8(&head)
             && error.error_len().is_none()
         {
             head.truncate(error.valid_up_to());
         }
-        let tail = [front, back].concat();
         // Continuation bytes of a character the cut began.
         let skip = tail
             .iter()
             .take(3)
             .take_while(|&&b| b & 0xc0 == 0x80)
             .count();
-        let mut text = printable(&head);
-        text.push_str(&format!("\n…[{} bytes omitted]…\n", self.dropped));
-        text.push_str(&printable(tail.get(skip..).unwrap_or_default()));
+        append_printable(&mut text, &head);
+        let _ = write!(text, "\n…[{} bytes omitted]…\n", self.dropped);
+        append_printable(&mut text, &tail[skip..]);
         (text, self.dropped)
     }
 }
 
 /// `bytes` as text a reply can carry: invalid UTF-8 and control characters
 /// but tab and line breaks become U+FFFD.
-fn printable(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes)
-        .chars()
-        .map(|c| {
-            if c.is_control() && !matches!(c, '\n' | '\r' | '\t') {
-                '\u{fffd}'
-            } else {
-                c
-            }
-        })
-        .collect()
+fn append_printable(text: &mut String, bytes: &[u8]) {
+    let clean = String::from_utf8_lossy(bytes);
+    text.reserve(clean.len());
+    text.extend(clean.chars().map(|c| {
+        if c.is_control() && !matches!(c, '\n' | '\r' | '\t') {
+            '\u{fffd}'
+        } else {
+            c
+        }
+    }));
 }
 
-/// Read `stream` to its end into `into`.
-pub(crate) async fn pump(mut stream: impl AsyncRead + Unpin, mut sink: impl FnMut(&[u8])) {
+pub(crate) enum Stop {
+    Timeout,
+    Cancelled,
+}
+
+pub(crate) struct Outcome {
+    pub status: std::io::Result<std::process::ExitStatus>,
+    stop: Option<Stop>,
+    cleaned: bool,
+}
+
+/// Both kinds of command use the same lifetime for the child and its
+/// pipes. Borrowed sinks stay on this task, including during cancellation.
+pub(crate) async fn supervise(
+    mut child: Child,
+    tree: &Tree,
+    stop: impl Future<Output = Stop>,
+    input: Option<String>,
+    stdout: impl FnMut(&[u8]),
+    stderr: impl FnMut(&[u8]),
+) -> Outcome {
+    let (stdin, out, err) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+    let (status, stop) = {
+        let pipes = async move {
+            let write = async move {
+                if let (Some(text), Some(mut stdin)) = (input, stdin) {
+                    let _ = stdin.write_all(text.as_bytes()).await;
+                }
+            };
+            tokio::join!(write, pump(out, stdout), pump(err, stderr));
+        };
+        let wait = async {
+            tokio::select! {
+                biased;
+                status = child.wait() => (status, None),
+                reason = stop => {
+                    tree.kill();
+                    let _ = child.start_kill();
+                    (child.wait().await, Some(reason))
+                }
+            }
+        };
+        tokio::pin!(wait, pipes);
+        // Pipes may close before the child exits, or a descendant may
+        // keep them open after it exits. Never poll a completed future.
+        tokio::select! {
+            biased;
+            result = &mut wait => {
+                if tokio::time::timeout(DRAIN_AFTER_EXIT, &mut pipes).await.is_err() {
+                    tree.kill();
+                    let _ = tokio::time::timeout(DRAIN_AFTER_EXIT, &mut pipes).await;
+                }
+                result
+            }
+            () = &mut pipes => wait.await,
+        }
+    };
+    Outcome {
+        status,
+        stop,
+        cleaned: tree.finish().await,
+    }
+}
+
+/// Read the stream to its end, retaining only what the sink needs.
+async fn pump(stream: Option<impl AsyncRead + Unpin>, mut sink: impl FnMut(&[u8])) {
+    let Some(mut stream) = stream else { return };
     let mut buffer = vec![0u8; 16 * 1024];
     loop {
         match stream.read(&mut buffer).await {
@@ -236,27 +307,15 @@ pub async fn exec(request: ExecRequest) -> Result<ExecReply, Failure> {
     exec_until(request, std::future::pending(), |_, _| {}).await
 }
 
-/// Created only after spawn succeeds. A failed adoption, an early return
-/// or a dropped task cannot silently signal that cleanup was confirmed.
-pub(crate) struct Completion<F: FnOnce(bool, bool)>(Option<F>);
-
-impl<F: FnOnce(bool, bool)> Completion<F> {
-    pub(crate) fn new(report: F) -> Self {
-        Self(Some(report))
-    }
-
-    pub(crate) fn report(mut self, cancelled: bool, confirmed: bool) {
-        if let Some(report) = self.0.take() {
-            report(cancelled, confirmed);
-        }
-    }
-}
-
-impl<F: FnOnce(bool, bool)> Drop for Completion<F> {
-    fn drop(&mut self) {
-        if let Some(report) = self.0.take() {
-            report(false, false);
-        }
+/// Arm the completion callback only after spawn. Dropping a task or
+/// failing to adopt the child must leave the cleanup unconfirmed.
+pub(crate) fn on_exit(finished: impl FnOnce(bool, bool)) -> impl FnOnce(&Outcome) {
+    let pending = scopeguard::guard(finished, |report| report(false, false));
+    move |outcome| {
+        scopeguard::ScopeGuard::into_inner(pending)(
+            matches!(outcome.stop, Some(Stop::Cancelled)),
+            outcome.status.is_ok() && outcome.cleaned,
+        );
     }
 }
 
@@ -291,7 +350,7 @@ pub async fn exec_until(
     });
     let started = Instant::now();
     let mut child = command.spawn().map_err(spawn_failure)?;
-    let completion = Completion::new(finished);
+    let report = on_exit(finished);
     let tree = match Tree::adopt(&child) {
         Ok(tree) => tree,
         Err(failure) => {
@@ -299,74 +358,36 @@ pub async fn exec_until(
             return Err(failure);
         }
     };
-    if let (Some(text), Some(mut stdin)) = (request.stdin, child.stdin.take()) {
-        tokio::spawn(async move {
-            let _ = stdin.write_all(text.as_bytes()).await;
-        });
-    }
-    let stdout = Arc::new(Mutex::new(Capture::new(limit)));
-    let stderr = Arc::new(Mutex::new(Capture::new(limit)));
-    let readers = {
-        let (out, err) = (child.stdout.take(), child.stderr.take());
-        let (stdout, stderr) = (Arc::clone(&stdout), Arc::clone(&stderr));
-        async move {
-            let out = async {
-                if let Some(out) = out {
-                    pump(out, |bytes| lock(&stdout).push(bytes)).await;
-                }
-            };
-            let err = async {
-                if let Some(err) = err {
-                    pump(err, |bytes| lock(&stderr).push(bytes)).await;
-                }
-            };
-            tokio::join!(out, err);
+    let mut stdout = Capture::new(limit);
+    let mut stderr = Capture::new(limit);
+    let stop = async {
+        tokio::select! {
+            biased;
+            () = cancelled => Stop::Cancelled,
+            () = tokio::time::sleep(timeout) => Stop::Timeout,
         }
     };
-    // The readers run beside the child: a child that fills a pipe waits for
-    // it to be read before it can exit. Dropping the set aborts them.
-    let mut reading = tokio::task::JoinSet::new();
-    reading.spawn(readers);
-    let (status, timed_out, interrupted) = tokio::select! {
-        biased;
-        status = child.wait() => (
-            Some(status.map_err(|e| Failure::failed(format!("cannot confirm process exit: {e}")))?),
-            false,
-            false,
-        ),
-        () = cancelled => (None, true, true),
-        () = tokio::time::sleep(timeout) => (None, true, false),
-    };
-    if timed_out {
-        tree.kill();
-        // The child itself too, whatever became of its tree.
-        let _ = child.start_kill();
-        child
-            .wait()
-            .await
-            .map_err(|e| Failure::failed(format!("cannot confirm process exit: {e}")))?;
-    }
-    if tokio::time::timeout(DRAIN_AFTER_EXIT, reading.join_next())
-        .await
-        .is_err()
-    {
-        // A grandchild still holds the pipes: it dies with the tree, which
-        // closes them.
-        tree.kill();
-        let _ = tokio::time::timeout(DRAIN_AFTER_EXIT, reading.join_next()).await;
-    }
-    if !tree.finish() {
+    let outcome = supervise(
+        child,
+        &tree,
+        stop,
+        request.stdin,
+        |bytes| stdout.push(bytes),
+        |bytes| stderr.push(bytes),
+    )
+    .await;
+    report(&outcome);
+    let status = outcome
+        .status
+        .map_err(|e| Failure::failed(format!("cannot confirm process exit: {e}")))?;
+    if !outcome.cleaned {
         return Err(Failure::failed("could not confirm command cleanup"));
     }
-    completion.report(interrupted, true);
-    let take = |capture: Arc<Mutex<Capture>>| {
-        let capture = std::mem::replace(&mut *lock(&capture), Capture::new(0));
-        capture.finish()
-    };
-    let (stdout, stdout_dropped) = take(stdout);
-    let (stderr, stderr_dropped) = take(stderr);
+    let timed_out = outcome.stop.is_some();
+    let (stdout, stdout_dropped) = stdout.finish();
+    let (stderr, stderr_dropped) = stderr.finish();
     Ok(ExecReply {
-        exit_code: status.and_then(|status| status.code()),
+        exit_code: if timed_out { None } else { status.code() },
         timed_out,
         stdout,
         stderr,
@@ -374,10 +395,6 @@ pub async fn exec_until(
         stderr_dropped,
         duration_ms: started.elapsed().as_millis() as u64,
     })
-}
-
-pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(all(test, unix))]
