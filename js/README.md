@@ -199,8 +199,11 @@ never stores or replays the issued invitation.
 A paired agent can also read `(await agent.sessionState(id)).agent_control`.
 Its optional `collaboration` records `paused`, `draining` and
 `remaining_secs` at the observation time. Allow for `age_ms` when
-showing a countdown. If paused, wait for the owner to resume, then
-take a new picture. The local gateway cannot authorize an owner action.
+showing a countdown. If paused, wait for the owner to resume. After
+`share` or `resume`, the owner's `status()` can still show `draining`
+while earlier inputs are released. Wait for that revision to be active
+with no pause and `draining` false, then take a fresh picture before input.
+The local gateway cannot authorize an owner action.
 
 The default port is 47391. Set `port` for a different local gateway and
 `timeoutMs` for commands that need more than the default 90 seconds.

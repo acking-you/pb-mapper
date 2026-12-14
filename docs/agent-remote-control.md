@@ -69,6 +69,8 @@ Set the local gateway address and token once. A single request handles an ordina
 
 Post this JSON to `/v1/computers/{id}/steps` or call MCP `run_steps`. Validate arguments and platform before executing, at most 32 steps with ten seconds of explicit waits in total. Every step stays on the connection that produced the selected capture, even a scroll at the current pointer position. A newer picture cannot redirect the sequence. Stop on the first failure and give the step and the number completed. Use waits for transitions. Leave an observation and human confirmation point before consequential actions such as purchases, sending or deletion. No arbitrary code, loops, nested scripts or automatic replay. Action IDs deduplicate within one device and caller session for the life of the receipt. A script cannot extend a grant.
 
+During supervised control, `Share` or `Resume` can succeed while the previous turn is still releasing input. On the owner side, wait for the receipt's `revision` with no `collaboration.paused` reason and `collaboration.draining` set to `false`. Have the agent take a new screenshot before sending input. Earlier captures belong to the previous turn.
+
 ### Short invocation
 
 Turn on Agent access and provide the token to the local process in `PB_MAPPER_GATEWAY_TOKEN`. Use the address shown in the app if you changed the port.
