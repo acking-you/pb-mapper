@@ -15,6 +15,7 @@ pb-mapper-computer-proto.workspace = true
 base64.workspace = true
 dirs.workspace = true
 parking_lot.workspace = true
+scopeguard.workspace = true
 tokio.workspace = true
 
 [target.'cfg(unix)'.dependencies]

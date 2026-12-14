@@ -3507,6 +3507,7 @@ dependencies = [
  "nix",
  "parking_lot",
  "pb-mapper-computer-proto",
+ "scopeguard",
  "tokio",
  "windows 0.62.2",
 ]

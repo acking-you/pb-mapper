@@ -13,10 +13,9 @@ use pb_mapper_computer_proto::{
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::process::Command;
+use tokio::process::{Child, Command};
 
 pub(crate) use crate::process::Tree;
 
@@ -212,8 +211,73 @@ fn printable(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// Read `stream` to its end into `into`.
-pub(crate) async fn pump(mut stream: impl AsyncRead + Unpin, mut sink: impl FnMut(&[u8])) {
+pub(crate) enum Stop {
+    Timeout,
+    Cancelled,
+}
+
+pub(crate) struct Outcome {
+    pub status: std::io::Result<std::process::ExitStatus>,
+    stop: Option<Stop>,
+    cleaned: bool,
+}
+
+/// Both kinds of command use the same lifetime for the child and its
+/// pipes. Borrowed sinks stay on this task, including during cancellation.
+pub(crate) async fn supervise(
+    mut child: Child,
+    tree: &Tree,
+    stop: impl Future<Output = Stop>,
+    input: Option<String>,
+    stdout: impl FnMut(&[u8]),
+    stderr: impl FnMut(&[u8]),
+) -> Outcome {
+    let (stdin, out, err) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+    let (status, stop) = {
+        let pipes = async move {
+            let write = async move {
+                if let (Some(text), Some(mut stdin)) = (input, stdin) {
+                    let _ = stdin.write_all(text.as_bytes()).await;
+                }
+            };
+            tokio::join!(write, pump(out, stdout), pump(err, stderr));
+        };
+        let wait = async {
+            tokio::select! {
+                biased;
+                status = child.wait() => (status, None),
+                reason = stop => {
+                    tree.kill();
+                    let _ = child.start_kill();
+                    (child.wait().await, Some(reason))
+                }
+            }
+        };
+        tokio::pin!(wait, pipes);
+        // Pipes may close before the child exits, or a descendant may
+        // keep them open after it exits. Never poll a completed future.
+        tokio::select! {
+            biased;
+            result = &mut wait => {
+                if tokio::time::timeout(DRAIN_AFTER_EXIT, &mut pipes).await.is_err() {
+                    tree.kill();
+                    let _ = tokio::time::timeout(DRAIN_AFTER_EXIT, &mut pipes).await;
+                }
+                result
+            }
+            () = &mut pipes => wait.await,
+        }
+    };
+    Outcome {
+        status,
+        stop,
+        cleaned: tree.finish().await,
+    }
+}
+
+/// Read the stream to its end, retaining only what the sink needs.
+async fn pump(stream: Option<impl AsyncRead + Unpin>, mut sink: impl FnMut(&[u8])) {
+    let Some(mut stream) = stream else { return };
     let mut buffer = vec![0u8; 16 * 1024];
     loop {
         match stream.read(&mut buffer).await {
@@ -236,27 +300,15 @@ pub async fn exec(request: ExecRequest) -> Result<ExecReply, Failure> {
     exec_until(request, std::future::pending(), |_, _| {}).await
 }
 
-/// Created only after spawn succeeds. A failed adoption, an early return
-/// or a dropped task cannot silently signal that cleanup was confirmed.
-pub(crate) struct Completion<F: FnOnce(bool, bool)>(Option<F>);
-
-impl<F: FnOnce(bool, bool)> Completion<F> {
-    pub(crate) fn new(report: F) -> Self {
-        Self(Some(report))
-    }
-
-    pub(crate) fn report(mut self, cancelled: bool, confirmed: bool) {
-        if let Some(report) = self.0.take() {
-            report(cancelled, confirmed);
-        }
-    }
-}
-
-impl<F: FnOnce(bool, bool)> Drop for Completion<F> {
-    fn drop(&mut self) {
-        if let Some(report) = self.0.take() {
-            report(false, false);
-        }
+/// Arm the completion callback only after spawn. Dropping a task or
+/// failing to adopt the child must leave the cleanup unconfirmed.
+pub(crate) fn on_exit(finished: impl FnOnce(bool, bool)) -> impl FnOnce(&Outcome) {
+    let pending = scopeguard::guard(finished, |report| report(false, false));
+    move |outcome| {
+        scopeguard::ScopeGuard::into_inner(pending)(
+            matches!(outcome.stop, Some(Stop::Cancelled)),
+            outcome.status.is_ok() && outcome.cleaned,
+        );
     }
 }
 
@@ -291,7 +343,7 @@ pub async fn exec_until(
     });
     let started = Instant::now();
     let mut child = command.spawn().map_err(spawn_failure)?;
-    let completion = Completion::new(finished);
+    let report = on_exit(finished);
     let tree = match Tree::adopt(&child) {
         Ok(tree) => tree,
         Err(failure) => {
@@ -299,74 +351,36 @@ pub async fn exec_until(
             return Err(failure);
         }
     };
-    if let (Some(text), Some(mut stdin)) = (request.stdin, child.stdin.take()) {
-        tokio::spawn(async move {
-            let _ = stdin.write_all(text.as_bytes()).await;
-        });
-    }
-    let stdout = Arc::new(Mutex::new(Capture::new(limit)));
-    let stderr = Arc::new(Mutex::new(Capture::new(limit)));
-    let readers = {
-        let (out, err) = (child.stdout.take(), child.stderr.take());
-        let (stdout, stderr) = (Arc::clone(&stdout), Arc::clone(&stderr));
-        async move {
-            let out = async {
-                if let Some(out) = out {
-                    pump(out, |bytes| lock(&stdout).push(bytes)).await;
-                }
-            };
-            let err = async {
-                if let Some(err) = err {
-                    pump(err, |bytes| lock(&stderr).push(bytes)).await;
-                }
-            };
-            tokio::join!(out, err);
+    let mut stdout = Capture::new(limit);
+    let mut stderr = Capture::new(limit);
+    let stop = async {
+        tokio::select! {
+            biased;
+            () = cancelled => Stop::Cancelled,
+            () = tokio::time::sleep(timeout) => Stop::Timeout,
         }
     };
-    // The readers run beside the child: a child that fills a pipe waits for
-    // it to be read before it can exit. Dropping the set aborts them.
-    let mut reading = tokio::task::JoinSet::new();
-    reading.spawn(readers);
-    let (status, timed_out, interrupted) = tokio::select! {
-        biased;
-        status = child.wait() => (
-            Some(status.map_err(|e| Failure::failed(format!("cannot confirm process exit: {e}")))?),
-            false,
-            false,
-        ),
-        () = cancelled => (None, true, true),
-        () = tokio::time::sleep(timeout) => (None, true, false),
-    };
-    if timed_out {
-        tree.kill();
-        // The child itself too, whatever became of its tree.
-        let _ = child.start_kill();
-        child
-            .wait()
-            .await
-            .map_err(|e| Failure::failed(format!("cannot confirm process exit: {e}")))?;
-    }
-    if tokio::time::timeout(DRAIN_AFTER_EXIT, reading.join_next())
-        .await
-        .is_err()
-    {
-        // A grandchild still holds the pipes: it dies with the tree, which
-        // closes them.
-        tree.kill();
-        let _ = tokio::time::timeout(DRAIN_AFTER_EXIT, reading.join_next()).await;
-    }
-    if !tree.finish().await {
+    let outcome = supervise(
+        child,
+        &tree,
+        stop,
+        request.stdin,
+        |bytes| stdout.push(bytes),
+        |bytes| stderr.push(bytes),
+    )
+    .await;
+    report(&outcome);
+    let status = outcome
+        .status
+        .map_err(|e| Failure::failed(format!("cannot confirm process exit: {e}")))?;
+    if !outcome.cleaned {
         return Err(Failure::failed("could not confirm command cleanup"));
     }
-    completion.report(interrupted, true);
-    let take = |capture: Arc<Mutex<Capture>>| {
-        let capture = std::mem::replace(&mut *lock(&capture), Capture::new(0));
-        capture.finish()
-    };
-    let (stdout, stdout_dropped) = take(stdout);
-    let (stderr, stderr_dropped) = take(stderr);
+    let timed_out = outcome.stop.is_some();
+    let (stdout, stdout_dropped) = stdout.finish();
+    let (stderr, stderr_dropped) = stderr.finish();
     Ok(ExecReply {
-        exit_code: status.and_then(|status| status.code()),
+        exit_code: if timed_out { None } else { status.code() },
         timed_out,
         stdout,
         stderr,
@@ -374,10 +388,6 @@ pub async fn exec_until(
         stderr_dropped,
         duration_ms: started.elapsed().as_millis() as u64,
     })
-}
-
-pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(all(test, unix))]
