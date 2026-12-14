@@ -361,6 +361,9 @@ impl Viewer {
                 .map_err(|failure| ConnectError::Transport(failure.into()))?
             {
                 Some(HostMessage::Accepted { capabilities, .. }) if capabilities == requested => {}
+                Some(HostMessage::Rejected {
+                    reason: RejectReason::Busy,
+                }) => return Err(ConnectError::Busy),
                 Some(HostMessage::Rejected { .. }) => return Err(ConnectError::Denied),
                 _ => return Err(ConnectError::VersionMismatch),
             }
@@ -393,6 +396,7 @@ impl Viewer {
                     ConnectError::Denied | ConnectError::VersionMismatch => {
                         Error::Refused(Refusal::Disabled)
                     }
+                    ConnectError::Busy => Error::Refused(Refusal::Busy),
                     ConnectError::Transport(e) => Error::Io(e),
                     ConnectError::IdentityChanged => Error::Refused(Refusal::IdentityChanged),
                     _ => Error::Protocol,

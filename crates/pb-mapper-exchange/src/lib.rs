@@ -7,7 +7,7 @@ mod transfer;
 
 pub use pb_mapper_exchange_proto::*;
 pub use peer::{Peer, Pipe, Stream};
-pub use room::{Room, Slot};
+pub use room::{Admission, Room, Slot};
 pub use ssh::Tunnel;
 pub use transfer::Download;
 

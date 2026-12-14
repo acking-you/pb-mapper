@@ -560,6 +560,10 @@ async fn serve(
                             Failure::new(FailureKind::Disabled, "exchange is disabled on the host");
                         return send(&mut stream, id, Reply::error(&failure)).await;
                     };
+                    let Some(channel) = room.try_admit(pb_mapper_exchange::Sender::Agent) else {
+                        let failure = Failure::new(FailureKind::Busy, "exchange is full");
+                        return send(&mut stream, id, Reply::error(&failure)).await;
+                    };
                     return tokio::select! {
                         biased;
                         () = revoked(permit) => Ok(()),
@@ -567,7 +571,7 @@ async fn serve(
                         result = async {
                             let ready = Reply::ok(&Empty {}).map_err(|e| e.to_string())?;
                             send(&mut stream, id, ready).await?;
-                            room.serve(&mut stream, pb_mapper_exchange::Sender::Agent)
+                            channel.serve(&mut stream)
                                 .await
                                 .map_err(|e| e.to_string())
                         } => result,

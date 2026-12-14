@@ -728,6 +728,10 @@ impl Acceptor {
             } else {
                 None
             };
+            let Some(channel) = room.try_admit(sender) else {
+                send_rejected(stream, RejectReason::Busy).await;
+                return None;
+            };
             let accepted = HostMessage::Accepted {
                 codec: VideoCodec::Jpeg,
                 limits,
@@ -748,7 +752,7 @@ impl Acceptor {
                 () = room.cancelled() => {},
                 () = async {
                     if wire::write_message(&mut stream, &accepted, None).await.is_ok() {
-                        let _ = room.serve(&mut stream, sender).await;
+                        let _ = channel.serve(&mut stream).await;
                     }
                 } => {},
             }

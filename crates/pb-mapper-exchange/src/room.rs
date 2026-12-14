@@ -9,7 +9,7 @@ use std::{
 use tokio::{
     fs,
     io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
-    sync::{Mutex, Semaphore},
+    sync::{Mutex, Semaphore, SemaphorePermit},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -68,6 +68,25 @@ impl State {
     fn prune(&mut self) {
         self.entries
             .retain(|e| e.writing.is_none() || e.last.elapsed() < Duration::from_secs(300));
+    }
+}
+
+/// A connection slot held from the acceptance reply through the last
+/// request or SSH byte. Dropping it releases the slot, including on cancel.
+pub struct Admission<'a> {
+    room: &'a Room,
+    sender: Sender,
+    _permit: SemaphorePermit<'a>,
+}
+
+impl Admission<'_> {
+    /// Cancel the future if the control grant or turn expires.
+    pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(self, stream: &mut S) -> Result<()> {
+        tokio::select! {
+            biased;
+            () = self.room.cancelled() => Ok(()),
+            result = self.room.requests(stream, self.sender) => result,
+        }
     }
 }
 
@@ -315,19 +334,14 @@ impl Room {
         Ok((response, Bytes::new()))
     }
 
-    /// Call only after authenticating a control grant. The caller must
-    /// also cancel this future when its grant or control turn expires.
-    pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
-        &self,
-        stream: &mut S,
-        sender: Sender,
-    ) -> Result<()> {
-        let _permit = self.capacity.try_acquire().map_err(|_| Refusal::Busy)?;
-        tokio::select! {
-            biased;
-            () = self.cancelled() => Ok(()),
-            result = self.requests(stream, sender) => result,
-        }
+    /// Reserve after authenticating and before accepting the upgrade.
+    /// A full room must reject the request before a write can be sent.
+    pub fn try_admit(&self, sender: Sender) -> Option<Admission<'_>> {
+        Some(Admission {
+            room: self,
+            sender,
+            _permit: self.capacity.try_acquire().ok()?,
+        })
     }
 
     async fn requests<S: AsyncRead + AsyncWrite + Unpin>(
