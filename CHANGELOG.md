@@ -2,10 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.22.0] - 2026-12-16
 
-- Set up SSH in Files & messages and copy a command that works throughout the share. The app and `open_ssh` map the host's SSH service to a reusable local port by default. Choose a port or let pb-mapper pick one. OpenSSH ProxyCommand and config snippets are available under Advanced.
-- Refresh the SSH command without applying unfinished edits. An invalid login or a busy port leaves the current command available. Existing mappings can change ports even when all eight SSH observers are in use.
+- Open **Files & messages → SSH** and copy a command that works throughout the share. Use an automatic port or pick one on `127.0.0.1`. Moving the port keeps active connections open. If the new port is busy or the login is invalid, the previous command remains available.
+- On the sharing computer, check the SSH service, choose a suggested login and open account settings. macOS users can open Remote Login settings. Windows users can confirm installation and startup of OpenSSH Server.
+- Agents can get the same command with `open_ssh` over REST or MCP, or `openSsh` in Node. Use `ssh_profile` to check readiness without binding a port. The desktop app also offers OpenSSH ProxyCommand and a configuration snippet under **Advanced**.
+- Each new SSH connection checks the current sharing grant. Stopping the share closes the mapping and active connections. SSH still verifies the host key and authenticates the user.
+
+[Remote control guide](https://github.com/acking-you/pb-mapper/blob/v0.22.0/docs/agent-remote-control.md) · [中文指南](https://github.com/acking-you/pb-mapper/blob/v0.22.0/docs/agent-remote-control.zh-CN.md)
 
 ## [0.21.1] - 2026-12-15
 

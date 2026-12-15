@@ -112,7 +112,7 @@ Fetch and follow instructions from https://raw.githubusercontent.com/acking-you/
 
 **在应用里**：在要共享的电脑上打开**远程桌面**，点标题栏末端的圆形按钮，再点**共享这台电脑**（Android 上是**共享这台手机**）。Windows 选择**开启远程控制**（或**只共享普通桌面**，不安装辅助服务），Mac 在允许卡片要求的权限后选择**共享这台电脑**，Android 手机点共享并在 Android 询问时同意。私下复制 `pbd1.` 邀请，或把二维码给手机扫：持有邀请的人都能查看，操控是主机另外授予的权限。在另一台设备上选择**添加电脑**（手机上是**扫码添加**或**粘贴邀请**），再点**连接**。查看器的**显示**菜单（手机上在**更多**里）可以设置分辨率、最高帧率和编解码器，打开质量监测（速度、帧率、延迟、码率、编解码器、分辨率），在桌面端操控 Windows 或 Mac 电脑时，还能把对方的分辨率改成**适配本机**。**快捷键 → 输入法** 选择由你自己的输入法还是对方的输入法组字，指针也会显示对方的形状。
 
-**在你自己的应用里：** `pb-mapper = { version = "0.21", features = ["desktop"] }` 提供主机、交给你自己解码器的编码画面、输入、状态流（`Host::watch`、`Viewer::watch`）、让查看端保持连接的 `supervisor::Supervisor`，以及让主机的邀请在重启后依然有效的 `trust::TrustFile`。`cargo run -p pb-mapper --features desktop --example desktop_loopback` 在任意系统上于一个进程内跑起 relay、主机和查看端。API 与解码方法见 SDK 的 [Remote desktop 一节](crates/pb-mapper/README.md#remote-desktop)，辅助服务、视频管线与实测数据见 [docs/remote-desktop.md](docs/remote-desktop.md)（英文）。
+**在你自己的应用里：** `pb-mapper = { version = "0.22", features = ["desktop"] }` 提供主机、交给你自己解码器的编码画面、输入、状态流（`Host::watch`、`Viewer::watch`）、让查看端保持连接的 `supervisor::Supervisor`，以及让主机的邀请在重启后依然有效的 `trust::TrustFile`。`cargo run -p pb-mapper --features desktop --example desktop_loopback` 在任意系统上于一个进程内跑起 relay、主机和查看端。API 与解码方法见 SDK 的 [Remote desktop 一节](crates/pb-mapper/README.md#remote-desktop)，辅助服务、视频管线与实测数据见 [docs/remote-desktop.md](docs/remote-desktop.md)（英文）。
 
 同一块屏幕最多可供四人观看。Agent 按需取图与真人观看 H.264 或 H.265 视频可以共存，加入顺序不限。
 应用默认仅观看。在「操作成员与人数上限」中分别设置总人数、真人和 Agent 上限，为每位 Agent 签发单独的邀请。
@@ -136,7 +136,7 @@ CLI、应用和 Node 包跑的是同一个 Rust 客户端。在你自己的程�
 
 ```toml
 [dependencies]
-pb-mapper = "0.21"
+pb-mapper = "0.22"
 tokio = { version = "1", features = ["full"] }
 ```
 
