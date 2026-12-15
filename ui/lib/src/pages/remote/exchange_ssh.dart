@@ -263,8 +263,9 @@ class _SshConnectionPanelState extends State<SshConnectionPanel> {
 
   String get _currentLogin => _mapping?['login'] as String? ?? '';
   String get _currentPort => _mapping?['port']?.toString() ?? '';
-  bool get _dirty =>
-      _login.text.trim() != _currentLogin || _port.text != _currentPort;
+  String get _name => _login.text.trim();
+  bool get _dirty => _name != _currentLogin || _port.text != _currentPort;
+  bool get _invalidLogin => _name.isNotEmpty && !OpenSsh.validLogin(_name);
   int? get _requestedPort => int.tryParse(_port.text);
   bool get _invalidPort {
     final port = _requestedPort;
@@ -304,10 +305,15 @@ class _SshConnectionPanelState extends State<SshConnectionPanel> {
     _login.text = _currentLogin;
     _port.text = _currentPort;
     _bindError = null;
+    _advanced = null;
   }
 
-  Future<void> _check() async {
-    if (_loading || _invalidPort) return;
+  Future<void> _check({bool apply = false}) async {
+    if (_loading || (apply && (_invalidPort || _invalidLogin))) return;
+    // Refresh follows the live mapping. Only Apply (or Enter) may change
+    // the port or login. Leave any unsubmitted field alone on refresh.
+    final editingLogin = _name != _currentLogin;
+    final editingPort = _port.text != _currentPort;
     if (_client != true && !Platform.isAndroid && !Platform.isIOS) {
       unawaited(
         OpenSsh.hasClient().then((found) {
@@ -321,21 +327,20 @@ class _SshConnectionPanelState extends State<SshConnectionPanel> {
       _bindError = null;
       _advanced = null;
     });
-    final value = _login.text.trim();
-    final login = value == _currentLogin
-        ? widget.store.sshLogin
-        : (value.isEmpty ? null : value);
     try {
-      // Omit the port on refresh so a change made by the agent is picked
-      // up instead of silently replacing it with the old value.
       final reply = await widget.store.connectSsh(
-        login: login,
-        localPort: _port.text == _currentPort ? null : _requestedPort,
+        login: apply && editingLogin
+            ? (_name.isEmpty ? null : _name)
+            : widget.store.sshLogin,
+        localPort: apply && editingPort ? _requestedPort : null,
       );
       if (!mounted || reply == null) return;
       _listening = reply['listening'] != false;
       _mapping = _listening! ? reply : null;
-      if (_mapping != null) _restore();
+      if (_mapping != null) {
+        if (apply || !editingLogin) _login.text = _currentLogin;
+        if (apply || !editingPort) _port.text = _currentPort;
+      }
     } on DesktopCallException catch (e) {
       if (e.code == 'ADDRESS_IN_USE' || e.code == 'INVALID_ADDRESS') {
         _bindError = e.code;
@@ -362,7 +367,9 @@ class _SshConnectionPanelState extends State<SshConnectionPanel> {
   Widget build(BuildContext context) {
     final l = context.l10n;
     final mobile = Platform.isAndroid || Platform.isIOS;
-    final error = _invalidPort
+    final error = _invalidLogin
+        ? l.sshLoginInvalid
+        : _invalidPort
         ? l.sshPortInvalid
         : switch (_bindError) {
             'ADDRESS_IN_USE' => l.sshPortBusy,
@@ -409,7 +416,9 @@ class _SshConnectionPanelState extends State<SshConnectionPanel> {
                     child: Text(l.cancel),
                   ),
                 FilledButton(
-                  onPressed: _loading || _invalidPort ? null : _check,
+                  onPressed: _loading || _invalidLogin || _invalidPort
+                      ? null
+                      : () => _check(apply: true),
                   child: Text(l.sshApply),
                 ),
               ],
@@ -430,7 +439,7 @@ class _SshConnectionPanelState extends State<SshConnectionPanel> {
               style: Theme.of(context).textTheme.bodySmall,
             ),
           ],
-          if (!mobile && !_loading)
+          if (!mobile && !_loading && !_invalidLogin)
             ExpansionTile(
               key: ValueKey(_login.text),
               tilePadding: EdgeInsets.zero,
@@ -441,9 +450,8 @@ class _SshConnectionPanelState extends State<SshConnectionPanel> {
               ),
               title: Text(l.sshAdvanced),
               onExpansionChanged: (expanded) => setState(() {
-                final login = _login.text.trim();
                 _advanced = expanded
-                    ? widget.store.checkSsh(login: login.isEmpty ? null : login)
+                    ? widget.store.checkSsh(login: _name.isEmpty ? null : _name)
                     : null;
               }),
               children: [
@@ -465,7 +473,7 @@ class _SshConnectionPanelState extends State<SshConnectionPanel> {
       enabled: !_loading,
       autocorrect: false,
       enableSuggestions: false,
-      onSubmitted: (_) => _check(),
+      onSubmitted: (_) => _check(apply: true),
       onChanged: (_) => setState(() => _advanced = null),
       decoration: InputDecoration(
         labelText: l.sshLogin,
@@ -480,7 +488,7 @@ class _SshConnectionPanelState extends State<SshConnectionPanel> {
       enabled: !_loading,
       keyboardType: TextInputType.number,
       inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-      onSubmitted: (_) => _check(),
+      onSubmitted: (_) => _check(apply: true),
       onChanged: (_) => setState(() => _bindError = null),
       decoration: InputDecoration(
         labelText: l.sshLocalPort,

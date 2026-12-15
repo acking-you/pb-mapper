@@ -10,6 +10,7 @@ description = "A temporary exchange for pb-mapper controllers and agents"
 publish = ["crates-io"]
 
 [dependencies]
+pb-mapper-core.workspace = true
 pb-mapper-exchange-proto.workspace = true
 pb-mapper-desktop-transport.workspace = true
 pb-mapper-client = { workspace = true, features = ["p2p"] }

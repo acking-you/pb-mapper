@@ -1257,6 +1257,7 @@
   "sshLoginHelp": "已授权的控制端可看到此用户名。实际登录权限由系统决定，新账户需要设置密码或配置公钥。",
   "sshAccounts": "添加或管理系统账户",
   "sshLogin": "对方电脑的 SSH 用户名",
+  "sshLoginInvalid": "用户名可含字母、数字、空格和 _ . @ -，不能以 - 开头，最多 128 字节。",
   "sshLoginHint": "使用 OpenSSH 默认账户",
   "sshLocalPort": "本地端口",
   "sshPortAuto": "自动选择",

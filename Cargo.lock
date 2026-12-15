@@ -3829,6 +3829,7 @@ dependencies = [
  "data-encoding",
  "parking_lot",
  "pb-mapper-client",
+ "pb-mapper-core",
  "pb-mapper-desktop-transport",
  "pb-mapper-exchange-proto",
  "ring",

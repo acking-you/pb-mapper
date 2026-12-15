@@ -1471,6 +1471,7 @@
   "sshLoginHelp": "This name is shown to authorized controllers. The system still decides who can sign in. New users need a password or an authorized key.",
   "sshAccounts": "Add or manage system users",
   "sshLogin": "SSH login on the other computer",
+  "sshLoginInvalid": "Use letters, numbers, spaces, underscores, dots, @ or hyphens. Keep the login within 128 bytes and avoid a leading hyphen.",
   "sshLoginHint": "Use the OpenSSH default",
   "sshLocalPort": "Local port",
   "sshPortAuto": "Automatic",

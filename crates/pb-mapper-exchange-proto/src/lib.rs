@@ -155,16 +155,19 @@ pub enum Request<S = String> {
     },
     Ssh,
     /// Only on a pipe which echoed the session on a full List response.
-    /// A second echo on the SshInfo reply keeps this pipe open until
-    /// sharing or authorization ends. The controller may send a single
-    /// 0x00 byte per keepalive. No further request or reply follows.
-    SshInfo,
+    /// Request a watch only when creating a mapping. A second echo on
+    /// the reply then keeps this pipe open until the grant ends. Only
+    /// single-byte 0x00 keepalives follow on an accepted watch.
+    SshInfo {
+        #[serde(default)]
+        watch: bool,
+    },
 }
 
 impl<S: AsRef<str>> Request<S> {
     pub fn valid(&self, len: usize) -> bool {
         match self {
-            Self::List { .. } | Self::Ssh | Self::SshInfo => len == 0,
+            Self::List { .. } | Self::Ssh | Self::SshInfo { .. } => len == 0,
             Self::Message => (1..=MAX_MESSAGE).contains(&len),
             Self::Clipboard => len <= MAX_CLIPBOARD,
             Self::Put(upload) => upload.valid(len),

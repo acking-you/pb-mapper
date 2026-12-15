@@ -1,12 +1,13 @@
 //! Expose one already running SSH service. The protocol has no address or
 //! port argument. End-to-end SSH authentication is still the user's.
 use super::*;
+use pb_mapper_core::timeout::RetryBackoff;
 use ring::digest::{SHA256, digest};
 use std::{net::Ipv4Addr, num::NonZeroU16, sync::Weak};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional},
     net::{TcpListener, TcpStream},
-    sync::{Semaphore, mpsc, oneshot},
+    sync::{Semaphore, SemaphorePermit, mpsc, oneshot},
     task::JoinSet,
 };
 use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
@@ -42,20 +43,33 @@ impl Access {
         }
     }
 
-    pub(super) async fn observe<S: AsyncRead + AsyncWrite + Unpin>(
+    pub(super) async fn info<S: AsyncRead + AsyncWrite + Unpin>(
         &self,
         channel: &mut Channel<S>,
         session: &str,
+        watch: bool,
+        request: SemaphorePermit<'_>,
     ) -> Result<()> {
-        let Ok(_permit) = self.observers.try_acquire() else {
-            return channel.refuse(Refusal::Busy).await;
+        // A profile or rebind is an ordinary bounded request. It must
+        // succeed even when all observers belong to live mappings.
+        let _permit = if watch {
+            let Ok(observer) = self.observers.try_acquire() else {
+                return channel.refuse(Refusal::Busy).await;
+            };
+            drop(request);
+            observer
+        } else {
+            request
         };
+        let listening = listening().await;
         let response = Response::SshInfo {
-            listening: listening().await,
+            listening,
             login: self.login.read().clone(),
         };
-        // The owner, room and grant cancellation paths all drop this
-        // connection. A profile-only caller closes its end immediately.
+        if !watch || !listening {
+            return channel.write(response, &[], None).await;
+        }
+        // The owner, room and grant cancellation paths all drop this pipe.
         channel.write(response, &[], Some(session)).await?;
         while let Ok(0) = channel.stream.read_u8().await {}
         Ok(())
@@ -170,6 +184,19 @@ impl LocalPort {
     }
 }
 
+// A temporary shortage of file descriptors must not terminate working
+// SSH sessions. The caller can cancel the wait on rebind or revocation.
+async fn accept(listener: &TcpListener) -> TcpStream {
+    let mut backoff = RetryBackoff::default();
+    loop {
+        match listener.accept().await {
+            Ok((stream, _)) => return stream,
+            Err(e) if e.kind() == io::ErrorKind::ConnectionAborted => continue,
+            Err(_) => tokio::time::sleep(backoff.next_delay()).await,
+        }
+    }
+}
+
 /// One accept loop for this sharing session. Changing the listening port
 /// does not drop established streams. Losing the grant drops them all.
 async fn serve<F, T>(
@@ -195,13 +222,10 @@ async fn serve<F, T>(
                 None => return,
             },
             _ = streams.join_next(), if !streams.is_empty() => {},
-            connection = listener.accept() => match connection {
-                Ok((local, _)) if streams.len() < MAX_STREAMS => {
+            local = accept(&listener) => {
+                if streams.len() < MAX_STREAMS {
                     streams.spawn(connect(local));
                 }
-                Ok(_) => {} // The local client can try again after a stream closes.
-                Err(e) if e.kind() == io::ErrorKind::ConnectionAborted => {}
-                Err(_) => return,
             }
         }
     }
@@ -274,6 +298,18 @@ impl Pipe {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Inspection<'a> {
+    Profile,
+    Map { live_session: Option<&'a str> },
+}
+
+impl Inspection<'_> {
+    fn needs_watch(self, id: &str) -> bool {
+        matches!(self, Self::Map { live_session } if live_session != Some(id))
+    }
+}
+
 impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
     async fn upgrade_ssh(&mut self, session: Option<&str>) -> Result<()> {
         match self.request(&Request::Ssh, &[], session).await?.0 {
@@ -286,6 +322,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
         &mut self,
         fingerprint: String,
         session: Option<&str>,
+        inspection: Inspection<'_>,
     ) -> Result<(SshProfile, Option<u64>)> {
         let (Response::Snapshot, data, echo) = self
             .request_with_session(&Request::List { since: None }, &[], session)
@@ -303,8 +340,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
         }
         let mut poll_since = Some(snapshot.revision);
         let (listening, login) = if echo.is_some() {
+            let watch = inspection.needs_watch(&id);
             let (reply, _, observed) = self
-                .request_with_session(&Request::SshInfo, &[], Some(&id))
+                .request_with_session(&Request::SshInfo { watch }, &[], Some(&id))
                 .await?;
             if let Some(observed) = observed {
                 if observed != id {
@@ -342,18 +380,22 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
 }
 
 impl<C: Connector> Peer<C> {
-    async fn inspect(&self, session: Option<&str>) -> Result<(SshProfile, Watch)> {
+    async fn inspect(
+        &self,
+        session: Option<&str>,
+        inspection: Inspection<'_>,
+    ) -> Result<(SshProfile, Option<Watch>)> {
         tokio::select! {
             biased;
             () = self.cancel.cancelled() => Err(Refusal::Disabled.into()),
             result = async {
                 let mut pipe = self.open().await?;
                 let fingerprint = pipe.fingerprint()?;
-                let (profile, poll) = pipe.channel.profile(fingerprint, session).await?;
-                let watch = match poll {
+                let (profile, poll) = pipe.channel.profile(fingerprint, session, inspection).await?;
+                let watch = inspection.needs_watch(&profile.session).then(|| match poll {
                     None => Watch::Attached(Box::new(pipe)),
                     Some(revision) => Watch::Legacy(revision),
-                };
+                });
                 Ok((profile, watch))
             } => result,
         }
@@ -392,7 +434,7 @@ impl<C: Connector> Endpoint<C> {
     /// Inspect once, on an authenticated pipe. No authorization is cached.
     pub async fn ssh_profile(&self) -> Result<SshProfile> {
         let (peer, session) = self.remote()?;
-        Ok(peer.inspect(session).await?.0)
+        Ok(peer.inspect(session, Inspection::Profile).await?.0)
     }
 
     /// Name the machine and sharing session to check on every future dial.
@@ -433,7 +475,13 @@ impl<C: Connector> Endpoint<C> {
         // Serialize only requests to create or change this peer's mapping.
         // Dials, files and chat never wait for a port change.
         let mut current = peer.ssh.lock().await;
-        let (profile, watch) = peer.inspect(session).await?;
+        let live_session = current
+            .as_ref()
+            .filter(|m| !m.local.worker.is_finished())
+            .map(|m| m.route.session.as_ref());
+        let (profile, watch) = peer
+            .inspect(session, Inspection::Map { live_session })
+            .await?;
         if !profile.listening {
             return Err(Refusal::SshUnavailable.into());
         }
@@ -447,6 +495,9 @@ impl<C: Connector> Endpoint<C> {
             live.local.change_port(port).await?;
             return Ok((live.local.tunnel(), profile));
         }
+        // If the listener ended during a refresh, never replace its
+        // watch with an unobserved socket.
+        let watch = watch.ok_or(Refusal::Disabled)?;
         // A new share can begin before a legacy watch notices the old
         // one ending. Release its socket before reusing the selected port.
         if let Some(stale) = current.take() {
@@ -625,7 +676,10 @@ mod tests {
             assert_eq!(upgrade.session.as_deref(), Some(room.id()));
             host.write(Response::Ssh, &[], None).await.unwrap();
         };
-        let ((), result) = tokio::join!(legacy, controller.profile(String::new(), None));
+        let ((), result) = tokio::join!(
+            legacy,
+            controller.profile(String::new(), None, Inspection::Map { live_session: None })
+        );
         let (profile, poll) = result.unwrap();
         assert!(poll.is_some());
         assert!(profile.listening && profile.login.is_none());

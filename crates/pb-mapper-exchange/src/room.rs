@@ -380,7 +380,7 @@ impl Room {
                 });
                 Response::Aborted
             }
-            Request::SshInfo | Request::Ssh => return Err(Refusal::Invalid.into()),
+            Request::SshInfo { .. } | Request::Ssh => return Err(Refusal::Invalid.into()),
         };
         Ok((response, Bytes::new()))
     }
@@ -413,19 +413,19 @@ impl Room {
             }
             let data = channel.payload(bytes).await?;
             if session.as_deref().is_some_and(|id| id != self.session)
-                || (matches!(header, Request::SshInfo) && session.is_none())
+                || (matches!(header, Request::SshInfo { .. }) && session.is_none())
             {
                 channel.refuse(Refusal::Conflict).await?;
                 continue;
             }
-            if matches!(header, Request::Ssh | Request::SshInfo) {
-                drop(permit);
+            if matches!(header, Request::Ssh | Request::SshInfo { .. }) {
                 let Some(access) = &self.ssh else {
                     return channel.refuse(Refusal::Disabled).await;
                 };
-                return if matches!(header, Request::SshInfo) {
-                    access.observe(&mut channel, self.id()).await
+                return if let Request::SshInfo { watch } = header {
+                    access.info(&mut channel, self.id(), watch, permit).await
                 } else {
+                    drop(permit);
                     access.bridge(&mut channel).await
                 };
             }

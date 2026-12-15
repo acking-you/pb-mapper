@@ -30,6 +30,17 @@ abstract final class OpenSsh {
     stderrEncoding: null,
   );
 
+  // Match the exchange's portable login names for both host suggestions
+  // and locally edited commands. Rust also validates every request.
+  static final _login = RegExp(r'^[\p{Alphabetic}\p{N}_.@ -]+$', unicode: true);
+  static bool validLogin(String name) =>
+      name.isNotEmpty &&
+      !name.startsWith('-') &&
+      name.trim() == name &&
+      name.length <= 128 &&
+      utf8.encode(name).length <= 128 &&
+      _login.hasMatch(name);
+
   /// Offer the current short name first, then local login accounts.
   /// The owner alone chooses which name to suggest to controllers.
   static Future<List<String>> accounts() async {
@@ -71,15 +82,7 @@ Get-LocalUser | Where-Object Enabled | Select-Object -ExpandProperty Name
       // A managed device can block the directory query. A controller can
       // still supply the login explicitly.
     }
-    names.removeWhere(
-      (name) =>
-          name.isEmpty ||
-          name.trim() != name ||
-          utf8.encode(name).length > 128 ||
-          name.startsWith('-') ||
-          !RegExp(r'^[\p{L}\p{N}_.@ -]+$', unicode: true).hasMatch(name),
-    );
-    return names.toList();
+    return names.where(validLogin).toList();
   }
 
   static Future<bool> openAccounts() => launchUrl(

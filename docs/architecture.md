@@ -955,10 +955,12 @@ Nothing in the SDK crates knows it exists.
   upgrade. The room holds temporary files, chat and explicitly shared text.
   An SSH upgrade releases its request slot and takes one of four SSH
   slots until disconnect. A full list response can echo the session to
-  advertise `SshInfo`. A second echo on that reply offers a dedicated
-  connection to observe the grant. Up to eight observers use separate
-  slots. Only these connections accept single-byte keepalives. On older
-  hosts the controller checks the pinned room revision instead.
+  advertise `SshInfo`. Only a new mapping requests a watch on that
+  pipe. A second echo confirms that the host has reserved one of eight
+  observer slots. Profile checks and port changes use ordinary request
+  slots even when every observer is in use. Only observer connections
+  accept single-byte keepalives. On older hosts the controller checks
+  the pinned room revision instead.
   Each viewer or driver peer owns at most one loopback SSH listener.
   Rebinding swaps the listening socket after a successful bind and keeps
   established streams alive. Ending the grant closes the listener and
