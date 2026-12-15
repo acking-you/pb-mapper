@@ -20,7 +20,9 @@ impl Pipe {
             _tunnel: tunnel,
         }
     }
+}
 
+impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
     pub(super) async fn request(
         &mut self,
         request: &Request<&str>,
@@ -42,20 +44,19 @@ impl Pipe {
             Request::Get { limit, .. } => *limit as usize,
             _ => 0,
         };
-        self.channel.write(request, data, session).await?;
+        self.write(request, data, session).await?;
         let Record {
             header,
             bytes,
             session,
         } = self
-            .channel
             .read::<Response>(Duration::from_secs(20))
             .await?
             .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
         if bytes as usize > max {
             return Err(Error::Protocol);
         }
-        let data = self.channel.payload(bytes).await?;
+        let data = self.payload(bytes).await?;
         if let Response::Refused { reason } = header {
             return Err(reason.into());
         }
@@ -134,11 +135,11 @@ impl<C: Connector> Peer<C> {
         let read = matches!(request, Request::List { .. } | Request::Get { .. });
         // The host may have retired an idle pipe. Only reads on an old
         // connection can be repeated, keeping the original session pin.
-        let mut result = pipe.request(request, data, session).await;
+        let mut result = pipe.channel.request(request, data, session).await;
         if reused && read && matches!(result, Err(Error::Io(_))) {
             drop(pipe);
             pipe = self.open().await?;
-            result = pipe.request(request, data, session).await;
+            result = pipe.channel.request(request, data, session).await;
         }
         if result.is_ok() || matches!(result, Err(Error::Refused(_))) {
             if !self.cancel.is_cancelled() {

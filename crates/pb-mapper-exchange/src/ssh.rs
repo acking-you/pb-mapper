@@ -5,6 +5,7 @@ use ring::digest::{SHA256, digest};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional},
     net::{TcpListener, TcpStream},
+    sync::Semaphore,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -28,7 +29,7 @@ impl<C: Connector> Peer<C> {
             return Err(Refusal::Busy.into());
         }
         let mut pipe = self.open().await?;
-        pipe.upgrade_ssh(session).await?;
+        pipe.channel.upgrade_ssh(session).await?;
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
         let port = listener.local_addr()?.port();
         let mut current = self.ssh.lock();
@@ -99,7 +100,9 @@ impl Pipe {
             .ok_or(Refusal::IdentityChanged)?;
         Ok(data_encoding::HEXLOWER.encode(digest(&SHA256, leaf.as_ref()).as_ref()))
     }
+}
 
+impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
     async fn upgrade_ssh(&mut self, session: Option<&str>) -> Result<()> {
         match self.request(&Request::Ssh, &[], session).await?.0 {
             Response::Ssh => Ok(()),
@@ -107,8 +110,7 @@ impl Pipe {
         }
     }
 
-    async fn profile(&mut self, session: Option<&str>) -> Result<SshProfile> {
-        let fingerprint = self.fingerprint()?;
+    async fn profile(&mut self, fingerprint: String, session: Option<&str>) -> Result<SshProfile> {
         let (Response::Snapshot, data, echo) = self
             .request_with_session(&Request::List { since: None }, &[], session)
             .await?
@@ -181,7 +183,11 @@ impl<C: Connector> Endpoint<C> {
         tokio::select! {
             biased;
             () = peer.cancel.cancelled() => Err(Refusal::Disabled.into()),
-            result = async { peer.open().await?.profile(session).await } => result,
+            result = async {
+                let mut pipe = peer.open().await?;
+                let fingerprint = pipe.fingerprint()?;
+                pipe.channel.profile(fingerprint, session).await
+            } => result,
         }
     }
 
@@ -199,7 +205,7 @@ impl<C: Connector> Endpoint<C> {
                 if pipe.fingerprint()? != fingerprint {
                     return Err(Refusal::IdentityChanged.into());
                 }
-                pipe.upgrade_ssh(Some(session)).await?;
+                pipe.channel.upgrade_ssh(Some(session)).await?;
                 Ok(SshStream { pipe, cancel: peer.cancel.clone() })
             } => result,
         }
@@ -226,37 +232,24 @@ async fn server(port: u16) -> io::Result<TcpStream> {
 
 pub(super) async fn bridge<S: AsyncRead + AsyncWrite + Unpin>(
     channel: &mut Channel<S>,
-    enabled: bool,
+    slots: Option<&Semaphore>,
 ) -> Result<()> {
-    bridge_to(channel, enabled, 22).await
+    bridge_to(channel, slots, 22).await
 }
 
 async fn bridge_to<S: AsyncRead + AsyncWrite + Unpin>(
     channel: &mut Channel<S>,
-    enabled: bool,
+    slots: Option<&Semaphore>,
     port: u16,
 ) -> Result<()> {
-    if !enabled {
-        return channel
-            .write(
-                Response::Refused {
-                    reason: Refusal::Disabled,
-                },
-                &[],
-                None,
-            )
-            .await;
-    }
+    let Some(slots) = slots else {
+        return channel.refuse(Refusal::Disabled).await;
+    };
+    let Ok(_permit) = slots.try_acquire() else {
+        return channel.refuse(Refusal::Busy).await;
+    };
     let Ok(mut ssh) = probe(port).await else {
-        return channel
-            .write(
-                Response::Refused {
-                    reason: Refusal::SshUnavailable,
-                },
-                &[],
-                None,
-            )
-            .await;
+        return channel.refuse(Refusal::SshUnavailable).await;
     };
     channel.write(Response::Ssh, &[], None).await?;
     let stream = &mut channel.stream;
@@ -266,11 +259,44 @@ async fn bridge_to<S: AsyncRead + AsyncWrite + Unpin>(
     Ok(())
 }
 
-/// An SSH service keeps its identification line, receives the client's
-/// bytes unmodified and can return binary data after the upgrade.
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A v1 host does not echo the session. It must see a pinned SSH
+    /// upgrade, never an unknown info request or a guessed login.
+    #[tokio::test]
+    async fn a_legacy_host_can_still_prepare_a_connection() {
+        let (local, remote) = tokio::io::duplex(4096);
+        let room = Room::create(std::env::temp_dir(), true).unwrap();
+        let mut controller = Channel::new(local);
+        let legacy = async {
+            let mut host = Channel::new(remote);
+            let next = host
+                .read::<Request>(Duration::from_secs(2))
+                .await
+                .unwrap()
+                .unwrap();
+            let (reply, data) = room
+                .handle(Sender::Controller, next.header, &[])
+                .await
+                .unwrap();
+            host.write(reply, &data, None).await.unwrap();
+            let upgrade = host
+                .read::<Request>(Duration::from_secs(2))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(matches!(upgrade.header, Request::Ssh));
+            assert_eq!(upgrade.session.as_deref(), Some(room.id()));
+            host.write(Response::Ssh, &[], None).await.unwrap();
+        };
+        let ((), result) = tokio::join!(legacy, controller.profile(String::new(), None));
+        let profile = result.unwrap();
+        assert!(profile.listening && profile.login.is_none());
+    }
+
+    /// Preserve the server identification and arbitrary binary data in both directions.
     #[tokio::test]
     async fn ssh_upgrade_preserves_the_banner_and_both_streams() {
         let ssh = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
@@ -300,7 +326,9 @@ mod tests {
             client.read_to_end(&mut reply).await.unwrap();
             assert_eq!(reply, b"SSH-2.0-test\r\n\xff\x00\x01");
         };
-        let ((), (), result) = tokio::join!(backend, local, bridge_to(&mut host, true, port));
+        let slots = Semaphore::new(1);
+        let ((), (), result) =
+            tokio::join!(backend, local, bridge_to(&mut host, Some(&slots), port));
         result.unwrap();
     }
 }

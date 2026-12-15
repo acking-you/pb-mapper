@@ -953,8 +953,9 @@ Nothing in the SDK crates knows it exists.
 - **`pb-mapper-exchange/`** serves one host-selected `Room`. The desktop
   and computer hosts check control and reserve capacity before accepting an
   upgrade. The room holds temporary files, chat and explicitly shared text.
-  Closing it cancels its streams, including an SSH connection to the
-  computer's existing loopback service. `Endpoint<C>` uses the viewer's or
+  An SSH upgrade releases its request slot and holds one of four separate
+  SSH slots until disconnect. Closing the room cancels its streams, including
+  SSH connections to the computer's existing loopback service. `Endpoint<C>` uses the viewer's or
   driver's `Connector` for the authenticated handshake. `Channel<S>` keeps
   one reusable header buffer per stream. Only reads on a stale pooled
   connection can be repeated. File transfers check size and SHA-256.

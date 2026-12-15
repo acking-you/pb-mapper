@@ -1,0 +1,30 @@
+= baseline
+case=host_list runs=1000 allocs_per_run=34.0 bytes_per_run=17707.0 us_per_run=1.7
+case=remote_unchanged runs=256 allocs_per_run=10.0 bytes_per_run=1135.0 us_per_run=132.0
+case=host_file runs=8 allocs_per_run=87.2 bytes_per_run=10497121.0 us_per_run=9871.1
+case=remote_file runs=8 allocs_per_run=2546.4 bytes_per_run=95482678.6 us_per_run=37431.0
+= current
+case=host_list runs=1000 allocs_per_run=34.0 bytes_per_run=17707.0 us_per_run=2.3
+case=remote_unchanged runs=256 allocs_per_run=10.0 bytes_per_run=1135.0 us_per_run=116.2
+case=host_file runs=8 allocs_per_run=87.2 bytes_per_run=10497121.0 us_per_run=9995.3
+case=remote_file runs=8 allocs_per_run=2553.6 bytes_per_run=95482852.6 us_per_run=37889.1
+= current
+case=host_list runs=1000 allocs_per_run=34.0 bytes_per_run=17707.0 us_per_run=1.0
+case=remote_unchanged runs=256 allocs_per_run=10.0 bytes_per_run=1135.0 us_per_run=121.9
+case=host_file runs=8 allocs_per_run=87.2 bytes_per_run=10497121.0 us_per_run=9717.9
+case=remote_file runs=8 allocs_per_run=2541.1 bytes_per_run=95482545.0 us_per_run=37119.3
+= baseline
+case=host_list runs=1000 allocs_per_run=34.0 bytes_per_run=17707.0 us_per_run=1.0
+case=remote_unchanged runs=256 allocs_per_run=10.0 bytes_per_run=1135.0 us_per_run=117.5
+case=host_file runs=8 allocs_per_run=87.2 bytes_per_run=10497121.0 us_per_run=9639.6
+case=remote_file runs=8 allocs_per_run=2538.1 bytes_per_run=95482473.0 us_per_run=36141.7
+= baseline
+case=host_list runs=1000 allocs_per_run=34.0 bytes_per_run=17707.0 us_per_run=1.0
+case=remote_unchanged runs=256 allocs_per_run=10.0 bytes_per_run=1135.0 us_per_run=95.3
+case=host_file runs=8 allocs_per_run=87.2 bytes_per_run=10497121.0 us_per_run=9727.2
+case=remote_file runs=8 allocs_per_run=2544.4 bytes_per_run=96006905.0 us_per_run=36270.7
+= current
+case=host_list runs=1000 allocs_per_run=34.0 bytes_per_run=17707.0 us_per_run=0.8
+case=remote_unchanged runs=256 allocs_per_run=10.0 bytes_per_run=1135.0 us_per_run=98.1
+case=host_file runs=8 allocs_per_run=87.2 bytes_per_run=10497121.0 us_per_run=9652.8
+case=remote_file runs=8 allocs_per_run=2552.1 bytes_per_run=96531373.0 us_per_run=35133.2

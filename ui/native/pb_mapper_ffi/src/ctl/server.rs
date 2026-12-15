@@ -118,6 +118,9 @@ async fn serve_one<S>(
                         "SSH profile expired. Reopen SSH on the selected computer in pb-mapper."
                             .to_owned()
                     }
+                    Error::Refused(Refusal::Busy) => {
+                        "SSH is busy. Close an unused session or try again shortly.".to_owned()
+                    }
                     _ => error.to_string(),
                 };
                 answer(

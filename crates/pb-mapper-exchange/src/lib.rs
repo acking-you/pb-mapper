@@ -109,6 +109,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
         Ok(())
     }
 
+    async fn refuse(&mut self, reason: Refusal) -> Result<()> {
+        self.write(Response::Refused { reason }, &[], None).await
+    }
+
     async fn payload(&mut self, bytes: u32) -> Result<Bytes> {
         if bytes == 0 {
             Ok(Bytes::new())
