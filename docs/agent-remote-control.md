@@ -19,7 +19,7 @@
 
 The [ProxyCommand](https://man.openbsd.org/ssh_config.5#ProxyCommand) invokes this app through its private local control channel. Each SSH connection opens its own authenticated exchange stream. No local TCP listener, invitation, password or private key is needed in the command. Keep the app, device connection and sharing active. Reopen the SSH tab to prepare the route again after a restart or a new sharing session. If the app moves, refresh the command or copied config.
 
-The one-time port remains available. It accepts one connection within 30 seconds. On an older host, enter the login yourself. Only the host UI can open account settings or start setup. Remote tools cannot install software, grant a login or edit keys through this interface.
+A host can keep up to four SSH streams open. They have their own slots so files, chat and clipboard can still use the exchange. The one-time port remains available. It uses the selected login and accepts one connection within 30 seconds. On an older host, enter the login yourself. Only the host UI can open account settings or start setup. Remote tools cannot install software, grant a login or edit keys through this interface.
 
 ## Android files
 

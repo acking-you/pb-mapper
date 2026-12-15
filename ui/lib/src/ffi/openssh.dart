@@ -74,6 +74,8 @@ Get-LocalUser | Where-Object Enabled | Select-Object -ExpandProperty Name
     names.removeWhere(
       (name) =>
           name.isEmpty ||
+          name.trim() != name ||
+          utf8.encode(name).length > 128 ||
           name.startsWith('-') ||
           !RegExp(r'^[\p{L}\p{N}_.@ -]+$', unicode: true).hasMatch(name),
     );

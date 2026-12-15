@@ -5,7 +5,7 @@ use crate::handle::PbMapperHandle;
 use parking_lot::Mutex;
 use pb_mapper::desktop::{
     DesktopExchange,
-    exchange::{Connector, Endpoint, Error, Refusal},
+    exchange::{Connector, Endpoint, Error, Refusal, valid_login},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -127,6 +127,7 @@ enum Request {
     Ssh {
         session: String,
         computer: Option<String>,
+        login: Option<String>,
     },
 }
 
@@ -156,7 +157,7 @@ enum Action {
         clipboard: bool,
         text: String,
     },
-    Ssh,
+    Ssh(Option<String>),
     Profile(Option<String>),
     Transfer {
         transfer: String,
@@ -204,10 +205,7 @@ pub(super) async fn call(handle: &PbMapperHandle, request: Value) -> Result<Valu
             ssh,
             login,
         } => {
-            if login
-                .as_deref()
-                .is_some_and(|s| !ssh || !pb_mapper::desktop::exchange::valid_login(s))
-            {
+            if login.as_deref().is_some_and(|s| !ssh || !valid_login(s)) {
                 return Err(CtlError::invalid_argument("invalid SSH login"));
             }
             let room = {
@@ -265,7 +263,11 @@ pub(super) async fn call(handle: &PbMapperHandle, request: Value) -> Result<Valu
             Some(session),
             Action::Publish { clipboard, text },
         ),
-        Request::Ssh { session, computer } => (false, computer, Some(session), Action::Ssh),
+        Request::Ssh {
+            session,
+            computer,
+            login,
+        } => (false, computer, Some(session), Action::Ssh(login)),
         Request::Transfer {
             host,
             computer,
@@ -345,9 +347,16 @@ async fn execute<C: Connector>(
                 .map_err(failure)?;
             Ok(json!(settings))
         }
-        Action::Ssh => {
+        Action::Ssh(login) => {
+            let login = login.as_deref().unwrap_or("USER");
+            if !valid_login(login) {
+                return Err(CtlError::invalid_argument("invalid SSH login"));
+            }
             let tunnel = target.open_ssh().await.map_err(failure)?;
-            Ok(json!(tunnel))
+            let mut reply = json!(tunnel);
+            reply["command"] =
+                format!("ssh -p {} -l \"{login}\" {}", tunnel.port, tunnel.host).into();
+            Ok(reply)
         }
         Action::Transfer {
             transfer,

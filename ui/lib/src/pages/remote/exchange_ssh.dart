@@ -41,6 +41,12 @@ class _HostSshSetupState extends State<HostSshSetup> {
 
   Future<void> _check({String? login}) async {
     if (_working || !mounted) return;
+    // Before sharing starts, changing the suggestion is purely local. A
+    // click on Enable must see the new value even during a slow OS probe.
+    if (login != null && !widget.store.active) {
+      setState(() => widget.store.sshLogin = login);
+      return;
+    }
     setState(() {
       _working = true;
       _failed = false;
@@ -54,7 +60,7 @@ class _HostSshSetupState extends State<HostSshSetup> {
       ).wait;
       if (!mounted || status == null || store.session != session) return;
       if (!store.active) {
-        store.sshLogin = login ?? store.sshLogin ?? accounts.firstOrNull;
+        store.sshLogin ??= accounts.firstOrNull;
       }
       _accounts = accounts;
       _listening = status['listening'] == true;
@@ -325,7 +331,7 @@ class _SshConnectionPanelState extends State<SshConnectionPanel> {
               ),
           ],
           if (_proxy == false) Text(l.sshProxyUnavailable),
-          if (_proxy == true || _failed) ...[
+          if (_proxy != null || _failed) ...[
             const SizedBox(height: 10),
             TextField(
               controller: _login,
@@ -371,7 +377,7 @@ class _SshConnectionPanelState extends State<SshConnectionPanel> {
                   ),
                 ],
               ),
-            ] else if (!_loading)
+            ] else if (!_loading && _proxy != false)
               FilledButton.icon(
                 onPressed: _login.text.trim().isEmpty ? null : _check,
                 icon: const Icon(AppIcons.workbench, size: 16),
@@ -394,7 +400,9 @@ class _SshConnectionPanelState extends State<SshConnectionPanel> {
                 OutlinedButton.icon(
                   onPressed: store.busy
                       ? null
-                      : () => store.run(store.connectSsh),
+                      : () => store.run(
+                          () => store.connectSsh(_login.text.trim()),
+                        ),
                   icon: const Icon(AppIcons.workbench, size: 18),
                   label: Text(l.exchangeSsh),
                 ),

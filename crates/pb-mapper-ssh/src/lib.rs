@@ -112,8 +112,9 @@ impl<C: Connector> Proxy<C> {
         // The digest is computed locally from the TLS leaf. Use 128 bits
         // for the stable known_hosts name and the full digest on the pipe.
         let key = &profile.fingerprint;
-        let name = format!("pb-{}", &key[..32]);
-        let connection = render(&self.command, &name, login)?;
+        let name = format!("pb-{}", key.get(..32).ok_or(Refusal::Invalid)?);
+        let alias = format!("pb-{}", key.get(..8).ok_or(Refusal::Invalid)?);
+        let connection = render(&self.command, &name, alias, login)?;
         let mut routes = self.routes.lock();
         routes.retain(|_, entry| entry.peer.strong_count() != 0);
         if routes
@@ -151,10 +152,9 @@ impl<C: Connector> Proxy<C> {
     }
 }
 
-fn render(program: &str, name: &str, login: &str) -> Result<Connection> {
+fn render(program: &str, name: &str, alias: String, login: &str) -> Result<Connection> {
     // The short alias is only for ssh_config. Its Host label can be changed
     // without changing either the route or OpenSSH's known_hosts lookup.
-    let alias = &name[..11];
     let proxy = format!("{program} %n");
     let config = format!(
         "Host {alias}\n    User \"{login}\"\n    HostKeyAlias {name}\n    ProxyCommand {program} {name}\n"
@@ -174,7 +174,7 @@ fn render(program: &str, name: &str, login: &str) -> Result<Connection> {
         format!("ssh --% -o \"ProxyCommand={proxy}\" -l \"{login}\" {name}")
     };
     Ok(Connection {
-        alias: alias.to_owned(),
+        alias,
         command,
         config,
         login: login.to_owned(),

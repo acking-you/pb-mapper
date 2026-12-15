@@ -1487,7 +1487,7 @@
   "sshMissingClient": "OpenSSH Client was not found in PATH. Install it or make ssh available in your terminal, then check again.",
   "sshOptionalFeatures": "Open Windows optional features",
   "exchangeSsh": "Connect to SSH",
-  "exchangeSshAbout": "Uses the host’s SSH service on port 22 and its normal sign-in. Replace USER and connect once within 30 seconds.",
+  "exchangeSshAbout": "Connect once within 30 seconds. If the command shows USER, replace it with the account name on the host.",
   "exchangeSshHost": "Controllers can connect to the SSH service on this computer using their own credentials.",
   "exchangeAvailable": "Sharing on",
   "exchangePickAnother": "Choose a new file name to avoid overwriting an existing file.",

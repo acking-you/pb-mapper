@@ -114,13 +114,13 @@ class ExchangeStore extends ChangeNotifier {
 
   Future<void> enable({required bool allowSsh}) async {
     final epoch = _epoch;
+    final login = sshLogin;
     final dir = await getTemporaryDirectory();
     if (_disposed || epoch != _epoch) return;
     final result = await _request('enable', {
       'directory': dir.path,
       'ssh': allowSsh && !_mobile,
-      if (allowSsh && !_mobile && (sshLogin?.isNotEmpty ?? false))
-        'login': sshLogin,
+      if (allowSsh && !_mobile && (login?.isNotEmpty ?? false)) 'login': login,
     });
     if (epoch == _epoch) _apply(result['snapshot'] as SharedEntry);
   }
@@ -192,9 +192,11 @@ class ExchangeStore extends ChangeNotifier {
       }
     } catch (e) {
       if (epoch != _epoch) return;
-      final wasActive = active;
+      // An initial host lookup normally finds no room. Keep the account
+      // choice and local SSH check made while that lookup was in flight.
+      if (initial && host && !active) return;
       reset();
-      if (wasActive || !host) error = e.toString();
+      error = e.toString();
       _emit();
     } finally {
       if (_pollingEpoch == epoch) _pollingEpoch = null;
@@ -398,21 +400,25 @@ class ExchangeStore extends ChangeNotifier {
   Future<SharedEntry?> checkSsh({String? login}) async {
     final epoch = _epoch;
     if (!host && (!active || !ssh)) return null;
+    final id = session;
     final result = await _request(host ? 'ssh_host' : 'ssh_profile', {
-      'session': ?session,
+      'session': ?id,
       'login': ?login,
     });
-    if (_disposed || epoch != _epoch) return null;
+    if (_disposed || epoch != _epoch || session != id) return null;
     if (host && active) sshLogin = (result['login'] as String?) ?? '';
     return result;
   }
 
-  Future<void> connectSsh() async {
+  Future<void> connectSsh(String login) async {
     final id = session;
     if (id == null) return;
-    final reply = await _request('ssh', {'session': id});
+    final reply = await _request('ssh', {
+      'session': id,
+      if (login.isNotEmpty) 'login': login,
+    });
     if (session != id) return;
-    final command = 'ssh -p ${reply['port']} USER@127.0.0.1';
+    final command = reply['command'] as String;
     sshCommand = command;
     Timer(Duration(seconds: reply['connect_within_secs'] as int), () {
       if (sshCommand == command) {

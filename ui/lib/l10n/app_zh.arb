@@ -1273,7 +1273,7 @@
   "sshMissingClient": "未在 PATH 中找到 OpenSSH 客户端。请先安装，或确认终端能使用 ssh，再重新检查。",
   "sshOptionalFeatures": "打开 Windows 可选功能",
   "exchangeSsh": "连接 SSH",
-  "exchangeSshAbout": "使用被控端 22 端口上已有的 SSH 服务和原有登录方式。替换 USER，30 秒内连接一次。",
+  "exchangeSshAbout": "请在 30 秒内连接一次。若命令中有 USER，请替换为对方电脑上的用户名。",
   "exchangeSshHost": "控制端可用自己的凭据连接这台电脑上的 SSH 服务。",
   "exchangeAvailable": "共享中",
   "exchangePickAnother": "请使用新文件名，避免覆盖已有文件。",
