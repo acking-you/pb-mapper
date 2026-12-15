@@ -232,9 +232,9 @@ locked screen.
 **Work with an agent.** Open AI agents, choose a computer and use Workbench to
 build a sequence on a screenshot. People and agents use the same tools. Turn
 on Files & messages on the host to send files, talk, sync plain clipboard
-text or connect to an existing SSH server. On Android, send a copy from the
-screen sharing notification or a Quick Settings tile. See the [walkthrough and REST
-examples](docs/agent-remote-control.md).
+text or prepare SSH and copy a ready-to-run OpenSSH command. On Android,
+send a copy from the screen sharing notification or a Quick Settings tile.
+See the [walkthrough and REST examples](docs/agent-remote-control.md).
 
 ## SDKs
 

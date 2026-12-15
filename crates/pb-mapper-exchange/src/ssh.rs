@@ -1,10 +1,12 @@
 //! Expose one already running SSH service. The protocol has no address or
 //! port argument. End-to-end SSH authentication is still the user's.
 use super::*;
+use ring::digest::{SHA256, digest};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional},
     net::{TcpListener, TcpStream},
 };
+use tokio_util::sync::CancellationToken;
 
 const TTL: u64 = 30;
 
@@ -26,9 +28,7 @@ impl<C: Connector> Peer<C> {
             return Err(Refusal::Busy.into());
         }
         let mut pipe = self.open().await?;
-        let (Response::Ssh, _) = pipe.request(&Request::Ssh, &[], session).await? else {
-            return Err(Error::Protocol);
-        };
+        pipe.upgrade_ssh(session).await?;
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
         let port = listener.local_addr()?.port();
         let mut current = self.ssh.lock();
@@ -77,6 +77,143 @@ impl<C: Connector> Peer<C> {
     }
 }
 
+/// The certificate name is stable across new rooms. The session is not.
+/// A command or a known_hosts entry must never contain an invitation.
+#[derive(Debug, serde::Serialize)]
+pub struct SshProfile {
+    pub fingerprint: String,
+    pub session: String,
+    pub login: Option<String>,
+    pub listening: bool,
+}
+
+impl Pipe {
+    fn fingerprint(&self) -> Result<String> {
+        let leaf = self
+            .channel
+            .stream
+            .get_ref()
+            .1
+            .peer_certificates()
+            .and_then(|chain| chain.first())
+            .ok_or(Refusal::IdentityChanged)?;
+        Ok(data_encoding::HEXLOWER.encode(digest(&SHA256, leaf.as_ref()).as_ref()))
+    }
+
+    async fn upgrade_ssh(&mut self, session: Option<&str>) -> Result<()> {
+        match self.request(&Request::Ssh, &[], session).await?.0 {
+            Response::Ssh => Ok(()),
+            _ => Err(Error::Protocol),
+        }
+    }
+
+    async fn profile(&mut self, session: Option<&str>) -> Result<SshProfile> {
+        let fingerprint = self.fingerprint()?;
+        let (Response::Snapshot, data, echo) = self
+            .request_with_session(&Request::List { since: None }, &[], session)
+            .await?
+        else {
+            return Err(Error::Protocol);
+        };
+        let snapshot = parse_snapshot(&data)?;
+        if !snapshot.ssh {
+            return Err(Refusal::Disabled.into());
+        }
+        let id = snapshot.session;
+        if session.is_some_and(|pin| pin != id) || echo.as_deref().is_some_and(|pin| pin != id) {
+            return Err(Refusal::Conflict.into());
+        }
+        let (listening, login) = if echo.is_some() {
+            match self.request(&Request::SshInfo, &[], Some(&id)).await?.0 {
+                Response::SshInfo { listening, login }
+                    if login.as_deref().is_none_or(valid_login) =>
+                {
+                    (listening, login)
+                }
+                _ => return Err(Error::Protocol),
+            }
+        } else {
+            // v1 hosts have no account hint. Probe the existing upgrade on
+            // this same pipe, then drop it without opening a local listener.
+            match self.upgrade_ssh(Some(&id)).await {
+                Ok(()) => (true, None),
+                Err(Error::Refused(Refusal::SshUnavailable)) => (false, None),
+                Err(error) => return Err(error),
+            }
+        };
+        Ok(SshProfile {
+            fingerprint,
+            session: id,
+            login,
+            listening,
+        })
+    }
+}
+
+/// The admitted TLS stream still owns the underlying connection and
+/// observes cancellation even after a local CLI has taken over the pipe.
+pub struct SshStream {
+    pipe: Pipe,
+    cancel: CancellationToken,
+}
+
+impl SshStream {
+    pub async fn bridge<S: AsyncRead + AsyncWrite + Unpin>(mut self, local: &mut S) -> Result<()> {
+        tokio::select! {
+            biased;
+            () = self.cancel.cancelled() => Err(Refusal::Disabled.into()),
+            result = copy_bidirectional(local, &mut self.pipe.channel.stream) => {
+                result?;
+                Ok(())
+            }
+        }
+    }
+}
+
+impl<C: Connector> Endpoint<C> {
+    /// Inspect once, on an authenticated pipe. No authorization is cached.
+    pub async fn ssh_profile(&self) -> Result<SshProfile> {
+        let (peer, session) = match self {
+            Self::Remote(peer) => (peer, None),
+            Self::Scoped(peer, id) => (peer, Some(id.as_ref())),
+            Self::Host(_) => return Err(Refusal::Invalid.into()),
+        };
+        tokio::select! {
+            biased;
+            () = peer.cancel.cancelled() => Err(Refusal::Disabled.into()),
+            result = async { peer.open().await?.profile(session).await } => result,
+        }
+    }
+
+    /// Each invocation must be freshly admitted. Never retarget an old
+    /// command to a replacement machine or a newly enabled exchange.
+    pub async fn ssh_stream(&self, fingerprint: &str) -> Result<SshStream> {
+        let Self::Scoped(peer, session) = self else {
+            return Err(Refusal::Invalid.into());
+        };
+        tokio::select! {
+            biased;
+            () = peer.cancel.cancelled() => Err(Refusal::Disabled.into()),
+            result = async {
+                let mut pipe = peer.open().await?;
+                if pipe.fingerprint()? != fingerprint {
+                    return Err(Refusal::IdentityChanged.into());
+                }
+                pipe.upgrade_ssh(Some(session)).await?;
+                Ok(SshStream { pipe, cancel: peer.cancel.clone() })
+            } => result,
+        }
+    }
+}
+
+pub async fn listening() -> bool {
+    probe(22).await.is_ok()
+}
+
+async fn probe(port: u16) -> io::Result<TcpStream> {
+    tokio::time::timeout(Duration::from_secs(3), server(port)).await?
+}
+
 async fn server(port: u16) -> io::Result<TcpStream> {
     let mut ssh = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await?;
     let mut banner = [0u8; 8];
@@ -110,7 +247,7 @@ async fn bridge_to<S: AsyncRead + AsyncWrite + Unpin>(
             )
             .await;
     }
-    let Ok(Ok(mut ssh)) = tokio::time::timeout(Duration::from_secs(3), server(port)).await else {
+    let Ok(mut ssh) = probe(port).await else {
         return channel
             .write(
                 Response::Refused {

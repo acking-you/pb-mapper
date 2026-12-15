@@ -8,7 +8,7 @@ mod transfer;
 pub use pb_mapper_exchange_proto::*;
 pub use peer::{Connector, Peer, Pipe, Stream};
 pub use room::{Admission, Room, Slot};
-pub use ssh::Tunnel;
+pub use ssh::{SshProfile, SshStream, Tunnel, listening as ssh_listening};
 pub use transfer::Download;
 
 use bytes::Bytes;
@@ -118,6 +118,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
     }
 }
 
+fn parse_snapshot(data: &[u8]) -> Result<Snapshot> {
+    let snapshot: Snapshot = serde_json::from_slice(data).map_err(|_| Error::Protocol)?;
+    if !snapshot.valid() {
+        return Err(Error::Protocol);
+    }
+    Ok(snapshot)
+}
+
 pub enum Endpoint<C: Connector> {
     Host(Arc<Room>),
     Remote(Arc<Peer<C>>),
@@ -167,14 +175,7 @@ impl<C: Connector> Endpoint<C> {
         let (reply, data) = self.call(Request::List { since }, &[]).await?;
         match reply {
             Response::Unchanged if since.is_some() => Ok(None),
-            Response::Snapshot => {
-                let snapshot: Snapshot =
-                    serde_json::from_slice(&data).map_err(|_| Error::Protocol)?;
-                if !snapshot.valid() {
-                    return Err(Error::Protocol);
-                }
-                Ok(Some(snapshot))
-            }
+            Response::Snapshot => Ok(Some(parse_snapshot(&data)?)),
             _ => Err(Error::Protocol),
         }
     }

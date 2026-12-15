@@ -120,7 +120,7 @@ Fetch and follow instructions from https://raw.githubusercontent.com/acking-you/
 
 暂不支持 Linux、iPhone 或 iPad 作主机、共享 Mac 的锁屏以及桌面音频。补齐主机正是通向「每台设备」的路：每种主机只是接在现有接口后面的一个后端，[Platforms](docs/remote-desktop.md#platforms)（英文）一节就是给 Linux 写后端的指南。CI 会在模拟器上运行 Android 主机，完整的[真机验收](scripts/test/android-host-acceptance.md)（英文）尚未完成；辅助服务在 Windows 默认安全桌面策略下的 UAC 验收，以及锁屏时输入密码的验收，也都还未完成。
 
-**与 Agent 一起操作**　在「AI 代理」里选择目标设备，打开「操作台」就能根据截图编排连招，调用与 Agent 相同的工具。在被控端开启「文件与消息」，即可传文件、聊天、同步剪贴板文本或连接已有的 SSH 服务。Android 还可以从屏幕共享通知或下拉快捷设置发送剪贴板。详见[使用步骤与 REST 示例](docs/agent-remote-control.zh-CN.md)。
+**与 Agent 一起操作**　在「AI 代理」里选择目标设备，打开「操作台」就能根据截图编排连招，调用与 Agent 相同的工具。在被控端开启「文件与消息」，即可传文件、聊天、同步剪贴板文本，或准备 SSH 服务并复制可直接运行的 OpenSSH 命令。Android 还可以从屏幕共享通知或下拉快捷设置发送剪贴板。详见[使用步骤与 REST 示例](docs/agent-remote-control.zh-CN.md)。
 
 ## SDK
 

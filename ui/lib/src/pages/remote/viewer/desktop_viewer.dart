@@ -253,6 +253,11 @@ class _DesktopViewerState extends State<DesktopViewer> with WindowListener {
     if (text != null && text.isNotEmpty) _input.typeText(text);
   }
 
+  void _sharing({bool ssh = false}) {
+    _input.releaseAll();
+    unawaited(showExchange(context, _desktop.viewerExchange, ssh: ssh));
+  }
+
   ViewerActions _buildActions() => ViewerActions(
     desktop: _desktop,
     input: _input,
@@ -264,10 +269,8 @@ class _DesktopViewerState extends State<DesktopViewer> with WindowListener {
     onDisplayMode: (target) =>
         (widget.onDisplayMode ?? _desktop.setDisplayMode)(target),
     onMaxFps: (fps) => (widget.onMaxFps ?? _desktop.setMaxFps)(fps),
-    onExchange: () {
-      _input.releaseAll();
-      unawaited(showExchange(context, _desktop.viewerExchange));
-    },
+    onExchange: _sharing,
+    onSsh: () => _sharing(ssh: true),
     onTypeText: () => unawaited(_typeText()),
     onBack: widget.onBack == null ? null : () => widget.onBack?.call(),
     onReconnect: () => (widget.onReconnect ?? _reconnect)(),

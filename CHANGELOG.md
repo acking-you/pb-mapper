@@ -2,6 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+- Prepare SSH in Files & messages. Choose a system account on the host, check OpenSSH, then copy a reusable command or SSH config on the controller. The app and its agents share the same session-bound ProxyCommand. The one-time local port remains available.
+
 ## [0.21.1] - 2026-12-15
 
 - Keep the message field and Send button above the phone keyboard, including in landscape. Tap the down arrow to return to files and clipboard controls without losing your draft.

@@ -99,6 +99,13 @@ await agent.shareClipboard(id, "Shared text", room);
 await agent.receiveFile(id, sent.id, "./received-report.pdf", room);
 ```
 
+Use `await agent.sshProfile(id, { ...room, login: "alex" })` to check
+`profile.listening` and read the optional `profile.login`. Omit `login` to
+use the host's suggestion. When the desktop app is serving this gateway,
+`connection.command` and `connection.config` use its OpenSSH ProxyCommand.
+`connection` is null without the app, a login or a responding SSH service.
+Keep the app and exchange open. SSH still verifies the server and the user.
+
 `await agent.openSsh(id, room)` returns a one-use local `host` and `port`
 plus `connect_within_secs`. Use your normal SSH client and credentials.
 The remote computer must already offer SSH on loopback port 22.

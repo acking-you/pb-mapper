@@ -514,7 +514,7 @@ async fn execute(
 ) -> Result<Reply, Failure> {
     match name {
         "exchange_status" | "send_message" | "share_clipboard" | "send_file" | "receive_file"
-        | "open_ssh" => crate::exchange::call(driver, name, arguments).await,
+        | "ssh_profile" | "open_ssh" => crate::exchange::call(driver, name, arguments).await,
         "run_steps" | "tap" | "swipe" | "nav" | "shortcut" => {
             use pb_mapper_computer_steps::{MAX_STEPS, Script, Step};
             let mut args = arguments;

@@ -14,6 +14,7 @@
 use std::ffi::{CStr, c_char, c_int};
 
 use clap::{CommandFactory, Parser};
+use tokio::io::{self, AsyncWriteExt};
 
 use crate::ctl::proto::Response;
 use crate::ctl::{Command, server};
@@ -99,8 +100,9 @@ fn run(args: Vec<String>) -> c_int {
     };
 
     let mutating = cli.command.is_mutating();
-    runtime.block_on(async move {
-        let response = match server::request(cli.command).await {
+    let ssh = matches!(cli.command, Command::SshProxy { .. });
+    let exit = runtime.block_on(async move {
+        let (response, stream) = match server::request(cli.command).await {
             Ok(response) => response,
             Err(e) if e.is_not_listening() => {
                 // Attached is all there is for now; headless arrives in phase 3.
@@ -117,6 +119,18 @@ fn run(args: Vec<String>) -> c_int {
             }
         };
 
+        if ssh {
+            // stdout belongs exclusively to OpenSSH, even with --json.
+            if let Some(error) = response.as_error() {
+                eprintln!("{error}");
+                return EXIT_FAILED;
+            }
+            if let Err(e) = forward_stdio(stream).await {
+                eprintln!("SSH proxy disconnected: {e}");
+                return EXIT_FAILED;
+            }
+            return EXIT_OK;
+        }
         if cli.json {
             match serde_json::to_string(&response) {
                 Ok(text) => println!("{text}"),
@@ -133,7 +147,29 @@ fn run(args: Vec<String>) -> c_int {
         } else {
             EXIT_FAILED
         }
-    })
+    });
+    // stdin may still be waiting on an OS read after the server closed.
+    // This process exits immediately with the code returned to Dart.
+    runtime.shutdown_background();
+    exit
+}
+
+async fn forward_stdio(stream: crate::ctl::endpoint::Stream) -> io::Result<()> {
+    let (mut read, mut write) = io::split(stream);
+    let (mut input, mut output) = (io::stdin(), io::stdout());
+    {
+        let download = io::copy(&mut read, &mut output);
+        tokio::pin!(download);
+        tokio::select! {
+            result = &mut download => { result?; }
+            result = io::copy(&mut input, &mut write) => {
+                result?;
+                write.shutdown().await?;
+                download.await?;
+            }
+        }
+    }
+    output.flush().await
 }
 
 /// Entry point for the Dart side.

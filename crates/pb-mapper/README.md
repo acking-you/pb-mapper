@@ -241,7 +241,11 @@ while control is allowed. To include the associated native service, call
 `computer_host.follow_exchange(host.exchange_source())`. On the controller,
 `driver.exchange()` or `viewer.exchange()` provides an endpoint. Use
 `snapshot(None)`, bind the returned session with `in_session` and call
-`publish`, `send_file`, `save_file` or `open_ssh`. A host can end the
+`publish`, `send_file`, `save_file` or `open_ssh`. If the owner allows SSH,
+`room.suggest_ssh_login(Some(name))` shares a login hint. Use
+`endpoint.ssh_profile()` to check the service and `ssh_stream` on a scoped
+endpoint to attach an OpenSSH client without a TCP listener. The desktop
+app uses `pb-mapper-ssh` for the local command. A host can end the
 exchange without ending desktop sharing with `host.disable_exchange()`.
 See the [protocol and examples](https://github.com/acking-you/pb-mapper/blob/master/docs/agent-remote-control.md).
 

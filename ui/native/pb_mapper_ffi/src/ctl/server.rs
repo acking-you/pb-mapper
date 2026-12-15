@@ -7,13 +7,18 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use pb_mapper::desktop::{
+    DesktopConnector,
+    exchange::{Error, Refusal, SshStream},
+};
+use pb_mapper_ssh::{Proxy, Source};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use crate::ctl::endpoint;
 use crate::ctl::proto::{self, FrameError, PROTOCOL_VERSION, Request, Response};
-use crate::ctl::{Origin, dispatch};
+use crate::ctl::{Command, Origin, dispatch};
 use crate::error::CtlError;
 use crate::state::PbMapperState;
 
@@ -24,9 +29,42 @@ use crate::state::PbMapperState;
 /// long as it takes.
 const PEER_WAIT: Duration = Duration::from_secs(10);
 
-/// Serve one connection: read a request, run it, write the answer, close.
-async fn serve_one<S>(state: Arc<Mutex<PbMapperState>>, mut stream: S)
-where
+/// Shared only after this instance has claimed its own control socket.
+pub(crate) struct Proxies {
+    pub viewer: Proxy<DesktopConnector>,
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+    pub agent: Arc<pb_mapper_computer_gateway::AgentProxy>,
+}
+
+impl Proxies {
+    pub fn local() -> Option<Arc<Self>> {
+        if cfg!(any(target_os = "android", target_os = "ios")) {
+            return None;
+        }
+        let exe = std::env::current_exe().ok()?;
+        Some(Arc::new(Self {
+            viewer: Proxy::new(&exe, Source::Viewer).ok()?,
+            #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+            agent: Arc::new(Proxy::new(&exe, Source::Agent).ok()?),
+        }))
+    }
+
+    async fn connect(&self, agent: bool, target: &str) -> Result<SshStream, Error> {
+        if agent {
+            #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+            return self.agent.connect(target).await;
+            #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+            return Err(Refusal::Disabled.into());
+        }
+        self.viewer.connect(target).await
+    }
+}
+
+async fn serve_one<S>(
+    state: Arc<Mutex<PbMapperState>>,
+    proxies: Option<Arc<Proxies>>,
+    mut stream: S,
+) where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let request: Request =
@@ -59,7 +97,40 @@ where
         return;
     }
 
-    let id = request.id.clone();
+    if let Command::SshProxy { agent, target } = request.command {
+        let result = match proxies {
+            Some(proxies) => proxies.connect(agent, &target).await,
+            None => Err(Refusal::Disabled.into()),
+        };
+        match result {
+            Ok(remote) => {
+                let ready = Response::ok(None, None).with_id(request.id);
+                if matches!(
+                    tokio::time::timeout(PEER_WAIT, proto::write_frame(&mut stream, &ready)).await,
+                    Ok(Ok(()))
+                ) {
+                    let _ = remote.bridge(&mut stream).await;
+                }
+            }
+            Err(error) => {
+                let message = match error {
+                    Error::Refused(Refusal::Missing | Refusal::Conflict | Refusal::Disabled) => {
+                        "SSH profile expired. Reopen SSH on the selected computer in pb-mapper."
+                            .to_owned()
+                    }
+                    _ => error.to_string(),
+                };
+                answer(
+                    &mut stream,
+                    &Response::err(&CtlError::io(message)).with_id(request.id),
+                )
+                .await;
+            }
+        }
+        return;
+    }
+
+    let id = request.id;
     let response = dispatch(&state, request.command, Origin::Cli)
         .await
         .with_id(id);
@@ -82,6 +153,7 @@ async fn answer<S: AsyncWrite + Unpin>(stream: &mut S, response: &Response) {
 pub fn start(
     state: Arc<Mutex<PbMapperState>>,
     shutdown: CancellationToken,
+    proxies: Option<Arc<Proxies>>,
 ) -> std::io::Result<String> {
     let name = endpoint::endpoint();
 
@@ -111,7 +183,7 @@ pub fn start(
                                 }
                             },
                         );
-                        tokio::spawn(serve_one(state.clone(), connected));
+                        tokio::spawn(serve_one(state.clone(), proxies.clone(), connected));
                     }
                 }
             }
@@ -129,7 +201,7 @@ pub fn start(
                     _ = shutdown.cancelled() => break,
                     result = listener.accept() => match result {
                         Ok((stream, _)) => {
-                            tokio::spawn(serve_one(state.clone(), stream));
+                            tokio::spawn(serve_one(state.clone(), proxies.clone(), stream));
                         }
                         Err(e) => {
                             tracing::warn!("control: accept failed: {e}");
@@ -147,7 +219,7 @@ pub fn start(
 }
 
 /// Send one command to a running UI and read its answer.
-pub async fn request(command: crate::ctl::Command) -> Result<Response, FrameError> {
+pub async fn request(command: Command) -> Result<(Response, endpoint::Stream), FrameError> {
     let name = endpoint::endpoint();
     let mut stream = endpoint::connect(&name).await?;
     let request = Request {
@@ -156,5 +228,5 @@ pub async fn request(command: crate::ctl::Command) -> Result<Response, FrameErro
         command,
     };
     proto::write_frame(&mut stream, &request).await?;
-    proto::read_frame(&mut stream).await
+    Ok((proto::read_frame(&mut stream).await?, stream))
 }

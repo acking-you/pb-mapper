@@ -50,6 +50,9 @@ class ExchangeStore extends ChangeNotifier {
   int unread = 0;
   String? error;
   String? sshCommand;
+
+  /// Selected by the host only. An empty name withholds the suggestion.
+  String? sshLogin;
   String? _transfer;
   String? transferName;
   double? progress;
@@ -116,6 +119,8 @@ class ExchangeStore extends ChangeNotifier {
     final result = await _request('enable', {
       'directory': dir.path,
       'ssh': allowSsh && !_mobile,
+      if (allowSsh && !_mobile && (sshLogin?.isNotEmpty ?? false))
+        'login': sshLogin,
     });
     if (epoch == _epoch) _apply(result['snapshot'] as SharedEntry);
   }
@@ -135,6 +140,7 @@ class ExchangeStore extends ChangeNotifier {
     _snapshot = null;
     error = null;
     sshCommand = null;
+    sshLogin = null;
     busy = false;
     choosingFile = false;
     unread = 0;
@@ -387,6 +393,18 @@ class ExchangeStore extends ChangeNotifier {
         _emit();
       }
     }
+  }
+
+  Future<SharedEntry?> checkSsh({String? login}) async {
+    final epoch = _epoch;
+    if (!host && (!active || !ssh)) return null;
+    final result = await _request(host ? 'ssh_host' : 'ssh_profile', {
+      'session': ?session,
+      'login': ?login,
+    });
+    if (_disposed || epoch != _epoch) return null;
+    if (host && active) sshLogin = (result['login'] as String?) ?? '';
+    return result;
   }
 
   Future<void> connectSsh() async {

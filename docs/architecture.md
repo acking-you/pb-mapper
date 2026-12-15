@@ -225,6 +225,7 @@ pb-mapper-ffi ─▶ pb-mapper-computer-{gateway,proto} (macOS, Windows, Linux),
                  pb-mapper-computer-android (Android)
 pb-mapper-computer-gateway ─▶ pb-mapper-computer-{mcp,fleet,proto}
 pb-mapper-computer-{gateway,mcp,host,agent} ─▶ pb-mapper-exchange
+pb-mapper-ffi, pb-mapper-computer-{agent,mcp} ─▶ pb-mapper-ssh ─▶ pb-mapper-exchange
 pb-mapper-computer-mcp ─▶ pb-mapper-computer-steps ─▶ pb-mapper-computer-{agent,proto}
 pb-mapper-computer-host ─▶ pb-mapper-computer-{backend,shell}, pb-mapper-computer-{mac,win,android} (per OS),
                            pb-mapper-desktop-transport, pb-mapper-client
@@ -957,6 +958,14 @@ Nothing in the SDK crates knows it exists.
   driver's `Connector` for the authenticated handshake. `Channel<S>` keeps
   one reusable header buffer per stream. Only reads on a stale pooled
   connection can be repeated. File transfers check size and SHA-256.
+- **`pb-mapper-ssh/`** builds OpenSSH commands and config blocks. Each
+  `Proxy<C>` keeps at most 128 weak routes. The app starts separate
+  registries for its viewer and agent workbench only after claiming the
+  local control socket or named pipe. Desktop runners send `ssh-proxy`
+  directly to the Rust CLI before starting Flutter. One framed request and
+  acknowledgement turn that connection into a byte stream. Each launch
+  must pass exchange admission, certificate and room checks again. The
+  system SSH client authenticates the user and verifies the SSH host key.
 - **`pb-mapper-computer-steps/`** validates a complete script before sending
   input. A script holds the driver's input turn and reports progress to a
   caller-provided callback. The app and gateway share the same interpreter.

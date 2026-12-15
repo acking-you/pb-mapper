@@ -22,6 +22,7 @@ desktop-test-source = ["pb-mapper-desktop-video-ffi/desktop-test-source"]
 phone-probe = ["dep:pb-mapper-phone-probe"]
 
 [dependencies]
+pb-mapper-ssh.workspace = true
 data-encoding.workspace = true
 slab.workspace = true
 serde.workspace = true

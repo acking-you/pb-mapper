@@ -107,6 +107,7 @@ final class ViewerActions {
     this.onBack,
     this.onGestureSheet,
     this.onExchange,
+    this.onSsh,
     this.onReconnect,
     this.onPasteNewInvite,
   });
@@ -128,6 +129,7 @@ final class ViewerActions {
   final ValueChanged<int> onMaxFps;
   final VoidCallback onTypeText;
   final VoidCallback? onExchange;
+  final VoidCallback? onSsh;
 
   /// The remote display's real mode (R8): live, never a reconnect.
   final ValueChanged<DisplayModeTarget> onDisplayMode;
@@ -688,6 +690,13 @@ List<ViewerMenuEntry> moreMenu(
   if (!touch) {
     return [
       sharing,
+      if (a.onSsh != null && !a.input.androidHost)
+        ViewerMenuItem(
+          key: const Key('viewer-ssh'),
+          label: l10n.exchangeSsh,
+          icon: AppIcons.key,
+          onSelected: a.onSsh!,
+        ),
       ViewerMenuItem(
         key: const Key('viewer-type-text'),
         label: l10n.viewerTypeText,

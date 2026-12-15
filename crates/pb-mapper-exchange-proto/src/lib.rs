@@ -24,6 +24,18 @@ pub fn valid_name(name: &str) -> bool {
         })
 }
 
+/// Portable subset for a login suggested in a command or an ssh_config
+/// directive. No shell syntax, OpenSSH tokens, leading option or line break.
+pub fn valid_login(login: &str) -> bool {
+    !login.is_empty()
+        && login.len() <= 128
+        && login.trim() == login
+        && !login.starts_with('-')
+        && login
+            .chars()
+            .all(|ch| ch.is_alphanumeric() || matches!(ch, '-' | '_' | '.' | '@' | ' '))
+}
+
 pub fn valid_id(id: &str) -> bool {
     id.len() == 43
         && id
@@ -142,12 +154,14 @@ pub enum Request<S = String> {
         limit: u32,
     },
     Ssh,
+    /// Only on a pipe which echoed the session on a List response.
+    SshInfo,
 }
 
 impl<S: AsRef<str>> Request<S> {
     pub fn valid(&self, len: usize) -> bool {
         match self {
-            Self::List { .. } | Self::Ssh => len == 0,
+            Self::List { .. } | Self::Ssh | Self::SshInfo => len == 0,
             Self::Message => (1..=MAX_MESSAGE).contains(&len),
             Self::Clipboard => len <= MAX_CLIPBOARD,
             Self::Put(upload) => upload.valid(len),
@@ -193,6 +207,10 @@ pub enum Response {
         offset: u64,
     },
     Ssh,
+    SshInfo {
+        listening: bool,
+        login: Option<String>,
+    },
     Refused {
         reason: Refusal,
     },
@@ -201,6 +219,9 @@ pub enum Response {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Record<T, S = String> {
+    /// Requests pin the target room. On a Snapshot, echoing its ID also
+    /// advertises support for the session-bound SshInfo query on this pipe.
+    /// A v1 reader already accepts and ignores the echo. A v1 writer omits it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session: Option<S>,
     pub header: T,

@@ -97,6 +97,7 @@ pub struct Room {
     cancel: CancellationToken,
     capacity: Semaphore,
     ssh: bool,
+    ssh_login: parking_lot::RwLock<Option<String>>,
 }
 
 impl Room {
@@ -113,8 +114,26 @@ impl Room {
             directory: directory.to_owned(),
             capacity: Semaphore::new(4),
             cancel: CancellationToken::new(),
+            ssh_login: Default::default(),
             ssh: ssh && !cfg!(any(target_os = "android", target_os = "ios")),
         }))
+    }
+
+    /// Optional hint chosen on the host. OpenSSH owns login authorization.
+    /// A remote exchange has no operation to change the hint or OS settings.
+    pub fn suggest_ssh_login(&self, login: Option<String>) -> Result<()> {
+        if !self.ssh || !self.active() {
+            return Err(Refusal::Disabled.into());
+        }
+        if login.as_deref().is_some_and(|name| !valid_login(name)) {
+            return Err(Refusal::Invalid.into());
+        }
+        *self.ssh_login.write() = login;
+        Ok(())
+    }
+
+    pub fn ssh_login(&self) -> Option<String> {
+        self.ssh_login.read().clone()
     }
 
     pub fn id(&self) -> &str {
@@ -360,6 +379,11 @@ impl Room {
                 });
                 Response::Aborted
             }
+            Request::SshInfo if self.ssh => Response::SshInfo {
+                listening: ssh::listening().await,
+                login: self.ssh_login(),
+            },
+            Request::SshInfo => return Err(Refusal::Disabled.into()),
             Request::Ssh => return Err(Refusal::Invalid.into()),
         };
         Ok((response, Bytes::new()))
@@ -391,7 +415,9 @@ impl Room {
                 return Err(Refusal::Invalid.into());
             }
             let data = channel.payload(bytes).await?;
-            if session.is_some_and(|id| id != self.session) {
+            if session.as_deref().is_some_and(|id| id != self.session)
+                || (matches!(header, Request::SshInfo) && session.is_none())
+            {
                 channel
                     .write(
                         Response::Refused {
@@ -416,7 +442,8 @@ impl Room {
                     (Response::Refused { reason }, Bytes::new())
                 }
             };
-            channel.write(reply, &data, None).await?;
+            let echo = (self.ssh && matches!(reply, Response::Snapshot)).then_some(self.id());
+            channel.write(reply, &data, echo).await?;
         }
         Ok(())
     }

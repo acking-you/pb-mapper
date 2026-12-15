@@ -27,13 +27,27 @@ impl Pipe {
         data: &[u8],
         session: Option<&str>,
     ) -> Result<(Response, Bytes)> {
+        let (reply, data, _) = self.request_with_session(request, data, session).await?;
+        Ok((reply, data))
+    }
+
+    pub(super) async fn request_with_session(
+        &mut self,
+        request: &Request<&str>,
+        data: &[u8],
+        session: Option<&str>,
+    ) -> Result<(Response, Bytes, Option<String>)> {
         let max = match request {
             Request::List { .. } => MAX_SNAPSHOT,
             Request::Get { limit, .. } => *limit as usize,
             _ => 0,
         };
         self.channel.write(request, data, session).await?;
-        let Record { header, bytes, .. } = self
+        let Record {
+            header,
+            bytes,
+            session,
+        } = self
             .channel
             .read::<Response>(Duration::from_secs(20))
             .await?
@@ -45,7 +59,7 @@ impl Pipe {
         if let Response::Refused { reason } = header {
             return Err(reason.into());
         }
-        Ok((header, data))
+        Ok((header, data, session))
     }
 }
 

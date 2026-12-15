@@ -250,6 +250,12 @@ export interface Exchange {
   ssh: boolean;
 }
 
+export interface SshProfile {
+  profile: { fingerprint: string; session: string; listening: boolean; login: string | null };
+  connection: { alias: string; command: string; config: string; login: string } | null;
+  tier: string;
+}
+
 export interface ActionOptions extends Record<string, unknown> {
   action_id?: string;
   capture?: number;
@@ -312,6 +318,7 @@ export class ComputerClient {
   shareClipboard(computer: string, text: string, exchange?: Pick<Exchange, "session">): Promise<ToolReply<{ seq: number; receipt: ActionReceipt }>>;
   sendFile(computer: string, path: string, name?: string, exchange?: Pick<Exchange, "session">): Promise<SharedFile>;
   receiveFile(computer: string, id: string, path: string, exchange?: Pick<Exchange, "session">): Promise<SharedFile>;
+  sshProfile(computer: string, options?: { session?: string; login?: string }): Promise<SshProfile>;
   openSsh(computer: string, exchange?: Pick<Exchange, "session">): Promise<{ host: "127.0.0.1"; port: number; connect_within_secs: number }>;
   tools(): Promise<Tool[]>;
   /** Local observations only. Does not open a connection or reset its idle timer. */

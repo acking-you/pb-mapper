@@ -11,6 +11,7 @@ description = "The controller side of pb-mapper's computer use: a client of the 
 publish = ["crates-io"]
 
 [dependencies]
+pb-mapper-ssh.workspace = true
 pb-mapper-exchange.workspace = true
 pb-mapper-client = { workspace = true, features = ["p2p"] }
 pb-mapper-computer-actions.workspace = true

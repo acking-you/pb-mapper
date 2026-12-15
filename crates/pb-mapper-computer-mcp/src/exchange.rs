@@ -31,6 +31,11 @@ struct Message {
 }
 
 #[derive(Deserialize)]
+struct Profile {
+    login: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct List {
     since: Option<u64>,
 }
@@ -128,6 +133,18 @@ pub(super) async fn call(driver: &Driver, name: &str, arguments: Value) -> Resul
                     file.size
                 ),
             ))
+        }
+        "ssh_profile" => {
+            let Profile { login } = parse(arguments)?;
+            let settings = pb_mapper_ssh::prepare(&endpoint, driver.ssh_proxy(), login.as_deref())
+                .await
+                .map_err(failure)?;
+            let data =
+                json!({"profile":settings.profile,"connection":settings.connection,"tier":tier});
+            let text = format!(
+                "SSH readiness and connection settings. Verify host keys normally.\n{data}"
+            );
+            Ok(Reply::new(data, text))
         }
         "open_ssh" => {
             let tunnel = endpoint.open_ssh().await.map_err(failure)?;

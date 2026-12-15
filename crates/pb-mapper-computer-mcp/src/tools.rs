@@ -56,6 +56,7 @@ pub fn catalogue(whose: Catalogue) -> Vec<Value> {
                     | "share_clipboard"
                     | "send_file"
                     | "receive_file"
+                    | "ssh_profile"
                     | "open_ssh"
             ) {
                 properties.insert("exchange_session".into(), json!({
@@ -313,6 +314,14 @@ fn tools() -> Vec<Tool> {
             schema(
                 json!({"id":{"type":"string"},"offset":{"type":"integer","minimum":0},"max_bytes":{"type":"integer","minimum":1,"maximum":1048576}}),
                 &["id"],
+            ),
+        ),
+        tool(
+            "ssh_profile",
+            "Check SSH availability and the login suggested by the host. An attached desktop app also returns an OpenSSH ProxyCommand and config when ready. Keep host key checks and use your own SSH credentials. No OS settings are changed.",
+            schema(
+                json!({"login":{"type":"string","maxLength":128,"description":"Existing SSH login, if the host has not suggested one."}}),
+                &[],
             ),
         ),
         tool(
