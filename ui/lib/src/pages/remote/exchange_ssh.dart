@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../common/l10n_extension.dart';
+import '../../ffi/desktop_api.dart' show DesktopCallException;
 import '../../ffi/openssh.dart';
 import '../../state/exchange_store.dart';
 import '../../theme/app_icons.dart';
@@ -251,13 +252,24 @@ class SshConnectionPanel extends StatefulWidget {
 
 class _SshConnectionPanelState extends State<SshConnectionPanel> {
   final _login = TextEditingController();
+  final _port = TextEditingController();
   bool _loading = false;
-  bool _edited = false;
   bool _failed = false;
   bool? _client;
   bool? _listening;
-  bool? _proxy;
-  SharedEntry? _connection;
+  String? _bindError;
+  SharedEntry? _mapping;
+  Future<SharedEntry?>? _advanced;
+
+  String get _currentLogin => _mapping?['login'] as String? ?? '';
+  String get _currentPort => _mapping?['port']?.toString() ?? '';
+  bool get _dirty =>
+      _login.text.trim() != _currentLogin || _port.text != _currentPort;
+  int? get _requestedPort => int.tryParse(_port.text);
+  bool get _invalidPort {
+    final port = _requestedPort;
+    return _port.text.isNotEmpty && (port == null || port < 1 || port > 65535);
+  }
 
   @override
   void initState() {
@@ -266,50 +278,97 @@ class _SshConnectionPanelState extends State<SshConnectionPanel> {
   }
 
   @override
+  void didUpdateWidget(SshConnectionPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final next = widget.store.sshMapping;
+    if (_loading || _mapping == null || identical(next, _mapping)) return;
+    // Follow the agent's port without overwriting an unsaved edit.
+    final editing = _port.text != _currentPort;
+    _mapping = next;
+    if (next == null) {
+      _listening = null;
+      _failed = true;
+    } else if (!editing) {
+      _port.text = _currentPort;
+    }
+  }
+
+  @override
   void dispose() {
     _login.dispose();
+    _port.dispose();
     super.dispose();
   }
 
+  void _restore() {
+    _login.text = _currentLogin;
+    _port.text = _currentPort;
+    _bindError = null;
+  }
+
   Future<void> _check() async {
-    if (_loading) return;
+    if (_loading || _invalidPort) return;
+    if (_client != true && !Platform.isAndroid && !Platform.isIOS) {
+      unawaited(
+        OpenSsh.hasClient().then((found) {
+          if (mounted) setState(() => _client = found);
+        }),
+      );
+    }
     setState(() {
       _loading = true;
       _failed = false;
-      _connection = null;
+      _bindError = null;
+      _advanced = null;
     });
+    final value = _login.text.trim();
+    final login = value == _currentLogin
+        ? widget.store.sshLogin
+        : (value.isEmpty ? null : value);
     try {
-      final login = _login.text.trim();
-      final (client, reply) = await (
-        OpenSsh.hasClient(),
-        widget.store.checkSsh(
-          login: _edited && login.isNotEmpty ? login : null,
-        ),
-      ).wait;
+      // Omit the port on refresh so a change made by the agent is picked
+      // up instead of silently replacing it with the old value.
+      final reply = await widget.store.connectSsh(
+        login: login,
+        localPort: _port.text == _currentPort ? null : _requestedPort,
+      );
       if (!mounted || reply == null) return;
-      final profile = reply['profile'] as SharedEntry;
-      _listening = profile['listening'] == true;
-      _client = client;
-      _proxy = reply['proxy'] == true;
-      _connection = reply['connection'] as SharedEntry?;
-      if (!_edited || login.isEmpty) {
-        _login.text = profile['login'] as String? ?? '';
-        _edited = false;
+      _listening = reply['listening'] != false;
+      _mapping = _listening! ? reply : null;
+      if (_mapping != null) _restore();
+    } on DesktopCallException catch (e) {
+      if (e.code == 'ADDRESS_IN_USE' || e.code == 'INVALID_ADDRESS') {
+        _bindError = e.code;
+        _listening = true;
+      } else {
+        _failed = true;
       }
     } catch (_) {
       _failed = true;
-      _listening = null;
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          if (_failed) {
+            _listening = null;
+            _mapping = null;
+          }
+        });
+      }
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final store = widget.store;
     final l = context.l10n;
     final mobile = Platform.isAndroid || Platform.isIOS;
-    final connection = _connection;
+    final error = _invalidPort
+        ? l.sshPortInvalid
+        : switch (_bindError) {
+            'ADDRESS_IN_USE' => l.sshPortBusy,
+            'INVALID_ADDRESS' => l.sshPortDenied,
+            _ => null,
+          };
     return ListView(
       padding: const EdgeInsets.symmetric(vertical: 12),
       children: [
@@ -321,8 +380,8 @@ class _SshConnectionPanelState extends State<SshConnectionPanel> {
         ),
         if (_listening == false)
           Text(l.sshRemoteHelp)
-        else if (!mobile) ...[
-          if (_client == false) ...[
+        else if (_listening == true || _failed) ...[
+          if (_client == false && !mobile) ...[
             Text(l.sshMissingClient),
             if (Platform.isWindows)
               TextButton(
@@ -330,84 +389,149 @@ class _SshConnectionPanelState extends State<SshConnectionPanel> {
                 child: Text(l.sshOptionalFeatures),
               ),
           ],
-          if (_proxy == false) Text(l.sshProxyUnavailable),
-          if (_proxy != null || _failed) ...[
-            const SizedBox(height: 10),
-            TextField(
-              controller: _login,
-              enabled: !_loading,
-              autocorrect: false,
-              enableSuggestions: false,
-              onSubmitted: (_) => _check(),
-              onChanged: (_) => setState(() {
-                _edited = true;
-                _connection = null;
-              }),
-              decoration: InputDecoration(
-                labelText: l.sshLogin,
-                hintText: l.sshLoginHint,
-                floatingLabelBehavior: FloatingLabelBehavior.always,
-                isDense: true,
-                border: const OutlineInputBorder(),
-              ),
+          const SizedBox(height: 10),
+          _fields(context),
+          if (error != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              error,
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
             ),
-            const SizedBox(height: 12),
-            if (connection != null) ...[
-              _CopyBlock(
-                text: connection['command'] as String,
-                title: Platform.isWindows ? l.sshPowerShell : l.sshTerminal,
-                action: l.sshCopyCommand,
-                primary: true,
-              ),
-              const SizedBox(height: 10),
-              Text(
-                l.sshCommandHelp,
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-              ExpansionTile(
-                tilePadding: EdgeInsets.zero,
-                trailing: const Icon(AppIcons.chevronDown, size: 18),
-                title: Text(l.sshAlias),
-                subtitle: Text('ssh ${connection['alias']}'),
-                children: [
-                  _CopyBlock(
-                    title: l.sshAliasHelp,
-                    text: connection['config'] as String,
-                    action: l.sshCopyConfig,
-                  ),
-                ],
-              ),
-            ] else if (!_loading && _proxy != false)
-              FilledButton.icon(
-                onPressed: _login.text.trim().isEmpty ? null : _check,
-                icon: const Icon(AppIcons.workbench, size: 16),
-                label: Text(l.sshMakeCommand),
-              ),
           ],
-        ],
-        if (!_loading && _listening != false)
-          ExpansionTile(
-            tilePadding: EdgeInsets.zero,
-            trailing: const Icon(AppIcons.chevronDown, size: 18),
-            initiallyExpanded: mobile || _proxy == false || _failed,
-            title: Text(l.sshOneTime),
-            children: [
-              Text(l.exchangeSshAbout),
-              const SizedBox(height: 8),
-              if (store.sshCommand case final command?)
-                _CopyBlock(title: '', text: command, action: l.sshCopyCommand)
-              else
-                OutlinedButton.icon(
-                  onPressed: store.busy
-                      ? null
-                      : () => store.run(
-                          () => store.connectSsh(_login.text.trim()),
-                        ),
-                  icon: const Icon(AppIcons.workbench, size: 18),
-                  label: Text(l.exchangeSsh),
+          if (_dirty || _mapping == null)
+            Wrap(
+              alignment: WrapAlignment.end,
+              spacing: 8,
+              children: [
+                if (_mapping != null)
+                  TextButton(
+                    onPressed: _loading ? null : () => setState(_restore),
+                    child: Text(l.cancel),
+                  ),
+                FilledButton(
+                  onPressed: _loading || _invalidPort ? null : _check,
+                  child: Text(l.sshApply),
                 ),
-            ],
-          ),
+              ],
+            ),
+          if (_mapping case final mapping?) ...[
+            const SizedBox(height: 12),
+            _CopyBlock(
+              text: mapping['command'] as String,
+              title: _dirty
+                  ? l.sshCurrent
+                  : (Platform.isWindows ? l.sshPowerShell : l.sshTerminal),
+              action: l.sshCopyCommand,
+              primary: true,
+            ),
+            const SizedBox(height: 10),
+            Text(
+              l.sshCommandHelp,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ],
+          if (!mobile && !_loading)
+            ExpansionTile(
+              key: ValueKey(_login.text),
+              tilePadding: EdgeInsets.zero,
+              trailing: AnimatedRotation(
+                turns: _advanced == null ? 0 : 0.5,
+                duration: const Duration(milliseconds: 180),
+                child: const Icon(AppIcons.chevronDown, size: 18),
+              ),
+              title: Text(l.sshAdvanced),
+              onExpansionChanged: (expanded) => setState(() {
+                final login = _login.text.trim();
+                _advanced = expanded
+                    ? widget.store.checkSsh(login: login.isEmpty ? null : login)
+                    : null;
+              }),
+              children: [
+                FutureBuilder<SharedEntry?>(
+                  future: _advanced,
+                  builder: (context, state) => _proxy(context, state),
+                ),
+              ],
+            ),
+        ],
+      ],
+    );
+  }
+
+  Widget _fields(BuildContext context) {
+    final l = context.l10n;
+    final login = TextField(
+      controller: _login,
+      enabled: !_loading,
+      autocorrect: false,
+      enableSuggestions: false,
+      onSubmitted: (_) => _check(),
+      onChanged: (_) => setState(() => _advanced = null),
+      decoration: InputDecoration(
+        labelText: l.sshLogin,
+        hintText: l.sshLoginHint,
+        floatingLabelBehavior: FloatingLabelBehavior.always,
+        isDense: true,
+        border: const OutlineInputBorder(),
+      ),
+    );
+    final port = TextField(
+      controller: _port,
+      enabled: !_loading,
+      keyboardType: TextInputType.number,
+      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+      onSubmitted: (_) => _check(),
+      onChanged: (_) => setState(() => _bindError = null),
+      decoration: InputDecoration(
+        labelText: l.sshLocalPort,
+        hintText: l.sshPortAuto,
+        floatingLabelBehavior: FloatingLabelBehavior.always,
+        isDense: true,
+        border: const OutlineInputBorder(),
+      ),
+    );
+    return LayoutBuilder(
+      builder: (context, box) {
+        if (box.maxWidth < 390) {
+          return Column(children: [login, const SizedBox(height: 12), port]);
+        }
+        return Row(
+          children: [
+            Expanded(flex: 2, child: login),
+            const SizedBox(width: 12),
+            Expanded(child: port),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _proxy(BuildContext context, AsyncSnapshot<SharedEntry?> state) {
+    final l = context.l10n;
+    if (state.connectionState != ConnectionState.done) {
+      return const LinearProgressIndicator();
+    }
+    final data = state.data;
+    if (data == null) return Text(l.sshProfileError);
+    if (data['proxy'] != true) return Text(l.sshProxyUnavailable);
+    if (data['profile']['listening'] != true) return Text(l.sshRemoteHelp);
+    final connection = data['connection'] as SharedEntry?;
+    if (connection == null) return Text(l.sshProxyLogin);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _CopyBlock(
+          text: connection['command'] as String,
+          title: Platform.isWindows ? l.sshPowerShell : l.sshTerminal,
+          action: l.sshCopyCommand,
+        ),
+        const SizedBox(height: 16),
+        Text('${l.sshAlias} · ssh ${connection['alias']}'),
+        _CopyBlock(
+          title: l.sshAliasHelp,
+          text: connection['config'] as String,
+          action: l.sshCopyConfig,
+        ),
       ],
     );
   }

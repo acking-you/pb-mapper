@@ -1,22 +1,76 @@
-//! An OpenSSH ProxyCommand for an already running controller. Only the
-//! controller holds an invitation. A profile names a pinned machine, never a
-//! network address. Its weak registration cannot keep an exchange alive.
+//! SSH commands shared by the app and its agents. Open a reusable port on
+//! loopback by default. The optional ProxyCommand names a pinned machine,
+//! never an invitation, and its weak route cannot keep an exchange alive.
 use parking_lot::Mutex;
 use pb_mapper_exchange::{
-    Connector, Endpoint, Peer, Refusal, Result, SshProfile, SshStream, valid_login,
+    Connector, Endpoint, Refusal, Result, SshProfile, SshRoute, SshStream, Tunnel, valid_login,
 };
-use std::{
-    collections::BTreeMap,
-    path::Path,
-    sync::{Arc, Weak},
-};
+use std::{collections::BTreeMap, num::NonZeroU16, path::Path, sync::Arc};
 
 const MAX_ROUTES: usize = 128;
 
-struct Route<C: Connector> {
-    peer: Weak<Peer<C>>,
-    session: Arc<str>,
-    fingerprint: Arc<str>,
+/// The complete command is local. Neither the login nor the chosen port
+/// changes the host-side destination.
+#[derive(Debug, serde::Serialize)]
+pub struct LocalConnection {
+    #[serde(flatten)]
+    pub tunnel: Tunnel,
+    pub command: String,
+    pub login: Option<String>,
+}
+
+/// Reuse a mapping for this sharing session. No login means OpenSSH uses
+/// its normal default, so the command never contains a placeholder.
+pub async fn open<C: Connector>(
+    target: &Endpoint<C>,
+    login: Option<String>,
+    local_port: Option<NonZeroU16>,
+) -> Result<LocalConnection> {
+    if login.as_deref().is_some_and(|name| !valid_login(name)) {
+        return Err(Refusal::Invalid.into());
+    }
+    let (tunnel, profile) = target.map_ssh(local_port).await?;
+    Ok(render_local(tunnel, login.or(profile.login)))
+}
+
+/// A view of the local command can follow a port change by another caller.
+/// The viewer's chosen login stays local. Do not bind or dial on refresh.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Displayed {
+    port: u16,
+    login: Option<String>,
+}
+
+impl Displayed {
+    pub fn refresh<C: Connector>(self, target: &Endpoint<C>) -> Result<Option<LocalConnection>> {
+        let Some(tunnel) = target.mapped_ssh()? else {
+            return Err(Refusal::Disabled.into());
+        };
+        if tunnel.port == self.port {
+            return Ok(None);
+        }
+        if self.login.as_deref().is_some_and(|name| !valid_login(name)) {
+            return Err(Refusal::Invalid.into());
+        }
+        Ok(Some(render_local(tunnel, self.login)))
+    }
+}
+
+fn render_local(tunnel: Tunnel, login: Option<String>) -> LocalConnection {
+    let Tunnel { host, port, .. } = tunnel;
+    // Both sources are checked against valid_login, including its ban
+    // on shell syntax. Use -l for a spaced or domain-qualified name.
+    let command = match &login {
+        Some(user) if user.contains([' ', '@']) => format!("ssh -p {port} -l \"{user}\" {host}"),
+        Some(user) => format!("ssh -p {port} {user}@{host}"),
+        None => format!("ssh -p {port} {host}"),
+    };
+    LocalConnection {
+        tunnel,
+        command,
+        login,
+    }
 }
 
 /// The two applications of the proxy have distinct routes even when they
@@ -29,7 +83,7 @@ pub enum Source {
 
 pub struct Proxy<C: Connector> {
     command: String,
-    routes: Mutex<BTreeMap<String, Route<C>>>,
+    routes: Mutex<BTreeMap<String, Arc<SshRoute<C>>>>,
 }
 
 /// Paste `command` in a terminal, or put `config` in ssh_config to also
@@ -104,11 +158,6 @@ impl<C: Connector> Proxy<C> {
         profile: &SshProfile,
         login: &str,
     ) -> Result<Connection> {
-        let peer = match target {
-            Endpoint::Remote(peer) => peer,
-            Endpoint::Scoped(peer, id) if id.as_ref() == profile.session => peer,
-            _ => return Err(Refusal::Conflict.into()),
-        };
         // The digest is computed locally from the TLS leaf. Use 128 bits
         // for the stable known_hosts name and the full digest on the pipe.
         let key = &profile.fingerprint;
@@ -116,39 +165,29 @@ impl<C: Connector> Proxy<C> {
         let alias = format!("pb-{}", key.get(..8).ok_or(Refusal::Invalid)?);
         let connection = render(&self.command, &name, alias, login)?;
         let mut routes = self.routes.lock();
-        routes.retain(|_, entry| entry.peer.strong_count() != 0);
+        routes.retain(|_, entry| entry.controller_alive());
         if routes
             .get(&name)
-            .is_some_and(|old| old.fingerprint.as_ref() != key)
+            .is_some_and(|old| old.fingerprint() != key)
         {
             return Err(Refusal::IdentityChanged.into());
         }
         if routes.len() >= MAX_ROUTES && !routes.contains_key(&name) {
             return Err(Refusal::Busy.into());
         }
-        routes.insert(
-            name,
-            Route {
-                fingerprint: key.as_str().into(),
-                peer: Arc::downgrade(peer),
-                session: profile.session.as_str().into(),
-            },
-        );
+        routes.insert(name, target.ssh_route(profile)?);
         Ok(connection)
     }
 
     /// No lock crosses an await and no type-erased stream is in the path.
     pub async fn connect(&self, alias: &str) -> Result<SshStream> {
-        let (target, fingerprint) = {
-            let routes = self.routes.lock();
-            let route = routes.get(alias).ok_or(Refusal::Missing)?;
-            let peer = route.peer.upgrade().ok_or(Refusal::Disabled)?;
-            (
-                Endpoint::Scoped(peer, route.session.clone()),
-                route.fingerprint.clone(),
-            )
-        };
-        target.ssh_stream(&fingerprint).await
+        let route = self
+            .routes
+            .lock()
+            .get(alias)
+            .cloned()
+            .ok_or(Refusal::Missing)?;
+        route.connect().await
     }
 }
 

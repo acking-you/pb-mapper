@@ -76,7 +76,7 @@ pub struct Peer<C: Connector> {
     connector: C,
     idle: Mutex<Option<(Pipe, Instant)>>,
     pub(super) cancel: CancellationToken,
-    pub(super) ssh: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    pub(super) ssh: Mutex<Option<Box<ssh::Mapping<C>>>>,
 }
 
 impl<C: Connector> Peer<C> {
@@ -85,7 +85,7 @@ impl<C: Connector> Peer<C> {
             connector,
             idle: Mutex::new(None),
             cancel: CancellationToken::new(),
-            ssh: parking_lot::Mutex::new(None),
+            ssh: Mutex::new(None),
         })
     }
 
@@ -94,8 +94,8 @@ impl<C: Connector> Peer<C> {
         if let Ok(mut guard) = self.idle.try_lock() {
             guard.take();
         }
-        if let Some(task) = self.ssh.lock().take() {
-            task.abort();
+        if let Ok(mut guard) = self.ssh.try_lock() {
+            guard.take();
         }
     }
 

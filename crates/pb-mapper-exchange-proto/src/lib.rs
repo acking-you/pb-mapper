@@ -154,7 +154,10 @@ pub enum Request<S = String> {
         limit: u32,
     },
     Ssh,
-    /// Only on a pipe which echoed the session on a List response.
+    /// Only on a pipe which echoed the session on a full List response.
+    /// A second echo on the SshInfo reply keeps this pipe open until
+    /// sharing or authorization ends. The controller may send a single
+    /// 0x00 byte per keepalive. No further request or reply follows.
     SshInfo,
 }
 

@@ -2,79 +2,251 @@
 //! port argument. End-to-end SSH authentication is still the user's.
 use super::*;
 use ring::digest::{SHA256, digest};
+use std::{net::Ipv4Addr, num::NonZeroU16, sync::Weak};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional},
     net::{TcpListener, TcpStream},
-    sync::Semaphore,
+    sync::{Semaphore, mpsc, oneshot},
+    task::JoinSet,
 };
-use tokio_util::sync::CancellationToken;
+use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 
-const TTL: u64 = 30;
+const MAX_STREAMS: usize = 4;
+const LEGACY_POLL: Duration = Duration::from_secs(5);
+// Keep the control pipe alive across the forwarding layer's idle timeout.
+// No SSH connection or room snapshot is needed for a heartbeat.
+const WATCH_INTERVAL: Duration = Duration::from_secs(15);
 
-#[derive(serde::Serialize)]
+#[derive(Debug, serde::Serialize)]
 pub struct Tunnel {
     pub host: &'static str,
     pub port: u16,
+    /// Compatibility with the one-use API. Zero means no connect deadline.
     pub connect_within_secs: u64,
 }
 
-impl<C: Connector> Peer<C> {
-    pub(super) async fn open_ssh(&self, session: Option<&str>) -> Result<Tunnel> {
-        if self
-            .ssh
-            .lock()
-            .as_ref()
-            .is_some_and(|task| !task.is_finished())
+/// The room has separate budgets for waiting controllers, active SSH
+/// streams and ordinary exchange requests. Idle mappings never dial sshd.
+pub(super) struct Access {
+    pub login: parking_lot::RwLock<Option<String>>,
+    streams: Semaphore,
+    observers: Semaphore,
+}
+
+impl Access {
+    pub(super) fn new() -> Self {
+        Self {
+            login: Default::default(),
+            streams: Semaphore::new(MAX_STREAMS),
+            observers: Semaphore::new(8),
+        }
+    }
+
+    pub(super) async fn observe<S: AsyncRead + AsyncWrite + Unpin>(
+        &self,
+        channel: &mut Channel<S>,
+        session: &str,
+    ) -> Result<()> {
+        let Ok(_permit) = self.observers.try_acquire() else {
+            return channel.refuse(Refusal::Busy).await;
+        };
+        let response = Response::SshInfo {
+            listening: listening().await,
+            login: self.login.read().clone(),
+        };
+        // The owner, room and grant cancellation paths all drop this
+        // connection. A profile-only caller closes its end immediately.
+        channel.write(response, &[], Some(session)).await?;
+        while let Ok(0) = channel.stream.read_u8().await {}
+        Ok(())
+    }
+
+    pub(super) async fn bridge<S: AsyncRead + AsyncWrite + Unpin>(
+        &self,
+        channel: &mut Channel<S>,
+    ) -> Result<()> {
+        bridge_to(channel, &self.streams, 22).await
+    }
+}
+
+/// A controller, its selected exchange and the full peer certificate pin.
+/// Neither a local port nor a ProxyCommand keeps the controller alive.
+pub struct SshRoute<C: Connector> {
+    peer: Weak<Peer<C>>,
+    session: Arc<str>,
+    fingerprint: String,
+}
+
+impl<C: Connector> SshRoute<C> {
+    pub fn fingerprint(&self) -> &str {
+        &self.fingerprint
+    }
+
+    pub fn controller_alive(&self) -> bool {
+        self.peer
+            .upgrade()
+            .is_some_and(|peer| !peer.cancel.is_cancelled())
+    }
+
+    fn target(&self) -> Result<Endpoint<C>> {
+        let peer = self.peer.upgrade().ok_or(Refusal::Disabled)?;
+        Ok(Endpoint::Scoped(peer, self.session.clone()))
+    }
+
+    /// A route is a pin only. Every client needs fresh admission.
+    pub async fn connect(&self) -> Result<SshStream> {
+        self.target()?.ssh_stream(&self.fingerprint).await
+    }
+}
+
+pub(super) struct Mapping<C: Connector> {
+    route: Arc<SshRoute<C>>,
+    local: LocalPort,
+}
+
+struct Rebind {
+    listener: TcpListener,
+    ready: oneshot::Sender<()>,
+}
+
+struct LocalPort {
+    port: u16,
+    replace: mpsc::Sender<Rebind>,
+    worker: AbortOnDropHandle<()>,
+}
+
+impl LocalPort {
+    async fn bind(port: Option<NonZeroU16>) -> Result<TcpListener> {
+        let port = port.map_or(0, NonZeroU16::get);
+        TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+            .await
+            .map_err(|source| Error::LocalPort { port, source })
+    }
+
+    async fn change_port(&mut self, port: Option<NonZeroU16>) -> Result<()> {
+        if let Some(port) = port
+            && self.port != port.get()
         {
-            return Err(Refusal::Busy.into());
+            // Bind first. A conflict leaves the old command and all
+            // established connections intact. Acknowledge after the old
+            // listener has closed, so the caller can reuse it immediately.
+            let listener = Self::bind(Some(port)).await?;
+            let (ready, applied) = oneshot::channel();
+            self.replace
+                .send(Rebind { listener, ready })
+                .await
+                .map_err(|_| Refusal::Disabled)?;
+            self.port = port.get();
+            applied.await.map_err(|_| Refusal::Disabled)?;
         }
-        let mut pipe = self.open().await?;
-        pipe.channel.upgrade_ssh(session).await?;
-        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+        Ok(())
+    }
+
+    fn tunnel(&self) -> Tunnel {
+        Tunnel {
+            host: "127.0.0.1",
+            port: self.port,
+            connect_within_secs: 0,
+        }
+    }
+
+    fn start<F, T>(
+        listener: TcpListener,
+        ended: impl Future<Output = ()> + Send + 'static,
+        connect: F,
+    ) -> Result<Self>
+    where
+        F: Fn(TcpStream) -> T + Send + 'static,
+        T: Future<Output = ()> + Send + 'static,
+    {
         let port = listener.local_addr()?.port();
-        let mut current = self.ssh.lock();
-        if self.cancel.is_cancelled() {
-            return Err(Refusal::Disabled.into());
+        let (replace, updates) = mpsc::channel(1);
+        let worker = AbortOnDropHandle::new(tokio::spawn(serve(listener, updates, ended, connect)));
+        Ok(Self {
+            port,
+            replace,
+            worker,
+        })
+    }
+}
+
+/// One accept loop for this sharing session. Changing the listening port
+/// does not drop established streams. Losing the grant drops them all.
+async fn serve<F, T>(
+    mut listener: TcpListener,
+    mut updates: mpsc::Receiver<Rebind>,
+    ended: impl Future<Output = ()>,
+    connect: F,
+) where
+    F: Fn(TcpStream) -> T,
+    T: Future<Output = ()> + Send + 'static,
+{
+    let mut streams = JoinSet::new();
+    tokio::pin!(ended);
+    loop {
+        tokio::select! {
+            biased;
+            () = &mut ended => return,
+            next = updates.recv() => match next {
+                Some(next) => {
+                    listener = next.listener;
+                    let _ = next.ready.send(());
+                }
+                None => return,
+            },
+            _ = streams.join_next(), if !streams.is_empty() => {},
+            connection = listener.accept() => match connection {
+                Ok((local, _)) if streams.len() < MAX_STREAMS => {
+                    streams.spawn(connect(local));
+                }
+                Ok(_) => {} // The local client can try again after a stream closes.
+                Err(e) if e.kind() == io::ErrorKind::ConnectionAborted => {}
+                Err(_) => return,
+            }
         }
-        if current.as_ref().is_some_and(|task| !task.is_finished()) {
-            return Err(Refusal::Busy.into());
-        }
-        *current = Some(tokio::spawn(async move {
-            // Move the whole pipe into the task to keep the tunnel alive.
-            let mut connection = pipe;
-            let remote = &mut connection.channel.stream;
-            // Buffer the banner first. A closed host will also retire a
-            // listener that has not yet accepted a local SSH client.
-            let mut banner = Vec::with_capacity(256);
-            let wait = async {
-                let mut buffer = [0u8; 1024];
-                loop {
-                    tokio::select! {
-                        accepted = listener.accept() => return accepted,
-                        n = remote.read(&mut buffer) => {
-                            let n = n?;
-                            if n == 0 || banner.len() + n > 64 * 1024 {
-                                return Err(io::ErrorKind::InvalidData.into());
-                            }
-                            banner.extend_from_slice(&buffer[..n]);
-                        }
+    }
+}
+
+/// A session echo on SshInfo offers a dedicated lifetime signal. Older hosts
+/// instead answer their existing revision query on the pooled control pipe.
+enum Watch {
+    Attached(Box<Pipe>),
+    Legacy(u64),
+}
+
+impl Watch {
+    async fn ended<C: Connector>(self, route: Arc<SshRoute<C>>) {
+        match self {
+            Self::Attached(mut pipe) => {
+                let stream = &mut pipe.channel.stream;
+                // An EOF or any reply ends the grant. Only the negotiated
+                // watch accepts these bytes, never an SSH data stream.
+                while tokio::time::timeout(WATCH_INTERVAL, stream.read_u8())
+                    .await
+                    .is_err()
+                {
+                    if stream.write_u8(0).await.is_err() || stream.flush().await.is_err() {
+                        return;
                     }
                 }
-            };
-            if let Ok(Ok((mut local, _))) =
-                tokio::time::timeout(Duration::from_secs(TTL), wait).await
-            {
-                drop(listener);
-                if local.write_all(&banner).await.is_ok() {
-                    let _ = copy_bidirectional(&mut local, remote).await;
-                }
             }
-        }));
-        Ok(Tunnel {
-            host: "127.0.0.1",
-            port,
-            connect_within_secs: TTL,
-        })
+            Self::Legacy(mut revision) => loop {
+                tokio::time::sleep(LEGACY_POLL).await;
+                let Ok(target) = route.target() else { return };
+                // When the legacy host and its relay disappear together, do
+                // not keep a stale listener through a full reconnect cycle.
+                let check = target.snapshot(Some(revision));
+                match tokio::time::timeout(LEGACY_POLL, check).await {
+                    Ok(Ok(None)) => {}
+                    Ok(Ok(Some(snapshot)))
+                        if snapshot.ssh && snapshot.session == route.session.as_ref() =>
+                    {
+                        revision = snapshot.revision;
+                    }
+                    _ => return,
+                }
+            },
+        }
     }
 }
 
@@ -110,7 +282,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
         }
     }
 
-    async fn profile(&mut self, fingerprint: String, session: Option<&str>) -> Result<SshProfile> {
+    async fn profile(
+        &mut self,
+        fingerprint: String,
+        session: Option<&str>,
+    ) -> Result<(SshProfile, Option<u64>)> {
         let (Response::Snapshot, data, echo) = self
             .request_with_session(&Request::List { since: None }, &[], session)
             .await?
@@ -125,8 +301,18 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
         if session.is_some_and(|pin| pin != id) || echo.as_deref().is_some_and(|pin| pin != id) {
             return Err(Refusal::Conflict.into());
         }
+        let mut poll_since = Some(snapshot.revision);
         let (listening, login) = if echo.is_some() {
-            match self.request(&Request::SshInfo, &[], Some(&id)).await?.0 {
+            let (reply, _, observed) = self
+                .request_with_session(&Request::SshInfo, &[], Some(&id))
+                .await?;
+            if let Some(observed) = observed {
+                if observed != id {
+                    return Err(Refusal::Conflict.into());
+                }
+                poll_since = None;
+            }
+            match reply {
                 Response::SshInfo { listening, login }
                     if login.as_deref().is_none_or(valid_login) =>
                 {
@@ -143,12 +329,34 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
                 Err(error) => return Err(error),
             }
         };
-        Ok(SshProfile {
-            fingerprint,
-            session: id,
-            login,
-            listening,
-        })
+        Ok((
+            SshProfile {
+                fingerprint,
+                session: id,
+                login,
+                listening,
+            },
+            poll_since,
+        ))
+    }
+}
+
+impl<C: Connector> Peer<C> {
+    async fn inspect(&self, session: Option<&str>) -> Result<(SshProfile, Watch)> {
+        tokio::select! {
+            biased;
+            () = self.cancel.cancelled() => Err(Refusal::Disabled.into()),
+            result = async {
+                let mut pipe = self.open().await?;
+                let fingerprint = pipe.fingerprint()?;
+                let (profile, poll) = pipe.channel.profile(fingerprint, session).await?;
+                let watch = match poll {
+                    None => Watch::Attached(Box::new(pipe)),
+                    Some(revision) => Watch::Legacy(revision),
+                };
+                Ok((profile, watch))
+            } => result,
+        }
     }
 }
 
@@ -173,22 +381,104 @@ impl SshStream {
 }
 
 impl<C: Connector> Endpoint<C> {
+    fn remote(&self) -> Result<(&Arc<Peer<C>>, Option<&str>)> {
+        match self {
+            Self::Remote(peer) => Ok((peer, None)),
+            Self::Scoped(peer, id) => Ok((peer, Some(id.as_ref()))),
+            Self::Host(_) => Err(Refusal::Invalid.into()),
+        }
+    }
+
     /// Inspect once, on an authenticated pipe. No authorization is cached.
     pub async fn ssh_profile(&self) -> Result<SshProfile> {
-        let (peer, session) = match self {
-            Self::Remote(peer) => (peer, None),
-            Self::Scoped(peer, id) => (peer, Some(id.as_ref())),
-            Self::Host(_) => return Err(Refusal::Invalid.into()),
-        };
-        tokio::select! {
-            biased;
-            () = peer.cancel.cancelled() => Err(Refusal::Disabled.into()),
-            result = async {
-                let mut pipe = peer.open().await?;
-                let fingerprint = pipe.fingerprint()?;
-                pipe.channel.profile(fingerprint, session).await
-            } => result,
+        let (peer, session) = self.remote()?;
+        Ok(peer.inspect(session).await?.0)
+    }
+
+    /// Name the machine and sharing session to check on every future dial.
+    /// A listener and a ProxyCommand use exactly the same route checks.
+    pub fn ssh_route(&self, profile: &SshProfile) -> Result<Arc<SshRoute<C>>> {
+        let (peer, pin) = self.remote()?;
+        if pin.is_some_and(|id| id != profile.session) {
+            return Err(Refusal::Conflict.into());
         }
+        Ok(Arc::new(SshRoute {
+            peer: Arc::downgrade(peer),
+            session: profile.session.as_str().into(),
+            fingerprint: profile.fingerprint.clone(),
+        }))
+    }
+
+    /// Nonblocking local observation for a UI sharing its controller with
+    /// an agent. A port change in progress can wait for the next refresh.
+    pub fn mapped_ssh(&self) -> Result<Option<Tunnel>> {
+        let Self::Scoped(peer, id) = self else {
+            return Err(Refusal::Invalid.into());
+        };
+        let guard = peer.ssh.try_lock().map_err(|_| Refusal::Busy)?;
+        Ok(guard
+            .as_ref()
+            .filter(|m| {
+                m.route.session == *id
+                    && !m.local.worker.is_finished()
+                    && !peer.cancel.is_cancelled()
+            })
+            .map(|m| m.local.tunnel()))
+    }
+
+    /// Open a reusable loopback listener. An omitted port reuses the current
+    /// mapping or asks the OS to pick a free port on the first call.
+    pub async fn map_ssh(&self, port: Option<NonZeroU16>) -> Result<(Tunnel, SshProfile)> {
+        let (peer, session) = self.remote()?;
+        // Serialize only requests to create or change this peer's mapping.
+        // Dials, files and chat never wait for a port change.
+        let mut current = peer.ssh.lock().await;
+        let (profile, watch) = peer.inspect(session).await?;
+        if !profile.listening {
+            return Err(Refusal::SshUnavailable.into());
+        }
+        if let Some(live) = current.as_mut()
+            && !live.local.worker.is_finished()
+            && live.route.session.as_ref() == profile.session
+        {
+            if live.route.fingerprint != profile.fingerprint {
+                return Err(Refusal::IdentityChanged.into());
+            }
+            live.local.change_port(port).await?;
+            return Ok((live.local.tunnel(), profile));
+        }
+        // A new share can begin before a legacy watch notices the old
+        // one ending. Release its socket before reusing the selected port.
+        if let Some(stale) = current.take() {
+            let worker = stale.local.worker;
+            worker.abort();
+            let _ = worker.await;
+        }
+        let listener = LocalPort::bind(port).await?;
+        if peer.cancel.is_cancelled() {
+            return Err(Refusal::Disabled.into());
+        }
+        let route = self.ssh_route(&profile)?;
+        let observed = watch.ended(route.clone());
+        let cancel = peer.cancel.clone();
+        let ended = async move {
+            tokio::select! {
+                () = cancel.cancelled() => {},
+                () = observed => {},
+            }
+        };
+        let target = route.clone();
+        let local = LocalPort::start(listener, ended, move |mut local| {
+            let route = target.clone();
+            async move {
+                if let Ok(remote) = route.connect().await {
+                    let _ = remote.bridge(&mut local).await;
+                }
+            }
+        })?;
+        let tunnel = local.tunnel();
+        *current = Some(Box::new(Mapping { route, local }));
+        Ok((tunnel, profile))
     }
 
     /// Each invocation must be freshly admitted. Never retarget an old
@@ -221,7 +511,7 @@ async fn probe(port: u16) -> io::Result<TcpStream> {
 }
 
 async fn server(port: u16) -> io::Result<TcpStream> {
-    let mut ssh = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await?;
+    let mut ssh = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await?;
     let mut banner = [0u8; 8];
     ssh.read_exact(&mut banner).await?;
     if &banner != b"SSH-2.0-" {
@@ -230,21 +520,11 @@ async fn server(port: u16) -> io::Result<TcpStream> {
     Ok(ssh)
 }
 
-pub(super) async fn bridge<S: AsyncRead + AsyncWrite + Unpin>(
-    channel: &mut Channel<S>,
-    slots: Option<&Semaphore>,
-) -> Result<()> {
-    bridge_to(channel, slots, 22).await
-}
-
 async fn bridge_to<S: AsyncRead + AsyncWrite + Unpin>(
     channel: &mut Channel<S>,
-    slots: Option<&Semaphore>,
+    slots: &Semaphore,
     port: u16,
 ) -> Result<()> {
-    let Some(slots) = slots else {
-        return channel.refuse(Refusal::Disabled).await;
-    };
     let Ok(_permit) = slots.try_acquire() else {
         return channel.refuse(Refusal::Busy).await;
     };
@@ -262,6 +542,60 @@ async fn bridge_to<S: AsyncRead + AsyncWrite + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One sharing session accepts repeated clients and moves ports
+    /// without interrupting an existing stream. Revocation ends both.
+    #[tokio::test]
+    async fn local_port_follows_the_sharing_session() {
+        let stop = CancellationToken::new();
+        let mut local = LocalPort::start(
+            LocalPort::bind(None).await.unwrap(),
+            stop.clone().cancelled_owned(),
+            |mut stream| async move {
+                let (mut reader, mut writer) = stream.split();
+                let _ = tokio::io::copy(&mut reader, &mut writer).await;
+            },
+        )
+        .unwrap();
+        let dial = async |port| {
+            let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+                .await
+                .unwrap();
+            client.write_u8(42).await.unwrap();
+            assert_eq!(client.read_u8().await.unwrap(), 42);
+            client
+        };
+        let first = local.tunnel().port;
+        let mut ongoing = dial(first).await;
+        let reserved = LocalPort::bind(None).await.unwrap();
+        let chosen = reserved.local_addr().unwrap().port();
+        let port = NonZeroU16::new(chosen);
+        assert!(matches!(
+            local.change_port(port).await,
+            Err(Error::LocalPort { .. })
+        ));
+        drop(dial(first).await);
+        drop(reserved);
+        local.change_port(port).await.unwrap();
+        assert_eq!(local.tunnel().port, chosen);
+        assert!(
+            TcpStream::connect((Ipv4Addr::LOCALHOST, first))
+                .await
+                .is_err()
+        );
+        let mut next = dial(chosen).await;
+        ongoing.write_u8(7).await.unwrap();
+        assert_eq!(ongoing.read_u8().await.unwrap(), 7);
+        stop.cancel();
+        local.worker.await.unwrap();
+        assert!(
+            TcpStream::connect((Ipv4Addr::LOCALHOST, chosen))
+                .await
+                .is_err()
+        );
+        assert!(ongoing.read_u8().await.is_err());
+        assert!(next.read_u8().await.is_err());
+    }
 
     /// A v1 host does not echo the session. It must see a pinned SSH
     /// upgrade, never an unknown info request or a guessed login.
@@ -292,16 +626,15 @@ mod tests {
             host.write(Response::Ssh, &[], None).await.unwrap();
         };
         let ((), result) = tokio::join!(legacy, controller.profile(String::new(), None));
-        let profile = result.unwrap();
+        let (profile, poll) = result.unwrap();
+        assert!(poll.is_some());
         assert!(profile.listening && profile.login.is_none());
     }
 
     /// Preserve the server identification and arbitrary binary data in both directions.
     #[tokio::test]
     async fn ssh_upgrade_preserves_the_banner_and_both_streams() {
-        let ssh = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-            .await
-            .unwrap();
+        let ssh = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let port = ssh.local_addr().unwrap().port();
         let (mut client, host) = tokio::io::duplex(2048);
         let mut host = Channel::new(host);
@@ -327,8 +660,7 @@ mod tests {
             assert_eq!(reply, b"SSH-2.0-test\r\n\xff\x00\x01");
         };
         let slots = Semaphore::new(1);
-        let ((), (), result) =
-            tokio::join!(backend, local, bridge_to(&mut host, Some(&slots), port));
+        let ((), (), result) = tokio::join!(backend, local, bridge_to(&mut host, &slots, port));
         result.unwrap();
     }
 }

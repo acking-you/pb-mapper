@@ -49,10 +49,12 @@ class ExchangeStore extends ChangeNotifier {
   bool open = false;
   int unread = 0;
   String? error;
-  String? sshCommand;
 
-  /// Selected by the host only. An empty name withholds the suggestion.
+  /// The host's optional suggestion, or a controller's local override.
+  /// Neither survives a change of share or device.
   String? sshLogin;
+  SharedEntry? _sshMapping;
+  SharedEntry? get sshMapping => _sshMapping;
   String? _transfer;
   String? transferName;
   double? progress;
@@ -139,8 +141,8 @@ class ExchangeStore extends ChangeNotifier {
     _timer = null;
     _snapshot = null;
     error = null;
-    sshCommand = null;
     sshLogin = null;
+    _sshMapping = null;
     busy = false;
     choosingFile = false;
     unread = 0;
@@ -161,12 +163,20 @@ class ExchangeStore extends ChangeNotifier {
     _pollingEpoch = _epoch;
     final epoch = _epoch;
     try {
+      final shown = open ? _sshMapping : null;
       final result = await _request('snapshot', {
         'host': host,
         'session': ?session,
         'since': ?_snapshot?['revision'],
+        if (shown != null)
+          'ssh': {'port': shown['port'], 'login': shown['login']},
       });
       if (epoch != _epoch) return;
+      // A poll started before a manual port change cannot undo it.
+      if (result.containsKey('ssh') && identical(shown, _sshMapping)) {
+        _sshMapping = result['ssh'] as SharedEntry?;
+        _emit();
+      }
       final update = result['snapshot'] as SharedEntry?;
       if (update != null) _apply(update);
       if (transferring) {
@@ -410,22 +420,20 @@ class ExchangeStore extends ChangeNotifier {
     return result;
   }
 
-  Future<void> connectSsh(String login) async {
+  /// The peer owns the listener. Closing this panel does not release it.
+  Future<SharedEntry?> connectSsh({String? login, int? localPort}) async {
     final id = session;
-    if (id == null) return;
+    final epoch = _epoch;
+    if (host || id == null || !ssh) return null;
     final reply = await _request('ssh', {
       'session': id,
-      if (login.isNotEmpty) 'login': login,
+      'login': ?login,
+      'local_port': ?localPort,
     });
-    if (session != id) return;
-    final command = reply['command'] as String;
-    sshCommand = command;
-    Timer(Duration(seconds: reply['connect_within_secs'] as int), () {
-      if (sshCommand == command) {
-        sshCommand = null;
-        _emit();
-      }
-    });
+    if (_disposed || epoch != _epoch || session != id) return null;
+    _sshMapping = reply['listening'] == false ? null : reply;
+    if (_sshMapping != null) sshLogin = login;
+    return reply;
   }
 
   @override

@@ -60,8 +60,10 @@ async fn exchange_crosses_both_authenticated_channels_until_control_is_revoked()
     assert!(viewer.open_ssh().await.is_err());
     // The host withheld SSH, so even an authenticated agent gets no
     // account hint, profile or local route.
-    let denied = tool("ssh_profile", json!({"exchange_session":snap.session})).await;
-    assert_eq!(denied["error"]["kind"], "disabled", "{denied}");
+    for name in ["ssh_profile", "open_ssh"] {
+        let denied = tool(name, json!({"exchange_session":snap.session})).await;
+        assert_eq!(denied["error"]["kind"], "disabled", "{denied}");
+    }
 
     let first = vec![0xab; MAX_CHUNK];
     let begin = tool(

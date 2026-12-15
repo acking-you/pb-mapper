@@ -124,6 +124,13 @@ also stayed the same. Remote file round trips averaged 2,538.1 to 2,546.4
 allocations per run on the baseline and 2,541.1 to 2,553.6 on the current
 build. This comparison covers the cost of sharing when SSH is disabled.
 
+The second comparison in the same log repeats those six runs from the
+proxy build (`proxy-37cb1fe0`) to the reusable local port build (`mapped`).
+With SSH off, both still used 10 allocations and 1,135 bytes on unchanged
+remote polls. The median remote file round trip was 37.085 ms before
+and 36.930 ms after. The observed ranges overlap. Neither comparison
+measures the speed of an SSH transfer.
+
 ## JavaScript upload memory, 2026-12-15
 
 On the same Apple M6 and macOS 27.0, a fresh client process sends a

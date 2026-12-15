@@ -10,7 +10,7 @@ use pb_mapper::desktop::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use slab::Slab;
-use std::path::PathBuf;
+use std::{num::NonZeroU16, path::PathBuf};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Default)]
@@ -100,6 +100,7 @@ enum Request {
         computer: Option<String>,
         session: Option<String>,
         since: Option<u64>,
+        ssh: Option<pb_mapper_ssh::Displayed>,
     },
     #[serde(rename = "exchange_publish")]
     Publish {
@@ -128,6 +129,7 @@ enum Request {
         session: String,
         computer: Option<String>,
         login: Option<String>,
+        local_port: Option<NonZeroU16>,
     },
 }
 
@@ -135,6 +137,12 @@ fn failure(e: Error) -> CtlError {
     match &e {
         Error::Refused(Refusal::NoControl) => {
             CtlError::new(crate::error::ErrorCode::ControlDenied, e.to_string())
+        }
+        Error::LocalPort { source, .. } if source.kind() == std::io::ErrorKind::AddrInUse => {
+            CtlError::address_in_use(e.to_string())
+        }
+        Error::LocalPort { .. } => {
+            CtlError::new(crate::error::ErrorCode::InvalidAddress, e.to_string())
         }
         Error::Refused(Refusal::Invalid) => CtlError::invalid_argument(e.to_string()),
         Error::Refused(Refusal::Disabled | Refusal::SshUnavailable) => {
@@ -152,12 +160,12 @@ fn failure(e: Error) -> CtlError {
 /// Resolve the selected device once. The same operations then run with
 /// the concrete desktop or agent connector, including across chunks.
 enum Action {
-    Snapshot(Option<u64>),
+    Snapshot(Option<u64>, Option<pb_mapper_ssh::Displayed>),
     Publish {
         clipboard: bool,
         text: String,
     },
-    Ssh(Option<String>),
+    Ssh(Option<String>, Option<NonZeroU16>),
     Profile(Option<String>),
     Transfer {
         transfer: String,
@@ -250,7 +258,8 @@ pub(super) async fn call(handle: &PbMapperHandle, request: Value) -> Result<Valu
             computer,
             session,
             since,
-        } => (host, computer, session, Action::Snapshot(since)),
+            ssh,
+        } => (host, computer, session, Action::Snapshot(since, ssh)),
         Request::Publish {
             host,
             computer,
@@ -267,7 +276,13 @@ pub(super) async fn call(handle: &PbMapperHandle, request: Value) -> Result<Valu
             session,
             computer,
             login,
-        } => (false, computer, Some(session), Action::Ssh(login)),
+            local_port,
+        } => (
+            false,
+            computer,
+            Some(session),
+            Action::Ssh(login, local_port),
+        ),
         Request::Transfer {
             host,
             computer,
@@ -333,9 +348,18 @@ async fn execute<C: Connector>(
         None => target,
     };
     match action {
-        Action::Snapshot(since) => {
+        Action::Snapshot(since, ssh) => {
             let snapshot = target.snapshot(since).await.map_err(failure)?;
-            Ok(json!({"snapshot":snapshot}))
+            let mut reply = json!({"snapshot":snapshot});
+            if let Some(shown) = ssh {
+                match shown.refresh(&target) {
+                    Ok(Some(mapped)) => reply["ssh"] = json!(mapped),
+                    Err(Error::Refused(Refusal::Disabled)) => reply["ssh"] = Value::Null,
+                    Ok(None) | Err(Error::Refused(Refusal::Busy)) => {}
+                    Err(error) => return Err(failure(error)),
+                }
+            }
+            Ok(reply)
         }
         Action::Publish { clipboard, text } => {
             let seq = target.publish(clipboard, &text).await.map_err(failure)?;
@@ -347,16 +371,12 @@ async fn execute<C: Connector>(
                 .map_err(failure)?;
             Ok(json!(settings))
         }
-        Action::Ssh(login) => {
-            let login = login.as_deref().unwrap_or("USER");
-            if !valid_login(login) {
-                return Err(CtlError::invalid_argument("invalid SSH login"));
+        Action::Ssh(login, local_port) => {
+            match pb_mapper_ssh::open(&target, login, local_port).await {
+                Ok(connection) => Ok(json!(connection)),
+                Err(Error::Refused(Refusal::SshUnavailable)) => Ok(json!({"listening":false})),
+                Err(error) => Err(failure(error)),
             }
-            let tunnel = target.open_ssh().await.map_err(failure)?;
-            let mut reply = json!(tunnel);
-            reply["command"] =
-                format!("ssh -p {} -l \"{login}\" {}", tunnel.port, tunnel.host).into();
-            Ok(reply)
         }
         Action::Transfer {
             transfer,

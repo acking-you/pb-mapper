@@ -953,13 +953,22 @@ Nothing in the SDK crates knows it exists.
 - **`pb-mapper-exchange/`** serves one host-selected `Room`. The desktop
   and computer hosts check control and reserve capacity before accepting an
   upgrade. The room holds temporary files, chat and explicitly shared text.
-  An SSH upgrade releases its request slot and holds one of four separate
-  SSH slots until disconnect. Closing the room cancels its streams, including
-  SSH connections to the computer's existing loopback service. `Endpoint<C>` uses the viewer's or
-  driver's `Connector` for the authenticated handshake. `Channel<S>` keeps
+  An SSH upgrade releases its request slot and takes one of four SSH
+  slots until disconnect. A full list response can echo the session to
+  advertise `SshInfo`. A second echo on that reply offers a dedicated
+  connection to observe the grant. Up to eight observers use separate
+  slots. Only these connections accept single-byte keepalives. On older
+  hosts the controller checks the pinned room revision instead.
+  Each viewer or driver peer owns at most one loopback SSH listener.
+  Rebinding swaps the listening socket after a successful bind and keeps
+  established streams alive. Ending the grant closes the listener and
+  all its streams. Both the listener and the proxy use `SshRoute<C>` to
+  check the certificate and room on every dial. `Endpoint<C>` uses the
+  viewer's or driver's `Connector` for the authenticated handshake. `Channel<S>` keeps
   one reusable header buffer per stream. Only reads on a stale pooled
   connection can be repeated. File transfers check size and SHA-256.
-- **`pb-mapper-ssh/`** builds OpenSSH commands and config blocks. Each
+- **`pb-mapper-ssh/`** builds the mapped SSH command by default. It can
+  also build a ProxyCommand and an OpenSSH config block. Each
   `Proxy<C>` keeps at most 128 weak routes. The app starts separate
   registries for its viewer and agent workbench only after claiming the
   local control socket or named pipe. Desktop runners send `ssh-proxy`

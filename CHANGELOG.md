@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-- Prepare SSH in Files & messages. Choose a system account on the host, check OpenSSH, then copy a reusable command or SSH config on the controller. The app and its agents share the same session-bound ProxyCommand. The one-time local port remains available.
+- Set up SSH in Files & messages and copy a command that works throughout the share. The app and `open_ssh` map the host's SSH service to a reusable local port by default. Choose a port or let pb-mapper pick one. OpenSSH ProxyCommand and config snippets are available under Advanced.
 
 ## [0.21.1] - 2026-12-15
 

@@ -97,8 +97,7 @@ pub struct Room {
     directory: PathBuf,
     cancel: CancellationToken,
     capacity: Semaphore,
-    ssh_slots: Option<Semaphore>,
-    ssh_login: parking_lot::RwLock<Option<String>>,
+    ssh: Option<ssh::Access>,
 }
 
 impl Room {
@@ -115,27 +114,27 @@ impl Room {
             directory: directory.to_owned(),
             capacity: Semaphore::new(4),
             cancel: CancellationToken::new(),
-            ssh_login: Default::default(),
-            ssh_slots: (ssh && !cfg!(any(target_os = "android", target_os = "ios")))
-                .then(|| Semaphore::new(4)),
+            ssh: (ssh && !cfg!(any(target_os = "android", target_os = "ios")))
+                .then(ssh::Access::new),
         }))
     }
 
     /// Optional hint chosen on the host. OpenSSH owns login authorization.
     /// A remote exchange has no operation to change the hint or OS settings.
     pub fn suggest_ssh_login(&self, login: Option<String>) -> Result<()> {
-        if self.ssh_slots.is_none() || !self.active() {
+        let access = self.ssh.as_ref().ok_or(Refusal::Disabled)?;
+        if !self.active() {
             return Err(Refusal::Disabled.into());
         }
         if login.as_deref().is_some_and(|name| !valid_login(name)) {
             return Err(Refusal::Invalid.into());
         }
-        *self.ssh_login.write() = login;
+        *access.login.write() = login;
         Ok(())
     }
 
     pub fn ssh_login(&self) -> Option<String> {
-        self.ssh_login.read().clone()
+        self.ssh.as_ref()?.login.read().clone()
     }
 
     pub fn id(&self) -> &str {
@@ -174,7 +173,7 @@ impl Room {
                 .map(|e| e.file.clone())
                 .collect(),
             clipboard: state.clipboard.clone(),
-            ssh: self.ssh_slots.is_some(),
+            ssh: self.ssh.is_some(),
         }))
     }
 
@@ -381,12 +380,7 @@ impl Room {
                 });
                 Response::Aborted
             }
-            Request::SshInfo if self.ssh_slots.is_some() => Response::SshInfo {
-                listening: ssh::listening().await,
-                login: self.ssh_login(),
-            },
-            Request::SshInfo => return Err(Refusal::Disabled.into()),
-            Request::Ssh => return Err(Refusal::Invalid.into()),
+            Request::SshInfo | Request::Ssh => return Err(Refusal::Invalid.into()),
         };
         Ok((response, Bytes::new()))
     }
@@ -424,14 +418,20 @@ impl Room {
                 channel.refuse(Refusal::Conflict).await?;
                 continue;
             }
-            if matches!(header, Request::Ssh) {
+            if matches!(header, Request::Ssh | Request::SshInfo) {
                 drop(permit);
-                return ssh::bridge(&mut channel, self.ssh_slots.as_ref()).await;
+                let Some(access) = &self.ssh else {
+                    return channel.refuse(Refusal::Disabled).await;
+                };
+                return if matches!(header, Request::SshInfo) {
+                    access.observe(&mut channel, self.id()).await
+                } else {
+                    access.bridge(&mut channel).await
+                };
             }
             // Only a full List is a capability probe. Keep incremental
             // polling byte-identical, even when sharing SSH.
-            let advertise =
-                self.ssh_slots.is_some() && matches!(header, Request::List { since: None });
+            let advertise = self.ssh.is_some() && matches!(header, Request::List { since: None });
             let (reply, data) = match self.handle(sender, header, &data).await {
                 Ok(answer) => answer,
                 Err(error) => {

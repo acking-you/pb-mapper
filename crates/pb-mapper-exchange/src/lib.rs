@@ -8,7 +8,7 @@ mod transfer;
 pub use pb_mapper_exchange_proto::*;
 pub use peer::{Connector, Peer, Pipe, Stream};
 pub use room::{Admission, Room, Slot};
-pub use ssh::{SshProfile, SshStream, Tunnel, listening as ssh_listening};
+pub use ssh::{SshProfile, SshRoute, SshStream, Tunnel, listening as ssh_listening};
 pub use transfer::Download;
 
 use bytes::Bytes;
@@ -20,6 +20,12 @@ use tokio::io::{AsyncRead, AsyncWrite};
 pub enum Error {
     Refused(Refusal),
     Io(io::Error),
+    /// The requested loopback port could not be bound. A previous mapping
+    /// remains usable if changing the port failed.
+    LocalPort {
+        port: u16,
+        source: io::Error,
+    },
     Protocol,
     /// The write may have reached the host. Never reconnect and repeat it.
     Uncertain,
@@ -29,6 +35,11 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(e) => write!(f, "exchange I/O failed ({})", e.kind()),
+            Self::LocalPort { port, source } => write!(
+                f,
+                "cannot bind local SSH port {port} ({}). Choose another local port",
+                source.kind()
+            ),
             Self::Protocol => f.write_str("invalid exchange response or file checksum"),
             Self::Uncertain => {
                 f.write_str("exchange interrupted. Check shared items before sending again")
@@ -48,7 +59,14 @@ impl fmt::Display for Error {
         }
     }
 }
-impl std::error::Error for Error {}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::LocalPort { source, .. } | Self::Io(source) => Some(source),
+            _ => None,
+        }
+    }
+}
 impl From<io::Error> for Error {
     fn from(e: io::Error) -> Self {
         Self::Io(e)
@@ -196,11 +214,8 @@ impl<C: Connector> Endpoint<C> {
         }
     }
 
+    /// Reuse this peer's loopback SSH port until sharing ends.
     pub async fn open_ssh(&self) -> Result<Tunnel> {
-        match self {
-            Self::Host(_) => Err(Refusal::Invalid.into()),
-            Self::Remote(peer) => peer.open_ssh(None).await,
-            Self::Scoped(peer, id) => peer.open_ssh(Some(id)).await,
-        }
+        Ok(self.map_ssh(None).await?.0)
     }
 }

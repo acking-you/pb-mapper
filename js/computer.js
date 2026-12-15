@@ -236,8 +236,11 @@ class ComputerClient {
     return (await this.call(computer, "ssh_profile", { exchange_session: session, login })).result;
   }
 
-  async openSsh(computer, { session } = {}) {
-    return (await this.call(computer, "open_ssh", { exchange_session: session })).result.tunnel;
+  /** Return the mapped SSH command. Reuse this port until sharing ends. */
+  async openSsh(computer, { session, login, localPort } = {}) {
+    return (await this.call(computer, "open_ssh", {
+      exchange_session: session, login, local_port: localPort,
+    })).result.tunnel;
   }
 
   /** One action per file. Never replay an uncertain upload. */
