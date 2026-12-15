@@ -225,6 +225,7 @@ pb-mapper-ffi ─▶ pb-mapper-computer-{gateway,proto} (macOS, Windows, Linux),
                  pb-mapper-computer-android (Android)
 pb-mapper-computer-gateway ─▶ pb-mapper-computer-{mcp,fleet,proto}
 pb-mapper-computer-{gateway,mcp,host,agent} ─▶ pb-mapper-exchange
+pb-mapper-ffi, pb-mapper-computer-{agent,mcp} ─▶ pb-mapper-ssh ─▶ pb-mapper-exchange
 pb-mapper-computer-mcp ─▶ pb-mapper-computer-steps ─▶ pb-mapper-computer-{agent,proto}
 pb-mapper-computer-host ─▶ pb-mapper-computer-{backend,shell}, pb-mapper-computer-{mac,win,android} (per OS),
                            pb-mapper-desktop-transport, pb-mapper-client
@@ -952,11 +953,31 @@ Nothing in the SDK crates knows it exists.
 - **`pb-mapper-exchange/`** serves one host-selected `Room`. The desktop
   and computer hosts check control and reserve capacity before accepting an
   upgrade. The room holds temporary files, chat and explicitly shared text.
-  Closing it cancels its streams, including an SSH connection to the
-  computer's existing loopback service. `Endpoint<C>` uses the viewer's or
-  driver's `Connector` for the authenticated handshake. `Channel<S>` keeps
+  An SSH upgrade releases its request slot and takes one of four SSH
+  slots until disconnect. A full list response can echo the session to
+  advertise `SshInfo`. Only a new mapping requests a watch on that
+  pipe. A second echo confirms that the host has reserved one of eight
+  observer slots. Profile checks and port changes use ordinary request
+  slots even when every observer is in use. Only observer connections
+  accept single-byte keepalives. On older hosts the controller checks
+  the pinned room revision instead.
+  Each viewer or driver peer owns at most one loopback SSH listener.
+  Rebinding swaps the listening socket after a successful bind and keeps
+  established streams alive. Ending the grant closes the listener and
+  all its streams. Both the listener and the proxy use `SshRoute<C>` to
+  check the certificate and room on every dial. `Endpoint<C>` uses the
+  viewer's or driver's `Connector` for the authenticated handshake. `Channel<S>` keeps
   one reusable header buffer per stream. Only reads on a stale pooled
   connection can be repeated. File transfers check size and SHA-256.
+- **`pb-mapper-ssh/`** builds the mapped SSH command by default. It can
+  also build a ProxyCommand and an OpenSSH config block. Each
+  `Proxy<C>` keeps at most 128 weak routes. The app starts separate
+  registries for its viewer and agent workbench only after claiming the
+  local control socket or named pipe. Desktop runners send `ssh-proxy`
+  directly to the Rust CLI before starting Flutter. One framed request and
+  acknowledgement turn that connection into a byte stream. Each launch
+  must pass exchange admission, certificate and room checks again. The
+  system SSH client authenticates the user and verifies the SSH host key.
 - **`pb-mapper-computer-steps/`** validates a complete script before sending
   input. A script holds the driver's input turn and reports progress to a
   caller-provided callback. The app and gateway share the same interpreter.

@@ -49,7 +49,12 @@ class ExchangeStore extends ChangeNotifier {
   bool open = false;
   int unread = 0;
   String? error;
-  String? sshCommand;
+
+  /// The host's optional suggestion, or a controller's local override.
+  /// Neither survives a change of share or device.
+  String? sshLogin;
+  SharedEntry? _sshMapping;
+  SharedEntry? get sshMapping => _sshMapping;
   String? _transfer;
   String? transferName;
   double? progress;
@@ -111,11 +116,13 @@ class ExchangeStore extends ChangeNotifier {
 
   Future<void> enable({required bool allowSsh}) async {
     final epoch = _epoch;
+    final login = sshLogin;
     final dir = await getTemporaryDirectory();
     if (_disposed || epoch != _epoch) return;
     final result = await _request('enable', {
       'directory': dir.path,
       'ssh': allowSsh && !_mobile,
+      if (allowSsh && !_mobile && (login?.isNotEmpty ?? false)) 'login': login,
     });
     if (epoch == _epoch) _apply(result['snapshot'] as SharedEntry);
   }
@@ -134,7 +141,8 @@ class ExchangeStore extends ChangeNotifier {
     _timer = null;
     _snapshot = null;
     error = null;
-    sshCommand = null;
+    sshLogin = null;
+    _sshMapping = null;
     busy = false;
     choosingFile = false;
     unread = 0;
@@ -155,12 +163,20 @@ class ExchangeStore extends ChangeNotifier {
     _pollingEpoch = _epoch;
     final epoch = _epoch;
     try {
+      final shown = open ? _sshMapping : null;
       final result = await _request('snapshot', {
         'host': host,
         'session': ?session,
         'since': ?_snapshot?['revision'],
+        if (shown != null)
+          'ssh': {'port': shown['port'], 'login': shown['login']},
       });
       if (epoch != _epoch) return;
+      // A poll started before a manual port change cannot undo it.
+      if (result.containsKey('ssh') && identical(shown, _sshMapping)) {
+        _sshMapping = result['ssh'] as SharedEntry?;
+        _emit();
+      }
       final update = result['snapshot'] as SharedEntry?;
       if (update != null) _apply(update);
       if (transferring) {
@@ -186,9 +202,11 @@ class ExchangeStore extends ChangeNotifier {
       }
     } catch (e) {
       if (epoch != _epoch) return;
-      final wasActive = active;
+      // An initial host lookup normally finds no room. Keep the account
+      // choice and local SSH check made while that lookup was in flight.
+      if (initial && host && !active) return;
       reset();
-      if (wasActive || !host) error = e.toString();
+      error = e.toString();
       _emit();
     } finally {
       if (_pollingEpoch == epoch) _pollingEpoch = null;
@@ -389,19 +407,33 @@ class ExchangeStore extends ChangeNotifier {
     }
   }
 
-  Future<void> connectSsh() async {
+  Future<SharedEntry?> checkSsh({String? login}) async {
+    final epoch = _epoch;
+    if (!host && (!active || !ssh)) return null;
     final id = session;
-    if (id == null) return;
-    final reply = await _request('ssh', {'session': id});
-    if (session != id) return;
-    final command = 'ssh -p ${reply['port']} USER@127.0.0.1';
-    sshCommand = command;
-    Timer(Duration(seconds: reply['connect_within_secs'] as int), () {
-      if (sshCommand == command) {
-        sshCommand = null;
-        _emit();
-      }
+    final result = await _request(host ? 'ssh_host' : 'ssh_profile', {
+      'session': ?id,
+      'login': ?login,
     });
+    if (_disposed || epoch != _epoch || session != id) return null;
+    if (host && active) sshLogin = (result['login'] as String?) ?? '';
+    return result;
+  }
+
+  /// The peer owns the listener. Closing this panel does not release it.
+  Future<SharedEntry?> connectSsh({String? login, int? localPort}) async {
+    final id = session;
+    final epoch = _epoch;
+    if (host || id == null || !ssh) return null;
+    final reply = await _request('ssh', {
+      'session': id,
+      'login': ?login,
+      'local_port': ?localPort,
+    });
+    if (_disposed || epoch != _epoch || session != id) return null;
+    _sshMapping = reply['listening'] == false ? null : reply;
+    if (_sshMapping != null) sshLogin = login;
+    return reply;
   }
 
   @override

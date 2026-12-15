@@ -6,6 +6,7 @@ use pb_mapper_computer_proto::{Failure, FailureKind};
 use pb_mapper_exchange::{Error, MAX_CHUNK, Refusal, Upload};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::num::NonZeroU16;
 
 #[derive(Deserialize)]
 struct Send {
@@ -31,6 +32,18 @@ struct Message {
 }
 
 #[derive(Deserialize)]
+struct Profile {
+    login: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct OpenSsh {
+    login: Option<String>,
+    #[serde(alias = "port")]
+    local_port: Option<NonZeroU16>,
+}
+
+#[derive(Deserialize)]
 struct List {
     since: Option<u64>,
 }
@@ -44,6 +57,10 @@ pub fn failure(error: Error) -> Failure {
         Error::Refused(Refusal::Missing) => FailureKind::NotFound,
         Error::Refused(Refusal::Busy | Refusal::Full) => FailureKind::Busy,
         Error::Refused(Refusal::Conflict) => FailureKind::Stale,
+        Error::LocalPort { source, .. } if source.kind() == std::io::ErrorKind::AddrInUse => {
+            FailureKind::Busy
+        }
+        Error::LocalPort { .. } => FailureKind::InvalidRequest,
         Error::Uncertain => FailureKind::OutcomeUnknown,
         Error::Io(_) => FailureKind::Unreachable,
         _ => FailureKind::Failed,
@@ -129,14 +146,26 @@ pub(super) async fn call(driver: &Driver, name: &str, arguments: Value) -> Resul
                 ),
             ))
         }
+        "ssh_profile" => {
+            let Profile { login } = parse(arguments)?;
+            let settings = pb_mapper_ssh::prepare(&endpoint, driver.ssh_proxy(), login.as_deref())
+                .await
+                .map_err(failure)?;
+            let data =
+                json!({"profile":settings.profile,"connection":settings.connection,"tier":tier});
+            let text = format!(
+                "SSH readiness and connection settings. Verify host keys normally.\n{data}"
+            );
+            Ok(Reply::new(data, text))
+        }
         "open_ssh" => {
-            let tunnel = endpoint.open_ssh().await.map_err(failure)?;
+            let OpenSsh { login, local_port } = parse(arguments)?;
+            let tunnel = pb_mapper_ssh::open(&endpoint, login, local_port)
+                .await
+                .map_err(failure)?;
             Ok(Reply::new(
-                json!({"tunnel":tunnel,"tier":tier}),
-                format!(
-                    "Connect once within {} seconds: ssh -p {} USER@127.0.0.1",
-                    tunnel.connect_within_secs, tunnel.port
-                ),
+                json!({"command":tunnel.command, "tunnel":tunnel, "tier":tier}),
+                tunnel.command,
             ))
         }
         _ => Err(Failure::invalid("unknown exchange tool")),

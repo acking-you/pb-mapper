@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+- Set up SSH in Files & messages and copy a command that works throughout the share. The app and `open_ssh` map the host's SSH service to a reusable local port by default. Choose a port or let pb-mapper pick one. OpenSSH ProxyCommand and config snippets are available under Advanced.
+- Refresh the SSH command without applying unfinished edits. An invalid login or a busy port leaves the current command available. Existing mappings can change ports even when all eight SSH observers are in use.
+
 ## [0.21.1] - 2026-12-15
 
 - Keep the message field and Send button above the phone keyboard, including in landscape. Tap the down arrow to return to files and clipboard controls without losing your draft.

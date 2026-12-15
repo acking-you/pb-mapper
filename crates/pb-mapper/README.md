@@ -241,8 +241,18 @@ while control is allowed. To include the associated native service, call
 `computer_host.follow_exchange(host.exchange_source())`. On the controller,
 `driver.exchange()` or `viewer.exchange()` provides an endpoint. Use
 `snapshot(None)`, bind the returned session with `in_session` and call
-`publish`, `send_file`, `save_file` or `open_ssh`. A host can end the
-exchange without ending desktop sharing with `host.disable_exchange()`.
+`publish`, `send_file` or `save_file`. A host can end the exchange without
+ending desktop sharing with `host.disable_exchange()`.
+
+If the owner allows SSH, `room.suggest_ssh_login(Some(name))` shares a
+login hint. `endpoint.open_ssh().await?` returns the same loopback port for
+subsequent calls during this exchange. Use
+`endpoint.map_ssh(std::num::NonZeroU16::new(2222)).await?` to choose the
+local port and get both the tunnel and profile. `connect_within_secs` is
+zero for a port with no connection deadline. The desktop app and agents
+use `pb-mapper-ssh` to render the command. For a ProxyCommand without a
+listener, call `endpoint.ssh_profile()` and use the resulting
+`endpoint.ssh_route(&profile)?` to admit each stream with `connect()`.
 See the [protocol and examples](https://github.com/acking-you/pb-mapper/blob/master/docs/agent-remote-control.md).
 
 ### Several operators on one device

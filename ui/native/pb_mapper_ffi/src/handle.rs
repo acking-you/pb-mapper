@@ -85,13 +85,22 @@ pub unsafe extern "C" fn pb_mapper_start_control_server(
     respond(unsafe { handle.as_ref() }, |handle| {
         // `start` spawns onto this runtime, so it has to be entered first.
         let _guard = handle.runtime.enter();
-        let endpoint =
-            crate::ctl::server::start(handle.state.clone(), handle.control_shutdown.clone())
-                .map_err(|e| {
-                    CtlError::io(format!(
-                        "control server not started: {e}. The UI still works as a window."
-                    ))
-                })?;
+        let proxies = crate::ctl::server::Proxies::local();
+        let endpoint = crate::ctl::server::start(
+            handle.state.clone(),
+            handle.control_shutdown.clone(),
+            proxies.clone(),
+        )
+        .map_err(|e| {
+            CtlError::io(format!(
+                "control server not started: {e}. The UI still works as a window."
+            ))
+        })?;
+        if let Some(proxies) = proxies {
+            #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+            handle.computer_use.attach_ssh_proxy(proxies.agent.clone());
+            let _ = handle.desktop.proxies.set(proxies);
+        }
         Ok(Reply::Message(
             format!("control server listening on {endpoint}").into(),
         ))

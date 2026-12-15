@@ -14,7 +14,7 @@
 
 use bytes::Bytes;
 use pb_mapper_client::sdk::{Client, ConnectOptions, PathPolicy};
-pub use pb_mapper_computer_agent::Tier;
+pub use pb_mapper_computer_agent::{AgentConnector, AgentProxy, Tier};
 use pb_mapper_computer_agent::{Driver, Via};
 use pb_mapper_computer_proto::{
     ComputerInvitation, Failure, FailureKind, HostInfo, ImageFormat, ScreenshotRequest,
@@ -360,6 +360,7 @@ struct State {
 #[derive(Default)]
 pub struct Fleet {
     sweepers: AtomicUsize,
+    ssh_proxy: std::sync::OnceLock<Arc<AgentProxy>>,
     state: Mutex<State>,
 }
 
@@ -505,6 +506,11 @@ impl Fleet {
 
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Called during app startup, before any computer is opened.
+    pub fn attach_ssh_proxy(&self, proxy: Arc<AgentProxy>) {
+        let _ = self.ssh_proxy.set(proxy);
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -681,11 +687,15 @@ impl Fleet {
         if let Some(driver) = &slot.driver {
             return Ok(Arc::clone(driver));
         }
-        let driver = Arc::new(slot.computer.driver(
+        let mut driver = slot.computer.driver(
             &relay.ok_or_else(no_relay)?,
             slot.policy,
             slot.sessions.clone(),
-        )?);
+        )?;
+        if let Some(proxy) = self.ssh_proxy.get() {
+            driver = driver.with_ssh_proxy(proxy.clone());
+        }
+        let driver = Arc::new(driver);
         slot.driver = Some(Arc::clone(&driver));
         Ok(driver)
     }

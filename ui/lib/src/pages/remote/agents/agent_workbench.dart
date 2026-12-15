@@ -138,11 +138,11 @@ class _WorkbenchState extends State<_Workbench> {
     }
   }
 
-  void _sharing() {
+  void _sharing({bool ssh = false}) {
     final sharing = widget.sharing;
     if (sharing.open) return;
     sharing.selectComputer(id, widget.computer.name);
-    unawaited(showExchange(context, sharing));
+    unawaited(showExchange(context, sharing, ssh: ssh));
   }
 
   Future<void> _stop() async {
@@ -299,7 +299,13 @@ class _WorkbenchState extends State<_Workbench> {
                         ],
                       ),
                     ),
-                    if (size.width >= 720)
+                    if (size.width >= 600)
+                      TextButton.icon(
+                        onPressed: () => _sharing(ssh: true),
+                        icon: const Icon(AppIcons.key, size: 16),
+                        label: const Text('SSH'),
+                      ),
+                    if (size.width >= 780)
                       OutlinedButton.icon(
                         onPressed: _sharing,
                         icon: const Icon(AppIcons.exchange, size: 16),

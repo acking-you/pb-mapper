@@ -250,6 +250,21 @@ export interface Exchange {
   ssh: boolean;
 }
 
+export interface SshMapping {
+  host: "127.0.0.1";
+  port: number;
+  login: string | null;
+  command: string;
+  /** Zero means the mapping has no connection deadline. */
+  connect_within_secs: number;
+}
+
+export interface SshProfile {
+  profile: { fingerprint: string; session: string; listening: boolean; login: string | null };
+  connection: { alias: string; command: string; config: string; login: string } | null;
+  tier: string;
+}
+
 export interface ActionOptions extends Record<string, unknown> {
   action_id?: string;
   capture?: number;
@@ -312,7 +327,8 @@ export class ComputerClient {
   shareClipboard(computer: string, text: string, exchange?: Pick<Exchange, "session">): Promise<ToolReply<{ seq: number; receipt: ActionReceipt }>>;
   sendFile(computer: string, path: string, name?: string, exchange?: Pick<Exchange, "session">): Promise<SharedFile>;
   receiveFile(computer: string, id: string, path: string, exchange?: Pick<Exchange, "session">): Promise<SharedFile>;
-  openSsh(computer: string, exchange?: Pick<Exchange, "session">): Promise<{ host: "127.0.0.1"; port: number; connect_within_secs: number }>;
+  sshProfile(computer: string, options?: { session?: string; login?: string }): Promise<SshProfile>;
+  openSsh(computer: string, options?: { session?: string; login?: string; localPort?: number }): Promise<SshMapping>;
   tools(): Promise<Tool[]>;
   /** Local observations only. Does not open a connection or reset its idle timer. */
   sessionState(computer: string): Promise<SessionState>;

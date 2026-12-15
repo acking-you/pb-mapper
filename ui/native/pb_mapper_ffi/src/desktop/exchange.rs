@@ -5,12 +5,12 @@ use crate::handle::PbMapperHandle;
 use parking_lot::Mutex;
 use pb_mapper::desktop::{
     DesktopExchange,
-    exchange::{Connector, Endpoint, Error, Refusal},
+    exchange::{Connector, Endpoint, Error, Refusal, valid_login},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use slab::Slab;
-use std::path::PathBuf;
+use std::{num::NonZeroU16, path::PathBuf};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Default)]
@@ -76,7 +76,22 @@ impl Drop for Running<'_> {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
     #[serde(rename = "exchange_enable")]
-    Enable { directory: PathBuf, ssh: bool },
+    Enable {
+        directory: PathBuf,
+        ssh: bool,
+        login: Option<String>,
+    },
+    #[serde(rename = "exchange_ssh_host")]
+    SshHost {
+        session: Option<String>,
+        login: Option<String>,
+    },
+    #[serde(rename = "exchange_ssh_profile")]
+    SshProfile {
+        session: String,
+        computer: Option<String>,
+        login: Option<String>,
+    },
     #[serde(rename = "exchange_disable")]
     Disable { session: String },
     #[serde(rename = "exchange_snapshot")]
@@ -85,6 +100,7 @@ enum Request {
         computer: Option<String>,
         session: Option<String>,
         since: Option<u64>,
+        ssh: Option<pb_mapper_ssh::Displayed>,
     },
     #[serde(rename = "exchange_publish")]
     Publish {
@@ -112,6 +128,8 @@ enum Request {
     Ssh {
         session: String,
         computer: Option<String>,
+        login: Option<String>,
+        local_port: Option<NonZeroU16>,
     },
 }
 
@@ -119,6 +137,12 @@ fn failure(e: Error) -> CtlError {
     match &e {
         Error::Refused(Refusal::NoControl) => {
             CtlError::new(crate::error::ErrorCode::ControlDenied, e.to_string())
+        }
+        Error::LocalPort { source, .. } if source.kind() == std::io::ErrorKind::AddrInUse => {
+            CtlError::address_in_use(e.to_string())
+        }
+        Error::LocalPort { .. } => {
+            CtlError::new(crate::error::ErrorCode::InvalidAddress, e.to_string())
         }
         Error::Refused(Refusal::Invalid) => CtlError::invalid_argument(e.to_string()),
         Error::Refused(Refusal::Disabled | Refusal::SshUnavailable) => {
@@ -136,12 +160,13 @@ fn failure(e: Error) -> CtlError {
 /// Resolve the selected device once. The same operations then run with
 /// the concrete desktop or agent connector, including across chunks.
 enum Action {
-    Snapshot(Option<u64>),
+    Snapshot(Option<u64>, Option<pb_mapper_ssh::Displayed>),
     Publish {
         clipboard: bool,
         text: String,
     },
-    Ssh,
+    Ssh(Option<String>, Option<NonZeroU16>),
+    Profile(Option<String>),
     Transfer {
         transfer: String,
         path: PathBuf,
@@ -155,7 +180,42 @@ pub(super) async fn call(handle: &PbMapperHandle, request: Value) -> Result<Valu
     let request: Request = serde_json::from_value(request)
         .map_err(|_| CtlError::invalid_argument("invalid sharing request"))?;
     let (host, computer, session, action) = match request {
-        Request::Enable { directory, ssh } => {
+        Request::SshHost { session, login } => {
+            // Local UI only. No OS action can arrive through an exchange.
+            let suggested = if let Some(id) = session {
+                let room = state
+                    .host
+                    .lock()
+                    .await
+                    .host
+                    .as_ref()
+                    .and_then(|host| host.exchange())
+                    .filter(|room| room.id() == id)
+                    .ok_or_else(|| CtlError::not_found("sharing is not active"))?;
+                if let Some(login) = login {
+                    room.suggest_ssh_login((!login.is_empty()).then_some(login))
+                        .map_err(failure)?;
+                }
+                room.ssh_login()
+            } else {
+                None
+            };
+            let listening = pb_mapper::desktop::exchange::ssh_listening().await;
+            return Ok(json!({"listening":listening, "login":suggested}));
+        }
+        Request::SshProfile {
+            session,
+            computer,
+            login,
+        } => (false, computer, Some(session), Action::Profile(login)),
+        Request::Enable {
+            directory,
+            ssh,
+            login,
+        } => {
+            if login.as_deref().is_some_and(|s| !ssh || !valid_login(s)) {
+                return Err(CtlError::invalid_argument("invalid SSH login"));
+            }
             let room = {
                 let slot = state.host.lock().await;
                 let host = slot
@@ -164,6 +224,9 @@ pub(super) async fn call(handle: &PbMapperHandle, request: Value) -> Result<Valu
                     .ok_or_else(|| CtlError::not_found("start this app's desktop host first"))?;
                 host.enable_exchange(&directory, ssh).map_err(failure)?
             };
+            if login.is_some() {
+                room.suggest_ssh_login(login).map_err(failure)?;
+            }
             let snapshot = DesktopExchange::Host(room)
                 .snapshot(None)
                 .await
@@ -195,7 +258,8 @@ pub(super) async fn call(handle: &PbMapperHandle, request: Value) -> Result<Valu
             computer,
             session,
             since,
-        } => (host, computer, session, Action::Snapshot(since)),
+            ssh,
+        } => (host, computer, session, Action::Snapshot(since, ssh)),
         Request::Publish {
             host,
             computer,
@@ -208,7 +272,17 @@ pub(super) async fn call(handle: &PbMapperHandle, request: Value) -> Result<Valu
             Some(session),
             Action::Publish { clipboard, text },
         ),
-        Request::Ssh { session, computer } => (false, computer, Some(session), Action::Ssh),
+        Request::Ssh {
+            session,
+            computer,
+            login,
+            local_port,
+        } => (
+            false,
+            computer,
+            Some(session),
+            Action::Ssh(login, local_port),
+        ),
         Request::Transfer {
             host,
             computer,
@@ -237,7 +311,8 @@ pub(super) async fn call(handle: &PbMapperHandle, request: Value) -> Result<Valu
         {
             let target =
                 crate::computer_use::sharing_endpoint(handle, &id, session.is_none()).await?;
-            return execute(&state.transfers, target, session.as_deref(), action).await;
+            let proxy = state.proxies.get().map(|p| p.agent.as_ref());
+            return execute(&state.transfers, proxy, target, session.as_deref(), action).await;
         }
         #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
         return Err(CtlError::unsupported(
@@ -257,11 +332,13 @@ pub(super) async fn call(handle: &PbMapperHandle, request: Value) -> Result<Valu
         state.viewer().and_then(|viewer| viewer.exchange())
     }
     .ok_or_else(|| CtlError::not_found("sharing is not active"))?;
-    execute(&state.transfers, target, session.as_deref(), action).await
+    let proxy = state.proxies.get().map(|p| &p.viewer);
+    execute(&state.transfers, proxy, target, session.as_deref(), action).await
 }
 
 async fn execute<C: Connector>(
     transfers: &Transfers,
+    proxy: Option<&pb_mapper_ssh::Proxy<C>>,
     target: Endpoint<C>,
     session: Option<&str>,
     action: Action,
@@ -271,17 +348,35 @@ async fn execute<C: Connector>(
         None => target,
     };
     match action {
-        Action::Snapshot(since) => {
+        Action::Snapshot(since, ssh) => {
             let snapshot = target.snapshot(since).await.map_err(failure)?;
-            Ok(json!({"snapshot":snapshot}))
+            let mut reply = json!({"snapshot":snapshot});
+            if let Some(shown) = ssh {
+                match shown.refresh(&target) {
+                    Ok(Some(mapped)) => reply["ssh"] = json!(mapped),
+                    Err(Error::Refused(Refusal::Disabled)) => reply["ssh"] = Value::Null,
+                    Ok(None) | Err(Error::Refused(Refusal::Busy)) => {}
+                    Err(error) => return Err(failure(error)),
+                }
+            }
+            Ok(reply)
         }
         Action::Publish { clipboard, text } => {
             let seq = target.publish(clipboard, &text).await.map_err(failure)?;
             Ok(json!({"seq":seq}))
         }
-        Action::Ssh => {
-            let tunnel = target.open_ssh().await.map_err(failure)?;
-            Ok(json!(tunnel))
+        Action::Profile(login) => {
+            let settings = pb_mapper_ssh::prepare(&target, proxy, login.as_deref())
+                .await
+                .map_err(failure)?;
+            Ok(json!(settings))
+        }
+        Action::Ssh(login, local_port) => {
+            match pb_mapper_ssh::open(&target, login, local_port).await {
+                Ok(connection) => Ok(json!(connection)),
+                Err(Error::Refused(Refusal::SshUnavailable)) => Ok(json!({"listening":false})),
+                Err(error) => Err(failure(error)),
+            }
         }
         Action::Transfer {
             transfer,

@@ -99,9 +99,32 @@ await agent.shareClipboard(id, "Shared text", room);
 await agent.receiveFile(id, sent.id, "./received-report.pdf", room);
 ```
 
-`await agent.openSsh(id, room)` returns a one-use local `host` and `port`
-plus `connect_within_secs`. Use your normal SSH client and credentials.
-The remote computer must already offer SSH on loopback port 22.
+On a computer sharing SSH, `openSsh` returns a command for the machine
+running the gateway. Run the command in a terminal there.
+
+```js
+const { command, host, port } = await agent.openSsh(id, {
+  session: room.session,
+  login: "alex",
+  localPort: 2222,
+});
+console.log(command); // ssh -p 2222 alex@127.0.0.1
+```
+
+Omit `localPort` to reuse the current port or
+pick a free one on the first call. Choose a value from 1 to 65535 to move
+the listener. If that port is busy, the old command still works. Omit
+`login` to use the host's suggestion or OpenSSH's default. The port accepts
+repeated connections while this exchange and controller are active.
+`connect_within_secs` is zero for this lifetime. The destination stays on
+the remote computer's loopback port 22. OpenSSH handles authentication and
+host key checks.
+
+For advanced use, `await agent.sshProfile(id, room)` checks `profile.listening`
+and reads the optional `profile.login` without binding a port. When the
+desktop app serves this gateway, `connection.command` and
+`connection.config` use its OpenSSH ProxyCommand. `connection` is null
+without the app, a login or a responding SSH service.
 
 Keep one client per agent. It manages its own local session, capture IDs,
 element IDs and receipts. Reuse that client across calls. A remote identity

@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
@@ -11,12 +10,20 @@ import '../../common/l10n_extension.dart';
 import '../../ffi/android_documents.dart';
 import '../../state/exchange_store.dart';
 import '../../theme/app_icons.dart';
+import 'exchange_ssh.dart';
 
-Future<void> showExchange(BuildContext context, ExchangeStore store) async {
+Future<void> showExchange(
+  BuildContext context,
+  ExchangeStore store, {
+  bool ssh = false,
+}) async {
   if (store.open) return;
   unawaited(store.enter());
   try {
-    await showDialog<void>(context: context, builder: (_) => _Panel(store));
+    await showDialog<void>(
+      context: context,
+      builder: (_) => _Panel(store, ssh),
+    );
   } finally {
     store.leave();
   }
@@ -96,6 +103,12 @@ class ExchangeButton extends StatelessWidget {
               ),
               label: Text(l.exchangeTitle),
             ),
+            if (store.ssh)
+              TextButton.icon(
+                onPressed: () => showExchange(context, store, ssh: true),
+                icon: const Icon(AppIcons.key, size: 16),
+                label: const Text('SSH'),
+              ),
             if (store.active)
               Text(
                 store.automatic ? l.exchangeAutoOn : l.exchangeAvailable,
@@ -109,8 +122,9 @@ class ExchangeButton extends StatelessWidget {
 }
 
 class _Panel extends StatefulWidget {
-  const _Panel(this.store);
+  const _Panel(this.store, this.openSsh);
   final ExchangeStore store;
+  final bool openSsh;
   @override
   State<_Panel> createState() => _PanelState();
 }
@@ -237,7 +251,7 @@ class _PanelState extends State<_Panel> {
         ),
         child: SizedBox(
           width: 610,
-          height: s.active ? 650 : 400,
+          height: s.active || (s.host && !mobile) ? 650 : 400,
           child: LayoutBuilder(
             builder: (context, space) =>
                 _contents(context, space.maxHeight, keyboard),
@@ -365,9 +379,10 @@ class _PanelState extends State<_Panel> {
 
   Widget _tabs(BuildContext context, {required bool composing}) {
     final l = context.l10n;
-    final ssh = s.ssh && !s.host;
+    final ssh = (s.ssh || widget.openSsh) && (!mobile || !s.host);
     return DefaultTabController(
       length: ssh ? 4 : 3,
+      initialIndex: ssh && widget.openSsh ? 3 : 0,
       child: Column(
         children: [
           if (!composing)
@@ -393,7 +408,19 @@ class _PanelState extends State<_Panel> {
                 ),
                 _files(context),
                 _clipboard(context),
-                if (ssh) _sshView(context),
+                if (ssh)
+                  if (!s.ssh)
+                    ListView(
+                      padding: const EdgeInsets.symmetric(vertical: 16),
+                      children: [Text(l.sshDisabled)],
+                    )
+                  else if (s.host)
+                    ListView(
+                      padding: const EdgeInsets.symmetric(vertical: 16),
+                      children: [HostSshSetup(store: s)],
+                    )
+                  else
+                    SshConnectionPanel(store: s),
               ],
             ),
           ),
@@ -437,20 +464,34 @@ class _PanelState extends State<_Panel> {
 
   Widget _setup(BuildContext context) {
     final l = context.l10n;
-    return ListView(
-      padding: const EdgeInsets.only(top: 18),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(s.host ? l.exchangeAbout : l.exchangeOff),
-        const SizedBox(height: 16),
-        if (s.host && !mobile)
-          SwitchListTile.adaptive(
-            contentPadding: EdgeInsets.zero,
-            title: Text(l.exchangeAllowSsh),
-            subtitle: Text(l.exchangeSshHost),
-            value: _ssh,
-            onChanged: (value) => setState(() => _ssh = value),
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.only(top: 18),
+            children: [
+              Text(
+                s.host
+                    ? l.exchangeAbout
+                    : widget.openSsh
+                    ? l.sshDisabled
+                    : l.exchangeOff,
+              ),
+              const SizedBox(height: 16),
+              if (s.host && !mobile)
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(l.exchangeAllowSsh),
+                  subtitle: Text(l.exchangeSshHost),
+                  value: _ssh,
+                  onChanged: (value) => setState(() => _ssh = value),
+                ),
+              if (s.host && !mobile && _ssh) HostSshSetup(store: s),
+            ],
           ),
-        const SizedBox(height: 16),
+        ),
+        const SizedBox(height: 12),
         FilledButton.icon(
           onPressed: task(
             s.host
@@ -742,31 +783,6 @@ class _PanelState extends State<_Panel> {
               ),
           ],
         ),
-      ],
-    );
-  }
-
-  Widget _sshView(BuildContext context) {
-    final l = context.l10n;
-    return ListView(
-      padding: const EdgeInsets.symmetric(vertical: 20),
-      children: [
-        Text(l.exchangeSshAbout),
-        const SizedBox(height: 18),
-        if (s.sshCommand case final command?) ...[
-          SelectableText(command),
-          const SizedBox(height: 10),
-          OutlinedButton.icon(
-            onPressed: () => Clipboard.setData(ClipboardData(text: command)),
-            icon: const Icon(AppIcons.copy, size: 16),
-            label: Text(l.copy),
-          ),
-        ] else
-          FilledButton.icon(
-            onPressed: task(s.connectSsh),
-            icon: const Icon(AppIcons.workbench, size: 18),
-            label: Text(l.exchangeSsh),
-          ),
       ],
     );
   }

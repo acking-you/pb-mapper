@@ -8,7 +8,20 @@
 2. **Start sharing.** Use the app to share a screen with control allowed. On that host choose Files & messages and Start sharing. Open Files & messages from the viewer's More menu or the selected device's Workbench. View-only access cannot join. During timed collaboration an agent cannot open sharing, and checking its status leaves the input turn intact. General file access and command execution can remain off.
 3. **Send a message or file.** On a small screen, tap the down arrow next to the message field to hide the keyboard and return to the tabs. Your draft stays in place. Use the paperclip in Messages or open Files to send in either direction, monitor progress, cancel and save. On Android, use Download to choose where to save the file or Share to open the system share sheet. iOS uses the share sheet. Save anything you want to keep before the host closes sharing.
 4. **Copy from phone to computer.** Turn on Sync clipboard automatically under Clipboard on both devices. New plain text travels unchanged, including verification codes, leading zeros, spaces and line breaks. No content filtering or per-item prompts. To share an earlier copy, send the current clipboard manually. Each device syncs with one exchange at a time. Android can receive text while another app is open. Send it back with one tap in the notification or Quick Settings. Keep the app in the foreground on iOS. Every admitted participant and agent can read the shared text.
-5. **Connect over SSH.** The default on a computer allows forwarding to an existing SSH service. The host can turn it off before sharing. Choose SSH, connect and replace `USER` in the command with the remote login. The local port accepts one connection within 30 seconds. SSH still authenticates the account and server host key. The service must be available at `127.0.0.1:22` on the remote computer. Phone hosts do not offer it.
+5. **Connect over SSH.** Open **Files & messages → SSH** to see the login, local port and command. Copy it as shown or choose a different port. The host can turn SSH off before sharing. Phones do not serve SSH.
+
+## Prepare SSH on a computer
+
+1. **On the host**, allow control and open **Files & messages**. Leave SSH on. The app checks for an SSH greeting on `127.0.0.1:22`. A successful check tells you the service responded. Account access is decided at login.
+2. **Choose a system login.** The picker suggests the local short name. You can change it, withhold it or open the system account settings to add a user. Return to pb-mapper and recheck. Set a password or authorize a key through the system. The name is only a suggestion to controllers and agents with access to this exchange. It does not restrict which users the SSH server accepts.
+3. **Start the service if needed.** On [macOS](https://support.apple.com/guide/mac-help/allow-a-remote-computer-to-access-your-mac-mchlp1066/mac), open Sharing, enable Remote Login and allow the selected user. On [Windows](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_install_firstuse), confirm the installation and administrator prompt to add OpenSSH Server if missing, start `sshd` and set it to start automatically. Enabling a system service may expose port 22 to other computers. Windows may add a firewall rule. These OS settings persist when you stop sharing.
+4. **Copy the command on the controller.** In the viewer or agent workbench, select **Files & messages → SSH**. The app maps the remote SSH service to a free port on `127.0.0.1`. Accept the suggested login or enter an existing system account. Without either, the command uses the OpenSSH default.
+
+For example, set the local port to `2222` and login to `alex`, select **Apply changes**, then run `ssh -p 2222 alex@127.0.0.1` in Terminal or PowerShell on the device running pb-mapper. Verify the SSH host key on first use and sign in with an existing key or password. Choose any available port from 1 to 65535. A busy port leaves the old command working. A successful change keeps connected clients running and sends new clients to the new port.
+
+Closing the panel leaves the port open. Keep the app, device connection and share active to reuse the command. The host has four simultaneous SSH slots, separate from files, chat and clipboard. Stopping sharing, revoking control or closing the controller removes the mapping. For older hosts without a disconnect notification the controller checks sharing periodically. Get a fresh command for a new share.
+
+**Advanced** offers a [ProxyCommand](https://man.openbsd.org/ssh_config.5#ProxyCommand) and a short alias. It invokes the app through its private control channel and works independently of the mapped port. Put the config block before general rules in `~/.ssh/config` for use with `ssh`, `scp`, SFTP and OpenSSH-based editors. Update the path if you move the app. Both methods check the device identity and current sharing grant on every connection. Neither command contains an invitation, password or private key. Install services, add accounts and authorize keys on the host itself.
 
 ## Android files
 
@@ -41,7 +54,7 @@ For example, to retrieve a report from a phone, first confirm the phone, platfor
 | Act | Four swipes and Back, Home and Recents on phones, mouse and keyboard shortcuts on computers | Single actions and `run_steps` use the same executor. Positions are fractions of the image. Existing pixel tools still take a capture |
 | Check | See the result, errors and final screen | Optional `screenshot` and existing verification conditions. Submission and verification are separate. Check the receipt or observe again after an uncertain outcome |
 | Exchange | The host enables sharing for this run. Either end can post messages, files and clipboard text | Only explicitly shared items appear. Files travel in chunks by opaque ID. Display names never select paths. Native file and command privileges remain separate |
-| SSH | Available by default when enabling sharing on a computer, independently switchable. Off on phones | Only the host's existing loopback SSH service on port 22, after a banner check. A short-lived single-use loopback listener retains normal SSH authentication and host key verification |
+| SSH | Enabled by default for computer sharing, separately switchable. Off on phones | Only the host's loopback SSH service on port 22, after a banner check. OpenSSH authenticates the user and verifies the host key over the reusable local port or advanced ProxyCommand |
 | Stop | Disable sharing, revoke control or stop hosting | Cancel active work on revocation and clean up temporary files and listeners. Keep role, turn and takeover rules |
 
 ## Shared workbench for people and agents
@@ -92,6 +105,18 @@ pbmapper_api -H 'Content-Type: application/json' -d '{"steps":[{"op":"swipe","di
 
 A single action needs no session setup. To reuse a capture or check a receipt, keep the first reply's `Pb-Mapper-Session-Id` and send it on subsequent requests. To recover a lost reply even on the first write, start with `POST /v1/sessions` and give each write a unique `action_id`. Look up `GET /v1/computers/{id}/actions/{action_id}` in that session. `receipt.progress` carries `total` and `completed`, with a one-based `failed_step` and `cause` when available. An `accepted` receipt means the channel accepted the input. Check the picture or verification condition for its effect. A `screenshot_error` leaves completed inputs applied. Close with `DELETE /v1/sessions` and the same header.
 
+### Get an SSH command
+
+Set `COMPUTER` to the ID of a computer sharing SSH. This request prints `ssh -p 2222 alex@127.0.0.1`. Run that command on the machine hosting the gateway.
+
+```sh
+pbmapper_api --fail -H 'Content-Type: application/json' \
+  -d '{"login":"alex","local_port":2222}' \
+  "$base/computers/$COMPUTER/tools/open_ssh" | jq -er '.result.command'
+```
+
+Send `{}` to reuse the current port or choose a free one on first use. Include `exchange_session` to pin a particular share. MCP clients can read `structuredContent.command` from the tool result. In Node, use `const { command } = await agent.openSsh(id, { localPort: 2222 })`. The app's agent workbench follows port changes made by its gateway. The desktop viewer has its own grant and port.
+
 ### A file in one request
 
 Enable Files & messages on the host. Once you have confirmed the target above, send raw bytes with `curl`. This example downloads to a new temporary file and prints its location after `jq` and `shasum` verify the digest.
@@ -121,7 +146,7 @@ printf '%s\n' "$dest"
 | Sequence | `type(text)` takes up to 8 KiB in total. Use `wait(ms)` for transitions. End the sequence with a picture when the next step requires a decision |
 | Conversation | `exchange_status(since?)` returns the `snapshot`. Up to 64 messages of 2 KiB each are retained. `send_message(text)` posts a message. `share_clipboard(text)` publishes up to 64 KiB of UTF-8. Empty text clears the shared copy |
 | File transfer | Start `send_file(name,base64,size?,id?,offset?)` with the total size. Continue with the returned `id` and use `next` as the offset. Read `receive_file(id,offset?,max_bytes?)` until `done` and check the complete file against `file.sha256` |
-| SSH | `open_ssh()` returns `tunnel.host`, `port` and `connect_within_secs`. If disabled or unavailable the operation returns an error. It never starts a system service |
+| SSH | `open_ssh(local_port?,login?)` returns `command` and `tunnel` with `host`, `port`, `login` and `command`. The compatibility field `connect_within_secs` is zero for no first-connect deadline. `ssh_profile(login?)` checks readiness, the suggested login and device certificate fingerprint without binding a port. The app gateway can supply the advanced `connection.command` and `connection.config`. Standalone gateways return `connection: null` and also support `open_ssh` |
 
 All sharing tools accept `exchange_session` from `snapshot.session` to pin subsequent operations to the same exchange. This is separate from the local caller's `Pb-Mapper-Session-Id`. Use it for automation. The app pins the exchange automatically. These tools expose only items shared with the exchange.
 

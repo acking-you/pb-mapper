@@ -28,8 +28,8 @@ pub use pb_mapper_computer_sessions::{ApplicationState, PictureState, Recovery};
 
 pub use desktop::{DesktopLink, jpeg_size};
 pub use driver::{
-    ActionReport, AgentConnector, AgentExchange, Driver, Gesture, Shot, Submitted, Target, Tier,
-    Via,
+    ActionReport, AgentConnector, AgentExchange, AgentProxy, Driver, Gesture, Shot, Submitted,
+    Target, Tier, Via,
 };
 pub use ocr::{Match, TextBox};
 pub use remote::{CallError, Remote};

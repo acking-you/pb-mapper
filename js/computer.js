@@ -231,8 +231,16 @@ class ComputerClient {
     return this.call(computer, "share_clipboard", { text, exchange_session: session });
   }
 
-  async openSsh(computer, { session } = {}) {
-    return (await this.call(computer, "open_ssh", { exchange_session: session })).result.tunnel;
+  /** Check SSH without binding a port. An attached app can supply a ProxyCommand. */
+  async sshProfile(computer, { session, login } = {}) {
+    return (await this.call(computer, "ssh_profile", { exchange_session: session, login })).result;
+  }
+
+  /** Return the mapped SSH command. Reuse this port until sharing ends. */
+  async openSsh(computer, { session, login, localPort } = {}) {
+    return (await this.call(computer, "open_ssh", {
+      exchange_session: session, login, local_port: localPort,
+    })).result.tunnel;
   }
 
   /** One action per file. Never replay an uncertain upload. */

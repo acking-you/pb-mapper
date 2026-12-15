@@ -20,32 +20,47 @@ impl Pipe {
             _tunnel: tunnel,
         }
     }
+}
 
+impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
     pub(super) async fn request(
         &mut self,
         request: &Request<&str>,
         data: &[u8],
         session: Option<&str>,
     ) -> Result<(Response, Bytes)> {
+        let (reply, data, _) = self.request_with_session(request, data, session).await?;
+        Ok((reply, data))
+    }
+
+    pub(super) async fn request_with_session(
+        &mut self,
+        request: &Request<&str>,
+        data: &[u8],
+        session: Option<&str>,
+    ) -> Result<(Response, Bytes, Option<String>)> {
         let max = match request {
             Request::List { .. } => MAX_SNAPSHOT,
             Request::Get { limit, .. } => *limit as usize,
             _ => 0,
         };
-        self.channel.write(request, data, session).await?;
-        let Record { header, bytes, .. } = self
-            .channel
+        self.write(request, data, session).await?;
+        let Record {
+            header,
+            bytes,
+            session,
+        } = self
             .read::<Response>(Duration::from_secs(20))
             .await?
             .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
         if bytes as usize > max {
             return Err(Error::Protocol);
         }
-        let data = self.channel.payload(bytes).await?;
+        let data = self.payload(bytes).await?;
         if let Response::Refused { reason } = header {
             return Err(reason.into());
         }
-        Ok((header, data))
+        Ok((header, data, session))
     }
 }
 
@@ -61,7 +76,7 @@ pub struct Peer<C: Connector> {
     connector: C,
     idle: Mutex<Option<(Pipe, Instant)>>,
     pub(super) cancel: CancellationToken,
-    pub(super) ssh: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    pub(super) ssh: Mutex<Option<Box<ssh::Mapping<C>>>>,
 }
 
 impl<C: Connector> Peer<C> {
@@ -70,7 +85,7 @@ impl<C: Connector> Peer<C> {
             connector,
             idle: Mutex::new(None),
             cancel: CancellationToken::new(),
-            ssh: parking_lot::Mutex::new(None),
+            ssh: Mutex::new(None),
         })
     }
 
@@ -79,8 +94,8 @@ impl<C: Connector> Peer<C> {
         if let Ok(mut guard) = self.idle.try_lock() {
             guard.take();
         }
-        if let Some(task) = self.ssh.lock().take() {
-            task.abort();
+        if let Ok(mut guard) = self.ssh.try_lock() {
+            guard.take();
         }
     }
 
@@ -120,11 +135,11 @@ impl<C: Connector> Peer<C> {
         let read = matches!(request, Request::List { .. } | Request::Get { .. });
         // The host may have retired an idle pipe. Only reads on an old
         // connection can be repeated, keeping the original session pin.
-        let mut result = pipe.request(request, data, session).await;
+        let mut result = pipe.channel.request(request, data, session).await;
         if reused && read && matches!(result, Err(Error::Io(_))) {
             drop(pipe);
             pipe = self.open().await?;
-            result = pipe.request(request, data, session).await;
+            result = pipe.channel.request(request, data, session).await;
         }
         if result.is_ok() || matches!(result, Err(Error::Refused(_))) {
             if !self.cancel.is_cancelled() {

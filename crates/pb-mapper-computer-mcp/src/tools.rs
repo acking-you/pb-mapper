@@ -56,6 +56,7 @@ pub fn catalogue(whose: Catalogue) -> Vec<Value> {
                     | "share_clipboard"
                     | "send_file"
                     | "receive_file"
+                    | "ssh_profile"
                     | "open_ssh"
             ) {
                 properties.insert("exchange_session".into(), json!({
@@ -316,9 +317,23 @@ fn tools() -> Vec<Tool> {
             ),
         ),
         tool(
+            "ssh_profile",
+            "Inspect SSH without opening a local port. The desktop app can return an advanced ProxyCommand and ssh_config block. Use open_ssh for the default mapped command.",
+            schema(
+                json!({"login":{"type":"string","maxLength":128,"description":"Existing SSH login, if the host has not suggested one."}}),
+                &[],
+            ),
+        ),
+        tool(
             "open_ssh",
-            "Open a one-use loopback listener for the host's existing SSH server. Connect within 30 seconds. Keep SSH host key checks and normal login.",
-            schema(json!({}), &[]),
+            "Return a ready-to-run SSH command and reusable loopback port for this exchange. Omit local_port to reuse the current port or choose a free one. Each connection uses the host's SSH login and host key checks.",
+            schema(
+                json!({
+                    "login":{"type":"string","maxLength":128,"description":"SSH login. Defaults to the host suggestion, then the local OpenSSH default."},
+                    "local_port":{"type":"integer","minimum":1,"maximum":65535,"description":"Optional port on 127.0.0.1. The remote service is always loopback SSH on port 22."}
+                }),
+                &[],
+            ),
         ),
         tool(
             "computer_session_state",
