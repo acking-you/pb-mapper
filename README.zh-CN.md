@@ -115,7 +115,7 @@ Fetch and follow instructions from https://raw.githubusercontent.com/acking-you/
 **在你自己的应用里：** `pb-mapper = { version = "0.22", features = ["desktop"] }` 提供主机、交给你自己解码器的编码画面、输入、状态流（`Host::watch`、`Viewer::watch`）、让查看端保持连接的 `supervisor::Supervisor`，以及让主机的邀请在重启后依然有效的 `trust::TrustFile`。`cargo run -p pb-mapper --features desktop --example desktop_loopback` 在任意系统上于一个进程内跑起 relay、主机和查看端。API 与解码方法见 SDK 的 [Remote desktop 一节](crates/pb-mapper/README.md#remote-desktop)，辅助服务、视频管线与实测数据见 [docs/remote-desktop.md](docs/remote-desktop.md)（英文）。
 
 同一块屏幕最多可供四人观看。Agent 按需取图与真人观看 H.264 或 H.265 视频可以共存，加入顺序不限。
-应用默认仅观看。在「操作成员与人数上限」中分别设置总人数、真人和 Agent 上限，为每位 Agent 签发单独的邀请。
+主机允许输入时，查看器收到新鲜画面后会自动加入共同操控。只想看画面时可切换到「查看」。在「操作成员与人数上限」中分别设置总人数、真人和 Agent 上限。分角色共享时，为每位 Agent 签发单独的邀请。
 [共同操作](docs/computer-use.zh-CN.md#操控人数和多-agent-指针)时能看到各个指针的位置、身份和编号。
 
 暂不支持 Linux、iPhone 或 iPad 作主机、共享 Mac 的锁屏以及桌面音频。补齐主机正是通向「每台设备」的路：每种主机只是接在现有接口后面的一个后端，[Platforms](docs/remote-desktop.md#platforms)（英文）一节就是给 Linux 写后端的指南。CI 会在模拟器上运行 Android 主机，完整的[真机验收](scripts/test/android-host-acceptance.md)（英文）尚未完成；辅助服务在 Windows 默认安全桌面策略下的 UAC 验收，以及锁屏时输入密码的验收，也都还未完成。

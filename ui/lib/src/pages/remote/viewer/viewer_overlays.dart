@@ -640,6 +640,32 @@ class ViewerOverlayLayer extends StatelessWidget {
                 bottom: 34,
                 child: _ViewOnlyPill(),
               ),
+            if (s.controlIssue case final issue? when s.connected && !s.paused)
+              PositionedDirectional(
+                start: 12,
+                end: 12,
+                bottom: 34,
+                child: IgnorePointer(
+                  child: Center(
+                    child: ViewerPill(
+                      key: const Key('viewer-control-retry'),
+                      leading: const Icon(
+                        AppIcons.pending,
+                        size: AppIconSize.inline,
+                        color: ViewerPalette.text,
+                      ),
+                      text: switch (issue) {
+                        DesktopControlIssue.inputFailed =>
+                          s.hostOs == 'windows'
+                              ? context.l10n.viewerWindowsInputFailed
+                              : context.l10n.viewerInputFailed,
+                        DesktopControlIssue.unavailable =>
+                          context.l10n.viewerControlUnavailable,
+                      },
+                    ),
+                  ),
+                ),
+              ),
             if (s.notice case final notice?
                 when !(viewerOverlayFor(s).kind ==
                         ViewerOverlayKind.secureDesktop &&

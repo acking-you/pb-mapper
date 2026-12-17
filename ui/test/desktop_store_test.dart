@@ -11,6 +11,57 @@ import 'fake_desktop_api.dart';
 
 void main() {
   testWidgets(
+    'automatic control respects visibility, policy and a manual View across reconnects',
+    (tester) async {
+      final api = FakeDesktopApi();
+      final store = DesktopStore(api);
+      const target = DesktopTarget(invitation: 'pbd1.test', name: 'Desk');
+      await store.connect(target);
+      api.viewerStatusValue = liveStatus();
+      await tester.pump(const Duration(seconds: 1));
+      expect(api.argsOf('control'), isEmpty);
+      api.viewerStatusValue = liveStatus(fresh: false);
+      final viewer = store.demand(DesktopDemand.viewer);
+      await tester.pump(const Duration(seconds: 1));
+      expect(api.argsOf('control'), isEmpty);
+      api.viewerStatusValue = liveStatus(controlAllowed: false);
+      await tester.pump(const Duration(seconds: 1));
+      expect(store.session.value.controlWanted, isFalse);
+      expect(api.argsOf('control'), isEmpty);
+      api.viewerStatusValue = liveStatus();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(store.session.value.inputLive, isTrue);
+      api.viewerStatusValue = liveStatus(
+        generation: 2,
+        reason: 'control_denied',
+      );
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(store.session.value.inputLive, isFalse);
+      expect(store.session.value.controlIssue, DesktopControlIssue.unavailable);
+      store.control(false);
+      await tester.pump(const Duration(seconds: 5));
+      await store.connect(target);
+      api.viewerStatusValue = liveStatus(generation: 3);
+      await tester.pump(const Duration(seconds: 1));
+      expect(store.session.value.controlWanted, isFalse);
+      expect(api.argsOf('control'), [
+        {'enabled': true},
+        {'enabled': false},
+      ]);
+      store.control(true);
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(store.session.value.inputLive, isTrue);
+      api.viewerStatusValue = liveStatus(generation: 4, controlAllowed: false);
+      await tester.pump(const Duration(seconds: 5));
+      expect(store.session.value.inputLive, isFalse);
+      expect(api.argsOf('control'), hasLength(3));
+      viewer.dispose();
+      store.dispose();
+    },
+  );
+
+  testWidgets(
     'Android receives in the background without reading and only sends from the current shortcut',
     (tester) async {
       final api = _ClipboardHost();

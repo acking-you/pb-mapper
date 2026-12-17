@@ -89,15 +89,13 @@ void main() {
       await tester.pump();
       expect(api.inputs, isEmpty);
 
-      // Allowed: control is the viewer's to ask for.
+      // No manual request is required after the host permits input.
+      expect(api.argsOf('control'), isEmpty);
       api.viewerStatusValue = liveStatus(generation: 3);
       await tester.pump(const Duration(milliseconds: 500));
-      await tester.tap(
-        find.descendant(
-          of: find.byKey(const Key('viewer-mode')),
-          matching: find.text('Control'),
-        ),
-      );
+      expect(api.argsOf('control'), [
+        {'enabled': true},
+      ]);
       await tester.pump(const Duration(milliseconds: 500));
       expect(store.session.value.inputLive, isTrue);
       await tester.tap(find.byType(RawImage));
@@ -124,6 +122,24 @@ void main() {
       await mouse.moveTo(viewer.center);
       await tester.tap(find.byType(RawImage), warnIfMissed: false);
       await tester.pump(const Duration(milliseconds: 5));
+      expect(api.inputs.length, 4);
+
+      // A rejected injection releases the grant. Never replay the click
+      // or switch the viewer to View without the user's choice.
+      api.viewerStatusValue = liveStatus(generation: 4, reason: 'input_failed');
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.byKey(const Key('viewer-control-retry')), findsOneWidget);
+      expect(store.session.value.controlWanted, isTrue);
+      expect(store.session.value.inputLive, isFalse);
+      await tester.pump(const Duration(seconds: 2));
+      expect(api.argsOf('control'), hasLength(1));
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(api.argsOf('control'), hasLength(2));
+      // The grant and fresh presentation arrive on the next status poll.
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(store.session.value.inputLive, isTrue);
+      expect(find.byKey(const Key('viewer-control-retry')), findsNothing);
       expect(api.inputs.length, 4);
       await mouse.removePointer();
       expect(tester.takeException(), isNull);

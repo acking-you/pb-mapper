@@ -9,6 +9,7 @@ import 'fake_computer_use.dart';
 /// presented, fresh picture.
 DesktopViewerStatus liveStatus({
   int generation = 1,
+  String? reason,
   bool controlling = false,
   bool controlAllowed = true,
   bool fresh = true,
@@ -17,6 +18,7 @@ DesktopViewerStatus liveStatus({
   List<String> capabilities = const [],
 }) => DesktopViewerStatus(
   state: 'streaming',
+  reason: reason,
   controlAllowed: controlAllowed,
   controlling: controlling,
   fresh: fresh,

@@ -319,6 +319,154 @@ async fn a_paired_owner_can_take_over_both_services_in_a_full_room() {
     machine.stop().await;
 }
 
+fn present(viewer: &pb_mapper_desktop_viewer::Viewer) -> tokio::task::JoinHandle<()> {
+    use pb_mapper_desktop_viewer::Pull;
+    let sink = viewer.video_sink().attach().unwrap();
+    tokio::task::spawn_blocking(move || {
+        loop {
+            match sink.next(Duration::from_millis(200), 4 << 20) {
+                Pull::Unit(unit) => {
+                    sink.presented(unit.generation, unit.frame_id);
+                }
+                Pull::Closed => break,
+                _ => {}
+            }
+        }
+    })
+}
+
+/// Ordinary sharing has no handover. Both video viewers and both native
+/// agents retain their own point, even after another source moves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn people_and_agents_control_an_ordinary_share_together() {
+    use pb_mapper_desktop_proto::{VideoCodec, access::OperatorKind};
+    use pb_mapper_desktop_viewer::{Viewer, ViewerConfig};
+
+    let machine = machine("computer-together", Vec::new()).await;
+    let client = Client::from_credential(
+        machine._relay.addr().to_string(),
+        admin_credential(),
+        true,
+        None,
+    );
+    let other = Driver::new(
+        client.clone(),
+        relay_only(),
+        Some(machine.computer.invitation().clone()),
+        None,
+    )
+    .unwrap();
+    let join = async || {
+        let viewer = Viewer::connect(
+            &client,
+            machine.desktop.invitation(),
+            relay_only(),
+            ViewerConfig::new(vec![VideoCodec::Jpeg]),
+        )
+        .await
+        .unwrap();
+        let video = present(&viewer);
+        let mut changes = viewer.watch(Duration::from_millis(20));
+        drop(
+            changes
+                .wait_for(|s| s.control_allowed && s.fresh)
+                .await
+                .unwrap(),
+        );
+        viewer.request_control(true).unwrap();
+        drop(
+            changes
+                .wait_for(|s| s.controlling && s.fresh)
+                .await
+                .unwrap(),
+        );
+        (viewer, video)
+    };
+    tokio::time::timeout(Duration::from_secs(12), async {
+        let (first, a) = join().await;
+        let (second, b) = join().await;
+        let mut changes = second.watch(Duration::from_millis(20));
+        for (viewer, x, agent) in [
+            (&first, 100, machine.driver.as_ref()),
+            (&second, 200, &other),
+        ] {
+            viewer
+                .input(viewer.view().generation, &[Input::Move { x, y: 300 }])
+                .unwrap();
+            let shot = agent
+                .screenshot(Default::default(), Via::Native)
+                .await
+                .unwrap();
+            agent
+                .click(
+                    Target::Pixel {
+                        x: f64::from(x) / 10.0,
+                        y: 20.0,
+                    },
+                    MouseButton::Left,
+                    1,
+                    Some(shot.capture),
+                )
+                .await
+                .unwrap();
+        }
+        let snapshot = changes
+            .wait_for(|s| {
+                s.operators.as_ref().is_some_and(|v| {
+                    v.roster.operators.len() == 4
+                        && v.roster
+                            .operators
+                            .iter()
+                            .all(|op| op.connected && op.position.is_some())
+                })
+            })
+            .await
+            .unwrap();
+        let view = snapshot.operators.as_ref().unwrap();
+        let mut positions: Vec<_> = view
+            .roster
+            .operators
+            .iter()
+            .map(|op| {
+                let point = op.position.unwrap();
+                (op.kind == OperatorKind::Agent, point.x, point.y)
+            })
+            .collect();
+        positions.sort_unstable();
+        assert_eq!(
+            positions,
+            [
+                (false, 100, 300),
+                (false, 200, 300),
+                (true, 1020, 40),
+                (true, 1040, 40)
+            ]
+        );
+        assert!(first.status().controlling && snapshot.controlling);
+        drop(snapshot);
+        first.request_control(false).unwrap();
+        other.close().await;
+        drop(
+            changes
+                .wait_for(|s| {
+                    s.controlling
+                        && s.operators
+                            .as_ref()
+                            .is_some_and(|v| v.roster.operators.len() == 2)
+                })
+                .await
+                .unwrap(),
+        );
+        first.stop().await.unwrap();
+        second.stop().await.unwrap();
+        a.await.unwrap();
+        b.await.unwrap();
+    })
+    .await
+    .unwrap();
+    machine.stop().await;
+}
+
 /// The human's first real event interrupts the other GUI lane. The
 /// same connections survive, but old coordinates and unfinished input
 /// never do. Focus loss, a secure screen and owner departure close a turn.
@@ -353,18 +501,7 @@ async fn shared_input_requires_a_new_turn_and_a_new_picture() {
     )
     .await
     .unwrap();
-    let sink = viewer.video_sink().attach().unwrap();
-    let video = tokio::task::spawn_blocking(move || {
-        loop {
-            match sink.next(Duration::from_millis(200), 4 << 20) {
-                Pull::Unit(unit) => {
-                    sink.presented(unit.generation, unit.frame_id);
-                }
-                Pull::Closed => break,
-                _ => {}
-            }
-        }
-    });
+    let video = present(&viewer);
     let mut native = machine.computer.invitation().clone();
     native.token = agent.token_text();
     native.desktop = Some(agent.encode());

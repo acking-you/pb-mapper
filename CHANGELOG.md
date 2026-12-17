@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+- Join shared control on the first fresh picture when the host allows it. People and agents can keep their own pointers. Choosing **View** keeps input off across reconnects.
+- Show when a control place is unavailable or the host rejects input. Retry authorized control automatically, without replaying clicks or keys.
+
 ## [0.22.0] - 2026-12-16
 
 - Open **Files & messages → SSH** and copy a command that works throughout the share. Use an automatic port or pick one on `127.0.0.1`. Moving the port keeps active connections open. If the new port is busy or the login is invalid, the previous command remains available.

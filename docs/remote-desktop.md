@@ -91,9 +91,10 @@ is the Remote tab. How the page and the viewer are laid out is in
    host's service and fingerprint before connecting, and refuses a pb-mapper
    setup string. **Connect** (or Enter in the name) opens the viewer.
    **Remember this computer**, on by default, keeps it in the list once its
-   first picture arrives; **Relay only** is under **More options**. You
-   start in **View**. Choose **Control** when you want to operate the remote
-   desktop. Input needs a host grant and a fresh picture.
+   first picture arrives. **Relay only** is under **More options**. When
+   the host permits input, the visible viewer asks for **Control** on the
+   first fresh picture. Choose **View** to stop input and keep watching,
+   including across automatic reconnects. Observer invitations stay read-only.
 5. Drive it with a mouse and keyboard, or by touch; see
    [Gestures, keys and modifiers](#gestures-keys-and-modifiers). The
    **Shortcuts** menu sends the system shortcuts this computer would keep
@@ -4252,15 +4253,23 @@ it has taken a move, reports the next sample that is not that move's echo even
 when it equals the last report, at the newer watermark: the clamp, or the
 pointer still hidden, reaches the viewer with the move behind it.
 
-**Viewing together.** New viewers start in view mode. After authentication,
+**Viewing together.** On an ordinary share, two people and two agents
+with separate native connections can use the four default control places
+together. Each participant has a pointer. The host serializes input on its
+one system pointer and keeps a held key or drag with its sender.
+After authentication,
 `room_info` reports the video codec, the formats the video viewers have
 in common, this viewer's formats and the number of seats left. Incompatible
 video requests leave the current stream running. Hosts distinguish
 `no_common_codec`, `room_full` and `room_restarting` for these viewers.
 An older viewer receives `busy`. A full room or a restarting host uses
 the normal bounded retry schedule. Codec conflicts end the attempt.
-A refusal of control leaves the viewer
-watching and requires a fresh user request.
+If no control place is available or the operating system rejects input,
+the app shows a notice and retries the grant at most once every three seconds.
+On Windows, check the permissions of the target window and the sharing app.
+Retries require host permission, a visible viewer and a fresh picture.
+A retry never resends a failed click or key. Choosing **View** stops retries.
+Explicit takeover and supervised turns still require the paired owner's choice.
 
 `Viewer::connect_stills` offers `jpeg_stills` with an empty video list.
 This keeps an older host from renegotiating its video before answering.
