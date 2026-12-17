@@ -2,10 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.22.1] - 2026-12-18
 
 - Join shared control on the first fresh picture when the host allows it. People and agents can keep their own pointers. Choosing **View** keeps input off across reconnects.
 - Show when a control place is unavailable or the host rejects input. Retry authorized control automatically, without replaying clicks or keys.
+
+[Remote control guide](https://github.com/acking-you/pb-mapper/blob/v0.22.1/docs/agent-remote-control.md) · [中文指南](https://github.com/acking-you/pb-mapper/blob/v0.22.1/docs/agent-remote-control.zh-CN.md)
 
 ## [0.22.0] - 2026-12-16
 
