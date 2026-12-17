@@ -1620,9 +1620,9 @@ class DesktopStore {
   /// Running for a second after control was asked for; no second request
   /// goes out meanwhile.
   Timer? _controlCooldown;
-  // An explicit retry can be queued while the previous refusal is still
-  // being displayed. Each new host decision advances the generation.
-  (int, String?)? _priorRefusal;
+  // Each new host decision advances the generation. Repeated polls of
+  // the same refusal must neither flood the host nor postpone the retry.
+  (int, String?)? _lastRefusal;
 
   /// A stop seen while hidden, acted on when the viewer is visible again.
   String? _stoppedWhileHidden;
@@ -1650,8 +1650,9 @@ class DesktopStore {
     _failure = null;
     _identityChanged = false;
     _stoppedWhileHidden = null;
-    // A new viewer joins as a spectator even on a share that permits control.
-    _controlWanted = false;
+    // Quality or codec changes may reconnect this viewer. Preserve an
+    // explicit View choice until it leaves this computer.
+    if (!sameComputer) _controlWanted = true;
     _cancelControlCooldown();
     _quality.value = target.quality;
     if (!sameComputer) {
@@ -1998,7 +1999,7 @@ class DesktopStore {
             status.controlAllowed) {
           _controlWanted = true;
           _controlSuppressed = false;
-          _priorRefusal = (status.generation, status.reason);
+          _cancelControlCooldown();
           _takeControlAt = null;
         } else if (access.revision > revision ||
             access.owner != access.participant) {
@@ -2023,15 +2024,6 @@ class DesktopStore {
           _setup = DesktopSetupStep.firstPicture;
         } else {
           _hasPicture = true;
-        }
-        if (status.controlling ||
-            _priorRefusal != (status.generation, status.reason)) {
-          _priorRefusal = null;
-          if (!status.controlling &&
-              (status.reason == 'input_failed' ||
-                  status.reason == 'control_denied')) {
-            _controlWanted = false;
-          }
         }
         if (_phase() == DesktopPhase.live) {
           _resetRetries();
@@ -2083,19 +2075,29 @@ class DesktopStore {
     _ => DesktopSetupStep.finding,
   };
 
-  /// Control is asked for again only on a fresh picture, at most once a
-  /// second, and never while hidden.
+  /// Only ask on an authorized, visible presentation. An observer's
+  /// explicit request to the owner is a separate operation ([askOwner]).
   void _maybeRequestControl(DesktopViewerStatus status) {
-    if (!status.fresh) return;
-    if (!status.controlAllowed) _controlWanted = false;
     if (!_visible ||
         !_controlWanted ||
+        !status.controlAllowed ||
+        status.paused ||
         status.controlling ||
         _controlSuppressed ||
-        _controlCooldown != null) {
+        !status.fresh) {
       return;
     }
-    _startControlCooldown();
+    final issue = _controlIssue(status);
+    if (issue != null && _lastRefusal != (status.generation, status.reason)) {
+      _lastRefusal = (status.generation, status.reason);
+      _invalidateInput();
+      _startControlCooldown(const Duration(seconds: 3));
+      return;
+    }
+    if (_controlCooldown != null) return;
+    _startControlCooldown(
+      issue == null ? _controlRetry : const Duration(seconds: 3),
+    );
     try {
       _api.control(true);
     } catch (_) {
@@ -2103,15 +2105,29 @@ class DesktopStore {
     }
   }
 
-  void _startControlCooldown() {
+  DesktopControlIssue? _controlIssue(DesktopViewerStatus? status) {
+    if (!_controlWanted ||
+        status == null ||
+        !status.controlAllowed ||
+        status.controlling) {
+      return null;
+    }
+    return switch (status.reason) {
+      'input_failed' => DesktopControlIssue.inputFailed,
+      'control_denied' => DesktopControlIssue.unavailable,
+      _ => null,
+    };
+  }
+
+  void _startControlCooldown(Duration delay) {
     _controlCooldown?.cancel();
-    _controlCooldown = Timer(_controlRetry, () => _controlCooldown = null);
+    _controlCooldown = Timer(delay, () => _controlCooldown = null);
   }
 
   void _cancelControlCooldown() {
     _controlCooldown?.cancel();
     _controlCooldown = null;
-    _priorRefusal = null;
+    _lastRefusal = null;
   }
 
   /// At most once a second, while [stats] has listeners (D14).
@@ -2169,9 +2185,11 @@ class DesktopStore {
       end: _end,
       failure: _failure,
       controlAllowed: status?.controlAllowed ?? false,
-      controlWanted: _controlWanted,
+      controlWanted: _controlWanted && (status?.controlAllowed ?? false),
+      controlIssue: _controlIssue(status),
       controlling:
           _controlWanted &&
+          (status?.controlAllowed ?? false) &&
           (status?.controlling ?? false) &&
           !_controlSuppressed,
       fresh: status?.fresh ?? false,
@@ -3115,10 +3133,7 @@ class DesktopStore {
   void control(bool enabled) {
     if (_disposed || _target == null) return;
     if (!enabled) _takeControlAt = null;
-    final current = _status;
-    _priorRefusal = enabled && current != null
-        ? (current.generation, current.reason)
-        : null;
+    _cancelControlCooldown();
     _controlWanted = enabled;
     _controlSuppressed = !enabled;
     if (!enabled) _invalidateInput();
@@ -3127,11 +3142,15 @@ class DesktopStore {
       _publishSession();
       return;
     }
-    _startControlCooldown();
-    try {
-      _api.control(enabled);
-    } catch (_) {
-      // Ending control fails closed locally; asking again comes later.
+    if (!enabled) {
+      try {
+        _api.control(false);
+      } catch (_) {
+        // Ending control fails closed locally.
+      }
+    } else if (_status case final status?) {
+      // An explicit retry need not wait for the previous refusal's timer.
+      _lastRefusal = (status.generation, status.reason);
     }
     _pollStatus();
   }

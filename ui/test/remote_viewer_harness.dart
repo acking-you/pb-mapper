@@ -42,9 +42,10 @@ class ViewerHarness {
     );
     api.viewerStatusValue = liveStatus();
     await tester.pump(const Duration(milliseconds: 500));
-    expect(api.argsOf('control'), isEmpty);
+    expect(api.argsOf('control'), [
+      {'enabled': true},
+    ]);
     expect(store.session.value.inputLive, isFalse);
-    store.control(true);
     await tester.pump(const Duration(milliseconds: 500));
     expect(store.session.value.inputLive, isTrue);
     final harness = ViewerHarness._(

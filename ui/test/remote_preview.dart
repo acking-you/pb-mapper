@@ -152,9 +152,7 @@ Future<RemoteDesktop> viewPreviewComputer(
   }
   await decodePreviewPicture(tester);
   if (live && controlAllowed) {
-    // Permission on the host and the viewer choosing control are separate.
-    scope.remote.desktop.control(true);
-    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 500));
   }
   return scope.remote;
 }

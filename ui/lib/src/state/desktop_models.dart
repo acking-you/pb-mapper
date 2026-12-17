@@ -650,6 +650,8 @@ class DesktopFailure {
   String toString() => message.isEmpty ? code : message;
 }
 
+enum DesktopControlIssue { inputFailed, unavailable }
+
 @immutable
 class DesktopSessionView {
   const DesktopSessionView({
@@ -664,6 +666,7 @@ class DesktopSessionView {
     this.failure,
     this.controlAllowed = false,
     this.controlWanted = false,
+    this.controlIssue,
     this.controlling = false,
     this.fresh = false,
     this.secureDesktop = false,
@@ -690,6 +693,7 @@ class DesktopSessionView {
   final DesktopEndReason? end;
   final DesktopFailure? failure;
   final bool controlAllowed, controlWanted, controlling, fresh;
+  final DesktopControlIssue? controlIssue;
   final bool secureDesktop, hasPicture, paused;
 
   /// `direct` or `relay`; null before the path is known.
@@ -744,6 +748,7 @@ class DesktopSessionView {
       other.failure == failure &&
       other.controlAllowed == controlAllowed &&
       other.controlWanted == controlWanted &&
+      other.controlIssue == controlIssue &&
       other.controlling == controlling &&
       other.fresh == fresh &&
       other.secureDesktop == secureDesktop &&
@@ -767,6 +772,7 @@ class DesktopSessionView {
     failure,
     controlAllowed,
     controlWanted,
+    controlIssue,
     controlling,
     fresh,
     secureDesktop,

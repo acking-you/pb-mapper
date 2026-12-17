@@ -214,8 +214,10 @@ helper, the video pipeline and measurements are in
 
 Up to four viewers can share the display. A one-shot picture for an
 agent can coexist with live H.264 or H.265 video in either join order.
-The app opens in view mode. Set combined, human and agent limits under
-**Operators and limits** and issue a separate invitation to each agent.
+When the host permits input, opening the viewer automatically joins
+shared control on the first fresh picture. Choose **View** to watch only.
+**Operators and limits** sets the combined, human and agent limits. With
+separate roles, give each agent its own invitation.
 [Shared control](docs/remote-desktop.md#operator-cursors) shows each
 operator's last position, role and number.
 
