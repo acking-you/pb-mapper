@@ -16,10 +16,6 @@ void main() {
       final api = FakeDesktopApi();
       final store = DesktopStore(api, now: tester.binding.clock.now);
       final viewer = store.demand(DesktopDemand.viewer);
-      addTearDown(() {
-        viewer.dispose();
-        store.dispose();
-      });
       const target = DesktopTarget(invitation: 'pbd1.test', name: 'Desk');
       await store.connect(target);
       api.viewerStatusValue = liveStatus();
@@ -46,6 +42,8 @@ void main() {
       expect(store.session.value.phase, DesktopPhase.live);
       expect(store.session.value.path, 'relay');
       expect(store.session.value.target!.relayOnly, isFalse);
+      viewer.dispose();
+      store.dispose();
     },
   );
 

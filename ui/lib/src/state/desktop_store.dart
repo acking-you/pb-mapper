@@ -1619,6 +1619,7 @@ class DesktopStore {
 
   /// A visible, authenticated viewer waiting for this path's first
   /// presentation. The old picture can still be on screen after a switch.
+  /// Repeated switches without a picture must not restart the wait.
   DateTime? _firstPictureSince;
 
   /// Running for a second after control was asked for; no second request
@@ -1680,6 +1681,11 @@ class DesktopStore {
 
   Future<void> _attempt(int serial) async {
     if (_disposed || _target == null || serial != _serial) return;
+    // Automatic retries keep the same target serial. A slow texture
+    // creation or attach from the timed-out attempt can finish after a
+    // retry has started, even while the new connect is pending.
+    final media = ++_mediaSerial;
+    bool current() => !_disposed && serial == _serial && media == _mediaSerial;
     _attemptSerial = serial;
     _setup = DesktopSetupStep.finding;
     // A direct tunnel can authenticate but stall on video. Try a fresh
@@ -1697,7 +1703,7 @@ class DesktopStore {
       // The FFI refuses a second viewer; this also cancels an older
       // attempt still waiting on the network.
       await _disconnectNative();
-      if (_disposed || serial != _serial) return;
+      if (!current()) return;
       final decoders = _decoders.value ?? await _probeDecoders();
       // The window's display is the runner's to read where it said so.
       // Watched from before the read on, so that a change during it or the
@@ -1710,7 +1716,7 @@ class DesktopStore {
           : _refreshHz();
       // Read after the waits: a change meanwhile applies to this attempt.
       final target = _target;
-      if (_disposed || target == null || serial != _serial) return;
+      if (target == null || !current()) return;
       final h265 = _offeredH265 = _offersH265(decoders, target);
       // Rust fits the limits inside the decoder offered first: never a
       // size it cannot take.
@@ -1731,7 +1737,7 @@ class DesktopStore {
         resolution: target.resolution,
         maxFps: target.maxFps,
       );
-      if (_disposed || serial != _serial) return;
+      if (!current()) return;
       if (h265 && session.codec == 'h264') {
         _h265Declined = true;
         final (width, height) = offer.limitsFor(target.resolution);
@@ -1769,19 +1775,19 @@ class DesktopStore {
       _bumpGeometry();
       if (!_visible) _pauseNative();
       try {
-        await _attachMedia(session, serial);
+        await _attachMedia(session, media);
       } catch (e) {
         throw DesktopCallException('DECODER', e.toString());
       }
-      if (_disposed || serial != _serial) return;
+      if (!current()) return;
       _pollStatus();
     } catch (e) {
-      if (_disposed || serial != _serial) return;
+      if (!current()) return;
       _attemptSerial = null;
       _connectFailed(_failureOf(e));
     } finally {
-      if (_attemptSerial == serial) _attemptSerial = null;
-      if (!_disposed && serial == _serial) {
+      if (current()) {
+        _attemptSerial = null;
         _publishSession();
         _schedulePolling();
       }
@@ -1821,6 +1827,7 @@ class DesktopStore {
     _cancelRetry();
     _end = reason ?? (_identityChanged ? null : DesktopEndReason.failed);
     _failure = failure;
+    _mediaSerial++;
     _media = null;
     _stoppedWhileHidden = null;
     _invalidateInput();
@@ -1833,6 +1840,8 @@ class DesktopStore {
   void _scheduleReconnect(DesktopFailure failure, {bool immediate = false}) {
     if (_disposed || !_sessionActive) return;
     if (_retryTimer != null || _attemptSerial != null) return;
+    // Ignore a late attach failure even during the backoff.
+    _mediaSerial++;
     _failure = failure;
     _invalidateInput();
     if (!_visible) {
@@ -2692,26 +2701,25 @@ class DesktopStore {
     );
   }
 
-  Future<void> _attachMedia(DesktopSession session, int serial) async {
+  Future<void> _attachMedia(DesktopSession session, int media) async {
     if (session.codec == 'jpeg') {
       _jpeg = _api
           .jpegFrames(session.videoSource)
           .listen(_onJpeg, onError: (Object _) {});
       return;
     }
-    final media = _mediaSerial;
     var texture = _texture;
     if (texture == null) {
       final created = await _textures(instanceToken: _api.instanceToken());
       if (_disposed || media != _mediaSerial) {
-        // Disconnected while the texture was created.
+        // Disconnected or retried while the texture was created.
         unawaited(created.dispose().catchError((Object _) {}));
         return;
       }
       _texture = texture = created;
     }
     await texture.attach(session.videoSource);
-    if (_disposed || serial != _serial) return;
+    if (_disposed || media != _mediaSerial) return;
     _publishPicture();
   }
 
