@@ -1645,8 +1645,12 @@ the same host, on the other path, that waits to take the first one's place.
   hear: control (asked for again if the app wants it, revoked if not), a
   pause, the preset, the fps cap. Its status, view and video sink stay what
   they are: the sink drops what it held and hands out next an IDR marked as
-  a discontinuity, and no presentation of the old session admits input. The
-  old connection stays open, reading and dropping what still comes, until
+  a discontinuity, and no presentation of the old session admits input.
+  Each host session starts its own generation count. The app's video sink
+  gives native decoders increasing generations across switches, rejects late
+  callbacks from the old generation and translates accepted presentations
+  back to the host's generation for input.
+  The old connection stays open, reading and dropping what still comes, until
   its host session ends, at most 3 s, so the host hears the `Resume` before
   the close. `Viewer::metrics` follows the live connection: a
   `subscribe_metrics` stream taken before a switch ends with it. The trace
@@ -4768,14 +4772,20 @@ chroma, resolution) small over the picture's top right and takes no touch.
 ### The app's video path
 
 The viewer's overlays report the states in [Viewer states](#viewer-states).
-After a stall the app asks for a keyframe first. A failed stream, or five
-seconds without video while the viewer shows and the session streams
-(counted from the later of the last video and the session streaming again
-after a pause or unavailable capture), opens a fresh authenticated session
-with the same target and path preference after 1, 2, 4, 8 and 15 seconds.
-While direct is paused after a fallback on a path that cannot be punched,
-those sessions take the relay at once; a retry while the host was away
-pauses nothing, so the first session after it is back tries direct.
+After a stall the app asks for a keyframe first. Once authenticated, a
+visible viewer allows five seconds for the first picture, including after
+a path switch. Receiving video without showing a frame cannot extend that
+wait. After the first picture, five seconds without video counts as a stall,
+measured from the later of the last video and the return to streaming after
+a pause or unavailable capture.
+
+A failed or stalled stream opens a fresh authenticated session with the same
+target after 1, 2, 4, 8 and then 15 seconds. After a direct session times
+out, the next attempt uses the relay for that session. Further connections
+follow the saved path preference. While direct is paused after a fallback
+on a path that cannot be punched, those sessions take the relay at once.
+A retry while the host was away pauses nothing, so the first session after
+it is back tries direct.
 Retrying stops once failures have gone on for two minutes, counted from the
 first since the last live picture and never while the viewer is hidden; the
 session then ends, saying why, with Reconnect. Capture-unavailable states wait

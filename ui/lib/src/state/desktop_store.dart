@@ -1617,6 +1617,10 @@ class DesktopStore {
   /// When the current run of failed attempts began; null between runs.
   DateTime? _failingSince;
 
+  /// A visible, authenticated viewer waiting for this path's first
+  /// presentation. The old picture can still be on screen after a switch.
+  DateTime? _firstPictureSince;
+
   /// Running for a second after control was asked for; no second request
   /// goes out meanwhile.
   Timer? _controlCooldown;
@@ -1678,6 +1682,11 @@ class DesktopStore {
     if (_disposed || _target == null || serial != _serial) return;
     _attemptSerial = serial;
     _setup = DesktopSetupStep.finding;
+    // A direct tunnel can authenticate but stall on video. Try a fresh
+    // relay session once, leaving the target's path preference intact.
+    final relayRecovery =
+        _failure?.code == 'timeout' && _status?.stats.path == 'direct';
+    _firstPictureSince = null;
     _status = null;
     _media = null;
     _invalidateInput();
@@ -1715,7 +1724,7 @@ class DesktopStore {
       final session = await _api.connect(
         target.invitation,
         computerId: target.computerId,
-        relayOnly: target.relayOnly,
+        relayOnly: target.relayOnly || relayRecovery,
         quality: _quality.value,
         refreshHz: connectHz,
         decoders: offer,
@@ -2010,6 +2019,10 @@ class DesktopStore {
     if (!status.controlling) _controlSuppressed = false;
     _applyGeometry(status);
     _quality.value = status.quality;
+    if (_pictureStalled(status)) {
+      _scheduleReconnect(DesktopFailure('timeout', 'No picture for 5 s'));
+      return;
+    }
     switch (status.state) {
       case 'stopped':
         _handleStop(
@@ -2032,15 +2045,29 @@ class DesktopStore {
         }
         _maybeRequestControl(status);
         _reapplyFitLocal(status);
-        if (_visible &&
-            !status.paused &&
-            status.decoderState != 'failed' &&
-            (status.lastVideoAgeMs ?? 0) >= _noVideoReconnectMs) {
-          _scheduleReconnect(DesktopFailure('timeout', 'No video for 5 s'));
-        }
     }
     _sampleStats(status);
     _publishSession();
+  }
+
+  /// Called only after connect succeeded. Until a frame is shown, video
+  /// age can be absent or stay near zero while the decoder drops every unit.
+  bool _pictureStalled(DesktopViewerStatus status) {
+    if (!_visible ||
+        status.paused ||
+        status.decoderState == 'failed' ||
+        (status.state != 'streaming' && status.state != 'connecting')) {
+      _firstPictureSince = null;
+      return false;
+    }
+    if (status.presentedFrameId == null) {
+      final now = _now();
+      return now.difference(_firstPictureSince ??= now).inMilliseconds >=
+          _noVideoReconnectMs;
+    }
+    _firstPictureSince = null;
+    return status.state == 'streaming' &&
+        (status.lastVideoAgeMs ?? 0) >= _noVideoReconnectMs;
   }
 
   /// R19: a computer that keeps Fit local gets it again each time this
@@ -2595,6 +2622,7 @@ class DesktopStore {
   }
 
   void _onHidden() {
+    _firstPictureSince = null;
     _pauseNative();
     // The host revoked control when it paused; nothing queued survives.
     if (_media != null) _controlSuppressed = true;

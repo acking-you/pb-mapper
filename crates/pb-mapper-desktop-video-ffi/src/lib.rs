@@ -54,6 +54,8 @@ const FLAG_H265: u32 = 1 << 4;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PbDesktopVideoMetaV1 {
+    /// Increases across path switches. Echo this to `presented`. Input
+    /// takes the host generation from the viewer's status or view.
     pub generation: u64,
     pub frame_id: u64,
     /// The transport sequence, for trace correlation.
@@ -172,7 +174,7 @@ pub fn attach(source: u64) -> i64 {
     let Some(sink) = registry.sources.get(&source).cloned() else {
         return CLOSED.into();
     };
-    match sink.attach() {
+    match sink.attach_decoder() {
         Ok(consumer) => {
             let id = registry.id();
             let Ok(handle) = i64::try_from(id) else {
