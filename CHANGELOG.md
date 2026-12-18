@@ -2,6 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+- Fix remote desktop getting stuck on “Waiting for the first picture” after a network interruption. The viewer accepts the new video stream after a path switch and retries over the relay if a direct session times out.
+
 ## [0.22.1] - 2026-12-18
 
 - Join shared control on the first fresh picture when the host allows it. People and agents can keep their own pointers. Choosing **View** keeps input off across reconnects.

@@ -182,6 +182,9 @@ struct SinkState {
     queue: VecDeque<VideoUnit>,
     bytes: usize,
     generation: u64,
+    /// Native decoders outlive a path switch. Each host session numbers
+    /// generations independently, so give the decoder its own sequence.
+    decoder_generation: u64,
     /// Only an IDR can be decoded next.
     wait_key: bool,
     /// The next IDR handed out carries `discontinuity`.
@@ -215,6 +218,7 @@ impl SinkState {
             queue: VecDeque::new(),
             bytes: 0,
             generation: 0,
+            decoder_generation: 0,
             wait_key: true,
             next_discontinuity: true,
             last_size: None,
@@ -251,6 +255,12 @@ impl SinkState {
         self.next_discontinuity = true;
         self.last_size = None;
         self.clear()
+    }
+    fn start_generation(&mut self, generation: u64) {
+        self.restart();
+        self.generation = generation;
+        self.decoder_generation += 1;
+        self.fps_cap.forget();
     }
     fn enqueue(&mut self, unit: VideoUnit) {
         self.bytes += unit.bytes.len();
@@ -377,7 +387,18 @@ impl VideoSink {
         Ok(VideoConsumer {
             sink: self.clone(),
             token,
+            decoder_generations: false,
         })
+    }
+
+    /// Like [Self::attach], with increasing generation numbers local to
+    /// this sink for native decoders. Echo them to [VideoConsumer::presented].
+    /// The viewer and the host still use the host's generation for input.
+    #[doc(hidden)]
+    pub fn attach_decoder(self: &Arc<Self>) -> Result<VideoConsumer, AttachError> {
+        let mut consumer = self.attach()?;
+        consumer.decoder_generations = true;
+        Ok(consumer)
     }
 
     /// The read task. Never blocks. Units that cannot be decoded are dropped
@@ -399,9 +420,7 @@ impl VideoSink {
             return;
         }
         if unit.generation != state.generation {
-            state.restart();
-            state.generation = unit.generation;
-            state.fps_cap.forget();
+            state.start_generation(unit.generation);
         }
         if unit.codec == VideoCodec::Jpeg {
             // Every JPEG stands alone: only the newest is worth showing.
@@ -505,9 +524,7 @@ impl VideoSink {
         let mut state = self.state.lock();
         let new_generation = state.generation != generation;
         if new_generation {
-            state.restart();
-            state.generation = generation;
-            state.fps_cap.forget();
+            state.start_generation(generation);
         }
         state.recovery.on_host_state(available, new_generation, now);
     }
@@ -523,6 +540,7 @@ impl VideoSink {
         let mut state = self.state.lock();
         state.restart();
         state.generation = 0;
+        state.decoder_generation += 1;
         state.presented = None;
         state.handed.clear();
         state.recovery.on_host_state(false, true, now);
@@ -750,6 +768,7 @@ impl VideoSink {
 pub struct VideoConsumer {
     sink: Arc<VideoSink>,
     token: u64,
+    decoder_generations: bool,
 }
 impl VideoConsumer {
     fn current(&self) -> bool {
@@ -769,8 +788,13 @@ impl VideoConsumer {
                 return Pull::Closed;
             }
             if !sink.paused.load(Ordering::Acquire)
-                && let Some(pull) = sink.take(&mut state, Instant::now(), capacity)
+                && let Some(mut pull) = sink.take(&mut state, Instant::now(), capacity)
             {
+                if self.decoder_generations
+                    && let Pull::Unit(unit) = &mut pull
+                {
+                    unit.generation = state.decoder_generation;
+                }
                 return pull;
             }
             if sink.ready.wait_until(&mut state, deadline).timed_out() {
@@ -798,6 +822,16 @@ impl VideoConsumer {
         let sink = &*self.sink;
         let mut guard = sink.state.lock();
         let state = &mut *guard;
+        // Translate under the same lock as switch and take. A late callback
+        // cannot acknowledge a frame with reused host ids on a new path.
+        let generation = if self.decoder_generations {
+            if generation != state.decoder_generation {
+                return false;
+            }
+            state.generation
+        } else {
+            generation
+        };
         let handed = state
             .handed
             .iter()

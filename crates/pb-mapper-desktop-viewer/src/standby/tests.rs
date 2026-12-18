@@ -70,13 +70,20 @@ impl Shown {
 
 /// A renderer that presents every unit at once, noting each.
 fn render(viewer: &Viewer, stop: Arc<AtomicBool>) -> (Arc<Shown>, std::thread::JoinHandle<()>) {
-    let consumer = viewer.video_sink().attach().unwrap();
+    let consumer = viewer.video_sink().attach_decoder().unwrap();
     let shown = Arc::new(Shown::default());
     let log = shown.clone();
     let thread = std::thread::spawn(move || {
+        // Native decoders reject generations older than the last one shown.
+        let mut generation = 0;
         while !stop.load(Ordering::Acquire) {
             if let Pull::Unit(unit) = consumer.next(Duration::from_millis(20), 4 << 20) {
-                consumer.presented(unit.generation, unit.frame_id);
+                if unit.generation < generation
+                    || !consumer.presented(unit.generation, unit.frame_id)
+                {
+                    continue;
+                }
+                generation = unit.generation;
                 log.units.lock().unwrap().push((
                     Instant::now(),
                     unit.received_at,
@@ -169,6 +176,15 @@ async fn a_failed_session_gives_way_at_once() {
     let stop = Arc::new(AtomicBool::new(false));
     let (shown, renderer) = render(&viewer, stop.clone());
     status_until(&viewer, |status| status.fresh).await;
+    viewer.request_control(true).unwrap();
+    // Releasing control advances the live session's generation. A newly
+    // promoted host session starts its own counter from scratch.
+    let live = status_until(&viewer, |status| status.controlling && status.fresh).await;
+    viewer.request_control(false).unwrap();
+    status_until(&viewer, |status| {
+        status.generation > live.generation && status.fresh
+    })
+    .await;
     viewer.request_control(true).unwrap();
     status_until(&viewer, |status| status.controlling && status.fresh).await;
     until_within(Duration::from_secs(10), || pair.relayed() == 2).await;

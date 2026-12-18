@@ -11,6 +11,43 @@ import 'fake_desktop_api.dart';
 
 void main() {
   testWidgets(
+    'a direct reconnect without a first picture recovers over the relay',
+    (tester) async {
+      final api = FakeDesktopApi();
+      final store = DesktopStore(api, now: tester.binding.clock.now);
+      final viewer = store.demand(DesktopDemand.viewer);
+      const target = DesktopTarget(invitation: 'pbd1.test', name: 'Desk');
+      await store.connect(target);
+      api.viewerStatusValue = liveStatus();
+      await tester.pump(const Duration(seconds: 1));
+      api.viewerStatusValue = stoppedStatus('transport');
+      await tester.pump(const Duration(seconds: 2));
+      expect(store.session.value.reconnectAttempt, 1);
+
+      // The new direct session authenticates and receives video, but the
+      // previous session's still is the only picture on screen.
+      api.viewerStatusValue = liveStatus(
+        fresh: false,
+      ).copyWith(presentedFrameId: () => null);
+      await tester.pump(const Duration(seconds: 8));
+      expect(api.argsOf('connect').map((call) => call['relay_only']), [
+        false,
+        false,
+        true,
+      ]);
+      api.viewerStatusValue = liveStatus(
+        stats: const DesktopStats(path: 'relay'),
+      );
+      await tester.pump(const Duration(seconds: 1));
+      expect(store.session.value.phase, DesktopPhase.live);
+      expect(store.session.value.path, 'relay');
+      expect(store.session.value.target!.relayOnly, isFalse);
+      viewer.dispose();
+      store.dispose();
+    },
+  );
+
+  testWidgets(
     'automatic control respects visibility, policy and a manual View across reconnects',
     (tester) async {
       final api = FakeDesktopApi();
