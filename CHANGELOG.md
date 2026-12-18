@@ -2,9 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.22.2] - 2026-12-19
 
 - Fix remote desktop getting stuck on “Waiting for the first picture” after a network interruption. The viewer accepts the new video stream after a path switch and retries over the relay if a direct session times out.
+
+[Remote control guide](https://github.com/acking-you/pb-mapper/blob/v0.22.2/docs/agent-remote-control.md) · [中文指南](https://github.com/acking-you/pb-mapper/blob/v0.22.2/docs/agent-remote-control.zh-CN.md)
 
 ## [0.22.1] - 2026-12-18
 
