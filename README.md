@@ -202,7 +202,7 @@ local**. **Shortcuts → Input method** chooses whether your own input method
 composes or the remote computer's, and the pointer takes the remote
 computer's shape.
 
-**In your own app:** `pb-mapper = { version = "0.22", features = ["desktop"] }`
+**In your own app:** `pb-mapper = { version = "0.23", features = ["desktop"] }`
 gives you the host, the viewer's encoded picture for your own decoder, input,
 status streams (`Host::watch`, `Viewer::watch`), `supervisor::Supervisor` to
 keep a viewer connected, and `trust::TrustFile` to keep a host's invitation
@@ -257,7 +257,7 @@ own program:
 
 ```toml
 [dependencies]
-pb-mapper = "0.22"
+pb-mapper = "0.23"
 tokio = { version = "1", features = ["full"] }
 ```
 

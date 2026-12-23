@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.23.0] - 2026-12-24
 
 - One button, **Turn on remote control**, now opens control, agent tools, files and messages, the clipboard and SSH. Each is a tile you can turn off by itself, and a line under the tiles appears only when something needs you. A viewer that may control joins files and clipboard sync by itself. A share set up in an earlier version keeps the new tiles off until you choose **Turn everything on**.
 - **Turning on remote control also lets agents run commands and reach your files.** Anyone with the invitation gets the same. Both switches are under **More settings**.
@@ -13,6 +13,8 @@ All notable changes to this project will be documented in this file.
 - SDK: `ssh_profile` and `sshProfile` no longer take a login or return `connection`. `pb-mapper-exchange` drops `SshRoute` and `SshStream`, and `pb-mapper-ssh` drops `Proxy`, `Source`, `Connection` and `prepare`. `Room::allow_ssh` and `Room::allow_clipboard` turn SSH and the clipboard on and off in a running exchange.
 - On a Mac, clipboard sync reads the clipboard only after something was copied.
 - Clipboard sync leaves the invitations, credentials and tokens you copy in pb-mapper on that device. **Share current text** still sends one on purpose.
+
+[Remote control guide](https://github.com/acking-you/pb-mapper/blob/v0.23.0/docs/agent-remote-control.md) · [中文指南](https://github.com/acking-you/pb-mapper/blob/v0.23.0/docs/agent-remote-control.zh-CN.md)
 
 ## [0.22.2] - 2026-12-19
 

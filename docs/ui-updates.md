@@ -159,8 +159,8 @@ privilege adjustment and distinguishes session-query failures from an absent
 owner login. Build 919 replaces the separate installed-app launch with an
 acknowledged, automatic restart after helper installation. Builds 920 to 927
 were consumed by later issue #50 test distributions (version 0.10.2), and
-0.11.0 uses 928. Release 0.12.0 uses 929, 0.12.1 uses 930 and 0.13.0 uses 931. Release 0.14.0 uses 932, 0.15.0 consumed 933 without shipping APKs, and 0.15.1 uses 934. Release 0.16.0 uses 935 and 0.17.0 uses 936. Release 0.18.0 uses 937, 0.18.1 consumed 938 without shipping APKs, 0.18.2 uses 939, 0.19.0 uses 940, 0.20.0 uses 941, 0.21.0 uses 942, 0.21.1 uses 943, 0.22.0 uses 944, 0.22.1 uses 945 and 0.22.2 uses 946. The next
-distribution must use at least 947. The build counter is independent of the
+0.11.0 uses 928. Release 0.12.0 uses 929, 0.12.1 uses 930 and 0.13.0 uses 931. Release 0.14.0 uses 932, 0.15.0 consumed 933 without shipping APKs, and 0.15.1 uses 934. Release 0.16.0 uses 935 and 0.17.0 uses 936. Release 0.18.0 uses 937, 0.18.1 consumed 938 without shipping APKs, 0.18.2 uses 939, 0.19.0 uses 940, 0.20.0 uses 941, 0.21.0 uses 942, 0.21.1 uses 943, 0.22.0 uses 944, 0.22.1 uses 945, 0.22.2 uses 946 and 0.23.0 uses 947. The next
+distribution must use at least 948. The build counter is independent of the
 public version.
 
 To build and verify the Windows installer and zip without publishing a
