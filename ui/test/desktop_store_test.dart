@@ -3,6 +3,7 @@ import 'dart:ui' show AppLifecycleState;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pb_mapper_ui/src/ffi/android_clipboard.dart';
+import 'package:pb_mapper_ui/src/ffi/mac_pasteboard.dart';
 import 'package:pb_mapper_ui/src/ffi/desktop_api.dart';
 import 'package:pb_mapper_ui/src/state/desktop_store.dart';
 import 'package:pb_mapper_ui/src/state/exchange_store.dart';
@@ -109,6 +110,8 @@ void main() {
       )..others = [];
       final messenger = tester.binding.defaultBinaryMessenger;
       const channel = AndroidClipboard.channel;
+      // No Mac tells how often its pasteboard changed.
+      messenger.setMockMethodCallHandler(MacPasteboard.channel, (_) => null);
       var binding = 0;
       var text = 'already on phone';
       var reads = 0;
@@ -169,6 +172,7 @@ void main() {
         );
         messenger.setMockMethodCallHandler(SystemChannels.platform, null);
         messenger.setMockMethodCallHandler(channel, null);
+        messenger.setMockMethodCallHandler(MacPasteboard.channel, null);
       }
     },
   );
@@ -181,6 +185,7 @@ void main() {
       final sharing = store.viewerExchange;
       final messenger = tester.binding.defaultBinaryMessenger;
       var clipboard = 'previous text';
+      messenger.setMockMethodCallHandler(MacPasteboard.channel, (_) => null);
       messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
         if (call.method == 'Clipboard.getData') return {'text': clipboard};
         if (call.method == 'Clipboard.setData') {
@@ -201,6 +206,17 @@ void main() {
         expect(clipboard, 'from the other end');
         await sharing.refresh();
         expect(api.sent, hasLength(1));
+        // This device's own share, with nobody viewing: a copy is not left
+        // in the exchange for whoever joins later.
+        final own = ExchangeStore(api, host: true, idle: () => true)
+          ..others = [];
+        await own.enter();
+        await own.startAuto();
+        clipboard = 'a password';
+        await own.refresh();
+        expect(own.automatic, isTrue);
+        expect(api.sent, hasLength(1));
+        own.dispose();
         sharing.reset();
         clipboard = 'after disconnect';
         await sharing.refresh();
@@ -208,6 +224,7 @@ void main() {
       } finally {
         store.dispose();
         messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+        messenger.setMockMethodCallHandler(MacPasteboard.channel, null);
       }
     },
   );

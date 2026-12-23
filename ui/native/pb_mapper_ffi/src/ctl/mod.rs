@@ -107,14 +107,6 @@ pub struct ConnectArgs {
 #[derive(Debug, Clone, Serialize, Deserialize, clap::Subcommand)]
 #[serde(tag = "cmd", rename_all = "kebab-case")]
 pub enum Command {
-    /// Attach OpenSSH standard input/output to a prepared sharing session.
-    SshProxy {
-        /// Use the agent workbench rather than the active viewer.
-        #[arg(long)]
-        #[serde(default)]
-        agent: bool,
-        target: String,
-    },
     /// Protocol and version handshake.
     Hello,
     /// What the pb-mapper server knows.
@@ -165,8 +157,7 @@ impl Command {
             Command::Unregister { key } => Some((ChangeKind::Services, Some(key.clone()))),
             Command::Connect(args) => Some((ChangeKind::Clients, Some(args.key.clone()))),
             Command::Disconnect { key } => Some((ChangeKind::Clients, Some(key.clone()))),
-            Command::SshProxy { .. }
-            | Command::Hello
+            Command::Hello
             | Command::Status
             | Command::Services
             | Command::Clients
@@ -216,9 +207,6 @@ async fn run(
     command: Command,
 ) -> Result<proto::Response, CtlError> {
     match command {
-        Command::SshProxy { .. } => Err(CtlError::invalid_argument(
-            "SSH requires an attached stream",
-        )),
         // The workspace's version, which the app is released as; this
         // library's own package version never changes.
         Command::Hello => Ok(proto::Response::ok(

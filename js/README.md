@@ -86,7 +86,7 @@ const run = await agent.runSteps(id, [
 console.log(run.result.receipt.progress);
 ```
 
-Files & messages must be enabled on the host. Pass the optional snapshot
+Files must be on at the host. Pass the optional snapshot
 to keep each call on the same exchange. The client uploads or downloads a file
 in one HTTP request, checks SHA-256 and requires a new, explicitly chosen
 local destination. A transfer refreshes the timeout as bytes move.
@@ -120,11 +120,8 @@ repeated connections while this exchange and controller are active.
 the remote computer's loopback port 22. OpenSSH handles authentication and
 host key checks.
 
-For advanced use, `await agent.sshProfile(id, room)` checks `profile.listening`
-and reads the optional `profile.login` without binding a port. When the
-desktop app serves this gateway, `connection.command` and
-`connection.config` use its OpenSSH ProxyCommand. `connection` is null
-without the app, a login or a responding SSH service.
+`await agent.sshProfile(id, room)` checks `profile.listening` and reads the
+optional `profile.login` without binding a port.
 
 Keep one client per agent. It manages its own local session, capture IDs,
 element IDs and receipts. Reuse that client across calls. A remote identity

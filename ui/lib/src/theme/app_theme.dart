@@ -502,9 +502,8 @@ ThemeData _base(ColorScheme scheme) {
       minLeadingWidth: 20,
     ),
     dialogTheme: DialogThemeData(
-      backgroundColor: light
-          ? Colors.white.withValues(alpha: 0.94)
-          : const Color(0xFF252528).withValues(alpha: 0.96),
+      // Opaque: a dialog may open over a panel's own words.
+      backgroundColor: light ? Colors.white : const Color(0xFF252528),
       surfaceTintColor: Colors.transparent,
       elevation: 24,
       shadowColor: floatShadow,

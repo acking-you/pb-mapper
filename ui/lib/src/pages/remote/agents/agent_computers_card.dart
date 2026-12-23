@@ -21,10 +21,10 @@ import 'package:pb_mapper_ui/src/theme/metrics.dart';
 import 'package:pb_mapper_ui/src/widgets/status.dart';
 import 'package:pb_mapper_ui/src/widgets/surfaces.dart';
 
-/// The computers agents can use: each with where it comes from, the way
-/// agents have to it and whether one is connected, with Test and Preview,
-/// and Rename and Remove for the ones added here. Add by invitation; and
-/// while a remote desktop is open, its computer for agents too.
+/// The devices agents can use: each with where it comes from and whether an
+/// agent is on it, and its workbench. Testing it, looking at it, and for
+/// the ones added here renaming and removing, are in its menu. Add by
+/// invitation; and while a remote desktop is open, its computer too.
 class AgentComputersCard extends StatelessWidget {
   const AgentComputersCard({super.key});
 
@@ -74,41 +74,9 @@ class AgentComputersCard extends StatelessWidget {
                 ),
                 const SizedBox(height: 10),
               ],
-              if (!store.gateway.enabled) ...[
-                Text(
-                  l10n.agentsAccessOffNote,
-                  key: const Key('agents-access-off'),
-                  style: TextStyle(fontSize: 12.5, color: quietText(scheme)),
-                ),
-                const SizedBox(height: 10),
-              ],
               if (offer != null) ...[
                 _SessionOffer(target: offer, store: store),
                 const SizedBox(height: 10),
-              ],
-              if (computers.isNotEmpty) ...[
-                Wrap(
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: 10,
-                  children: [
-                    TextButton.icon(
-                      onPressed: () => unawaited(store.refresh()),
-                      icon: const Icon(
-                        AppIcons.refresh,
-                        size: AppIconSize.inline,
-                      ),
-                      label: Text(l10n.agentsPassiveRefresh),
-                    ),
-                    Text(
-                      l10n.agentsActiveHint,
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        color: quietText(scheme),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
               ],
               if (computers.isEmpty)
                 EmptyNote(
@@ -259,17 +227,8 @@ String? _source(AppLocalizations l10n, AgentComputer c) => switch (c.source) {
   AgentComputerSource.other => null,
 };
 
-/// The way agents have to [c], from the invitations known for it.
-(String, String) _path(AppLocalizations l10n, AgentComputer c) => c.native
-    ? (
-        c.desktop ? l10n.agentsPathNativeFallback : l10n.agentsPathNative,
-        l10n.agentsPathNativeHint,
-      )
-    : (l10n.agentsPathDesktop, l10n.agentsPathDesktopHint);
-
-/// One computer: its tile, name, where it comes from and the way agents
-/// have to it, whether an agent is connected, and its actions; under them
-/// what its last test found.
+/// One device: its tile, name and a line on how it stands, its workbench
+/// and its menu; under them what its last test found.
 class _ComputerRow extends StatelessWidget {
   const _ComputerRow({super.key, required this.computer, required this.store});
 
@@ -332,24 +291,8 @@ class _ComputerRow extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final c = computer;
     final here = c.source == AgentComputerSource.thisComputer;
-    final (path, pathHint) = _path(l10n, c);
     final check = store.lastCheck(c.id);
     final checking = store.checking(c.id), previewing = store.previewing(c.id);
-    final small = OutlinedButton.styleFrom(
-      minimumSize: const Size(0, 32),
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(kControlRadius),
-      ),
-      textStyle: buttonLabel(context, 13, weight: FontWeight.w400),
-      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-    );
-    Widget spinnerOr(bool busy, IconData icon) => busy
-        ? const SizedBox.square(
-            dimension: 14,
-            child: CircularProgressIndicator(strokeWidth: 2),
-          )
-        : Icon(icon, size: AppIconSize.inline);
     final tile = Container(
       width: 40,
       height: 40,
@@ -374,112 +317,82 @@ class _ComputerRow extends StatelessWidget {
           style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
         ),
         const SizedBox(height: 2),
-        Tooltip(
-          message: pathHint,
-          child: Text(
-            [?_source(l10n, c), path].join(' · '),
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 12.5, color: quietText(scheme)),
-          ),
-        ),
-        const SizedBox(height: 3),
         Row(
           children: [
-            StatusDot(
-              color: c.connected
-                  ? successColor(scheme)
-                  : onSurfaceMuted(scheme),
-              size: 6,
-            ),
-            const SizedBox(width: 6),
+            if (c.connected) ...[
+              StatusDot(color: successColor(scheme), size: 6),
+              const SizedBox(width: 6),
+            ],
             Flexible(
               child: Text(
-                c.connected ? l10n.agentsConnected : l10n.agentsIdle,
+                c.connected ? l10n.agentsConnected : _source(l10n, c) ?? '',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 12.5,
-                  color: scheme.onSurfaceVariant,
-                ),
+                style: TextStyle(fontSize: 12.5, color: quietText(scheme)),
               ),
             ),
           ],
         ),
       ],
     );
-    final actions = Wrap(
-      spacing: 8,
-      runSpacing: 8,
-      crossAxisAlignment: WrapCrossAlignment.center,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        OutlinedButton.icon(
-          key: Key('agents-test-${c.id}'),
-          style: small,
-          onPressed: checking ? null : () => unawaited(_test(context)),
-          icon: spinnerOr(checking, AppIcons.agentTest),
-          label: Text(l10n.agentsTest),
-        ),
-        OutlinedButton.icon(
-          key: Key('agents-preview-${c.id}'),
-          style: small,
-          onPressed: previewing ? null : () => unawaited(_preview(context)),
-          icon: spinnerOr(previewing, AppIcons.agentPreview),
-          label: Text(l10n.agentsPreview),
-        ),
-        FilledButton.tonalIcon(
-          key: Key('agents-workbench-${c.id}'),
-          style: small,
-          onPressed: () => showAgentWorkbench(
-            context,
-            store.api,
-            c,
-            AppScope.of(context).store.desktop.agentExchange,
-          ),
-          icon: const Icon(AppIcons.workbench, size: 16),
-          label: Text(l10n.workbenchTitle),
-        ),
-        if (c.editable) _RowMenu(computer: c, store: store),
-      ],
-    );
-    return LayoutBuilder(
-      builder: (context, box) {
-        final wide = box.maxWidth >= 740;
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+        Row(
           children: [
-            Row(
-              children: [
-                tile,
-                const SizedBox(width: 14),
-                Expanded(child: info),
-                if (wide) ...[const SizedBox(width: 12), actions],
-              ],
+            tile,
+            const SizedBox(width: 14),
+            Expanded(child: info),
+            const SizedBox(width: 10),
+            FilledButton.tonalIcon(
+              key: Key('agents-workbench-${c.id}'),
+              style: FilledButton.styleFrom(
+                minimumSize: const Size(0, 34),
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                textStyle: buttonLabel(context, 13, weight: FontWeight.w500),
+              ),
+              onPressed: () => showAgentWorkbench(
+                context,
+                store.api,
+                c,
+                AppScope.of(context).store.desktop.agentExchange,
+              ),
+              icon: const Icon(AppIcons.workbench, size: 16),
+              label: Text(l10n.workbenchTitle),
             ),
-            if (!wide)
-              Padding(
-                padding: const EdgeInsetsDirectional.only(start: 54, top: 10),
-                child: actions,
-              ),
-            if (c.recovery case final recovery?) _RecoveryNote(recovery),
-            if (check?.desktop.code == 'LEGACY_VIDEO')
-              Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: TextButton(
-                  onPressed: checking
-                      ? null
-                      : () => unawaited(_legacy(context)),
-                  child: Text(l10n.agentsLegacyAction),
+            const SizedBox(width: 4),
+            if (checking || previewing)
+              const Padding(
+                padding: EdgeInsets.all(10),
+                child: SizedBox.square(
+                  dimension: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
                 ),
-              ),
-            if (check != null)
-              Padding(
-                padding: const EdgeInsetsDirectional.only(start: 54, top: 10),
-                child: _CheckResult(computer: c, check: check),
+              )
+            else
+              _RowMenu(
+                computer: c,
+                store: store,
+                onTest: () => unawaited(_test(context)),
+                onPreview: () => unawaited(_preview(context)),
               ),
           ],
-        );
-      },
+        ),
+        if (c.recovery case final recovery?) _RecoveryNote(recovery),
+        if (check?.desktop.code == 'LEGACY_VIDEO')
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TextButton(
+              onPressed: checking ? null : () => unawaited(_legacy(context)),
+              child: Text(l10n.agentsLegacyAction),
+            ),
+          ),
+        if (check != null)
+          Padding(
+            padding: const EdgeInsetsDirectional.only(start: 54, top: 8),
+            child: _CheckResult(computer: c, check: check),
+          ),
+      ],
     );
   }
 }
@@ -511,10 +424,6 @@ class _RecoveryNote extends StatelessWidget {
       if (recovery.lastPicture case final observed?)
         l10n.agentsLastPicture(formatLastSeen(context, observed, now)),
       if (recovery.retry case final seconds?) l10n.agentsRetryNative(seconds),
-      if (recovery.desktopIdle case final seconds?)
-        l10n.agentsDesktopIdle(seconds),
-      if (recovery.nativeIdle case final seconds?)
-        l10n.agentsNativeIdle(seconds),
       if (application != null) ...[
         application,
         if (recovery.reportedAt case final observed?)
@@ -626,12 +535,18 @@ class _CheckResult extends StatelessWidget {
   }
 }
 
-/// Rename and Remove, for a computer added here.
+/// Test and look, and Rename and Remove for a device added here.
 class _RowMenu extends StatelessWidget {
-  const _RowMenu({required this.computer, required this.store});
+  const _RowMenu({
+    required this.computer,
+    required this.store,
+    required this.onTest,
+    required this.onPreview,
+  });
 
   final AgentComputer computer;
   final ComputerUseStore store;
+  final VoidCallback onTest, onPreview;
 
   Future<void> _rename(BuildContext context) async {
     final l10n = context.l10n;
@@ -674,22 +589,40 @@ class _RowMenu extends StatelessWidget {
     return MenuAnchor(
       menuChildren: [
         MenuItemButton(
-          key: Key('agents-rename-$id'),
-          leadingIcon: const Icon(AppIcons.edit, size: AppIconSize.inline),
-          onPressed: () => unawaited(_rename(context)),
-          child: Text(l10n.remoteRename),
+          key: Key('agents-test-$id'),
+          leadingIcon: const Icon(AppIcons.agentTest, size: AppIconSize.inline),
+          onPressed: onTest,
+          child: Text(l10n.agentsTest),
         ),
         MenuItemButton(
-          key: Key('agents-remove-$id'),
-          leadingIcon: Icon(
-            AppIcons.delete,
+          key: Key('agents-preview-$id'),
+          leadingIcon: const Icon(
+            AppIcons.agentPreview,
             size: AppIconSize.inline,
-            color: error,
           ),
-          style: MenuItemButton.styleFrom(foregroundColor: error),
-          onPressed: () => unawaited(_remove(context)),
-          child: Text(l10n.agentsRemove),
+          onPressed: onPreview,
+          child: Text(l10n.agentsPreview),
         ),
+        if (computer.editable) ...[
+          const Divider(height: 9),
+          MenuItemButton(
+            key: Key('agents-rename-$id'),
+            leadingIcon: const Icon(AppIcons.edit, size: AppIconSize.inline),
+            onPressed: () => unawaited(_rename(context)),
+            child: Text(l10n.remoteRename),
+          ),
+          MenuItemButton(
+            key: Key('agents-remove-$id'),
+            leadingIcon: Icon(
+              AppIcons.delete,
+              size: AppIconSize.inline,
+              color: error,
+            ),
+            style: MenuItemButton.styleFrom(foregroundColor: error),
+            onPressed: () => unawaited(_remove(context)),
+            child: Text(l10n.agentsRemove),
+          ),
+        ],
       ],
       builder: (context, menu, _) => IconButton(
         key: Key('agents-more-$id'),

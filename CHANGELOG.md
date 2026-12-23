@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+- One button, **Turn on remote control**, now opens control, agent tools, files and messages, the clipboard and SSH. Each is a tile you can turn off by itself, and a line under the tiles appears only when something needs you. A viewer that may control joins files and clipboard sync by itself. A share set up in an earlier version keeps the new tiles off until you choose **Turn everything on**.
+- **Turning on remote control also lets agents run commands and reach your files.** Anyone with the invitation gets the same. Both switches are under **More settings**.
+- The sharing and AI agents panels are rebuilt around what you do next. Copying the invitation is the main action, and settings you choose once are folded away. **Connect an agent** turns the local endpoint on and shows what to paste. Files and messages share one conversation.
+- **On Windows, Turn on remote control now shares from the app.** The background service, which reaches UAC and the lock screen, carries no files, clipboard, SSH or agent tools and is now the second choice. Computers that already use it stay on it.
+- SSH works one way: copy `ssh -p PORT user@127.0.0.1` and pb-mapper carries the connection encrypted. The ProxyCommand, its short alias and the configuration snippet are removed, along with the app's `ssh-proxy` command. `pb-mapper-computer proxy` is replaced by `pb-mapper-computer forward`, which opens a port on `127.0.0.1`.
+- Turning SSH off during a share ends its connections and keeps the shared files and messages.
+- SDK: `ssh_profile` and `sshProfile` no longer take a login or return `connection`. `pb-mapper-exchange` drops `SshRoute` and `SshStream`, and `pb-mapper-ssh` drops `Proxy`, `Source`, `Connection` and `prepare`. `Room::allow_ssh` turns SSH on and off in a running exchange.
+- On a Mac, clipboard sync reads the clipboard only after something was copied.
+
 ## [0.22.2] - 2026-12-19
 
 - Fix remote desktop getting stuck on “Waiting for the first picture” after a network interruption. The viewer accepts the new video stream after a path switch and retries over the relay if a direct session times out.

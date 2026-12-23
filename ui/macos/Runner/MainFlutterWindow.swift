@@ -29,6 +29,15 @@ class MainFlutterWindow: NSWindow {
       NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
       result(nil)
     }
+    // How often the pasteboard changed, never what it holds: the clipboard is
+    // read only after a copy (ui/lib/src/ffi/mac_pasteboard.dart).
+    let pasteboard = FlutterMethodChannel(
+      name: "pb_mapper/pasteboard", binaryMessenger: flutterViewController.engine.binaryMessenger)
+    pasteboard.setMethodCallHandler { call, result in
+      result(
+        call.method == "changeCount"
+          ? NSPasteboard.general.changeCount : FlutterMethodNotImplemented)
+    }
     // Floating drag-to-authorize card shown beneath System Settings' privacy
     // panes (ui/macos/Runner/PermissionHelper.swift).
     PermissionHelper.register(with: flutterViewController.engine.binaryMessenger)

@@ -55,13 +55,15 @@ List<OrbitPlanetView> orbitPlanets(
 ) {
   final shareable = host.loaded && (host.supported || host.needsPermission);
   final watching = host.viewers.length;
-  final agentsOn = agents.host.enabled || agents.gateway.enabled;
+  // On a phone, that agents may use it; on a computer, that its own agents
+  // may connect: what they may do there is a tile of its sharing card.
+  final agentsOn = host.phone ? agents.host.enabled : agents.gateway.enabled;
   return [
     if (shareable)
       OrbitPlanetView(
         planet: OrbitPlanet.share,
         icon: AppIcons.screenShare,
-        title: host.phone ? l10n.phoneShare : l10n.hostShareNow,
+        title: host.phone ? l10n.hostThisPhone : l10n.hostThisComputer,
         status: !host.sharing
             ? l10n.remoteNotSharing
             : watching > 0
@@ -221,6 +223,7 @@ Future<void> openOrbitPlanet(
             scrim: _scrim(context),
             label: l10n.close,
             title: host.phone ? l10n.hostThisPhone : l10n.hostThisComputer,
+            width: 500,
             child: const HostCard(),
           )
         : _PanelRoute(
@@ -230,8 +233,8 @@ Future<void> openOrbitPlanet(
             label: l10n.close,
             icon: AppIcons.agent,
             title: l10n.agentsTitle,
-            width: 920,
-            child: const AgentsSection(headed: false),
+            width: 680,
+            child: const AgentsSection(),
           ),
   );
 }
@@ -821,6 +824,7 @@ class _SharePanelRoute extends _PanelRoute with ShowsSharingControls {
     required super.scrim,
     required super.label,
     required super.title,
+    required super.width,
     required super.child,
   });
 }

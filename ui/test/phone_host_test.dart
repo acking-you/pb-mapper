@@ -1,9 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pb_mapper_ui/l10n/app_localizations.dart';
-import 'package:pb_mapper_ui/src/pages/remote/host_card.dart';
 import 'package:pb_mapper_ui/src/shell/app_scope.dart';
-import 'package:pb_mapper_ui/src/theme/glass.dart';
 
 import 'fake_phone.dart';
 import 'support.dart';
@@ -47,9 +45,6 @@ Future<(FakePhoneApi, FakePhone)> _pump(
   return (api, phone);
 }
 
-GlassSegmented<bool> _choice(WidgetTester tester, String key) =>
-    tester.widget(_key(key));
-
 AppLocalizations _l10n(String locale) => lookupAppLocalizations(Locale(locale));
 
 void main() {
@@ -63,15 +58,11 @@ void main() {
           ..notifications = false
           ..grantNotifications = false,
       );
-      // No display to pick, no service to set up, no Mac's permission rows.
+      // One button: no service to set up, no Mac's permission rows.
       expect(_key('host-enable'), findsOneWidget);
-      expect(find.byType(SetupSteps), findsNothing);
-      expect(_key('host-display'), findsNothing);
-      expect(_key('host-enable-ordinary'), findsNothing);
+      expect(_key('host-enable-service'), findsNothing);
       expect(_key('host-permissions'), findsNothing);
       expect(_key('host-accessibility-off'), findsNothing);
-      // With the accessibility service on, control by default.
-      expect(_choice(tester, 'phone-host-control').selected, isTrue);
 
       await _tapIn(tester, _key('host-enable'));
       // Rust refuses a host without the consent: this one started after it.
@@ -95,18 +86,14 @@ void main() {
         'requestNotifications',
       ]);
 
-      // Shared: the invitation and who may control, nothing of a desktop's.
+      // Shared, with files and the clipboard beside it. A phone serves no
+      // SSH, and its agents keep an invitation and a switch of their own.
       expect(_key('host-stop'), findsOneWidget);
       expect(_key('host-copy'), findsOneWidget);
-      expect(_key('host-display'), findsNothing);
+      expect(api.desktop.argsOf('exchange_enable').single['ssh'], isFalse);
+      expect(api.desktop.ops, isNot(contains('computer_use_set_host')));
+      expect(_key('host-tile-ssh'), findsNothing);
       expect(_key('host-battery-hint'), findsNothing);
-      await _tapIn(tester, _key('host-more'));
-      expect(_key('host-rename'), findsOneWidget);
-      expect(_key('host-revoke'), findsOneWidget);
-      expect(_key('host-helper-install'), findsNothing);
-      // The button that opened the menu closes it.
-      await _tapIn(tester, _key('host-more'));
-      expect(_key('host-revoke'), findsNothing);
       expect(tester.takeException(), isNull);
 
       // Stopped, Rust ends the screen share with the host; sharing again

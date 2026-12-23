@@ -11,6 +11,7 @@ import 'package:pb_mapper_ui/src/ffi/pb_mapper_service.dart';
 import 'package:pb_mapper_ui/src/ffi/remote_computer_vault.dart';
 import 'package:pb_mapper_ui/src/state/remote_computers.dart';
 import 'package:pb_mapper_ui/src/state/remote_service.dart';
+import 'package:pb_mapper_ui/src/state/sharing_prefs.dart';
 import 'package:pb_mapper_ui/src/state/tunnel.dart';
 
 export 'package:pb_mapper_ui/src/state/remote_service.dart';
@@ -44,6 +45,7 @@ class AppStore extends ChangeNotifier {
     api.desktop,
     onRestartReady: onRestartReady,
     unlockVault: unlockPhoneIdentity,
+    sharing: sharing,
   );
   AppStore({
     required this.api,
@@ -51,6 +53,7 @@ class AppStore extends ChangeNotifier {
     this.relayInterval = const Duration(seconds: 12),
     this.tunnelInterval = const Duration(seconds: 6),
     this.onRestartReady,
+    this.sharing,
     RemoteComputerVault? vault,
     Future<Directory> Function()? thumbnailDir,
   }) : _changes = changes ?? PbMapperService.changeStream,
@@ -59,6 +62,9 @@ class AppStore extends ChangeNotifier {
 
   final PbMapperApiClient api;
   final Future<void> Function()? onRestartReady;
+
+  /// What goes with this device's shared screen; none remembered without.
+  final SharingPrefs? sharing;
   final Stream<StateChange> _changes;
   final RemoteComputerVault? _vault;
   final Future<Directory> Function() _thumbnailDir;

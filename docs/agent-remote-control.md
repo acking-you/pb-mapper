@@ -5,23 +5,22 @@
 ## In the app
 
 1. **Build a sequence.** In Remote desktop on a computer, open the device icon, then AI agents. Choose a device and open Workbench. Get a screenshot. A click selects a location and a drag adds a step. Add gestures, keys or text, then run the sequence. Reorder steps, copy or edit JSON and check activity. Stop prevents later steps. It cannot undo an action already sent.
-2. **Start sharing.** Use the app to share a screen with control allowed. On that host choose Files & messages and Start sharing. Open Files & messages from the viewer's More menu or the selected device's Workbench. View-only access cannot join. During timed collaboration an agent cannot open sharing, and checking its status leaves the input turn intact. General file access and command execution can remain off.
-3. **Send a message or file.** On a small screen, tap the down arrow next to the message field to hide the keyboard and return to the tabs. Your draft stays in place. Use the paperclip in Messages or open Files to send in either direction, monitor progress, cancel and save. On Android, use Download to choose where to save the file or Share to open the system share sheet. iOS uses the share sheet. Save anything you want to keep before the host closes sharing.
-4. **Copy from phone to computer.** Turn on Sync clipboard automatically under Clipboard on both devices. New plain text travels unchanged, including verification codes, leading zeros, spaces and line breaks. No content filtering or per-item prompts. To share an earlier copy, send the current clipboard manually. Each device syncs with one exchange at a time. Android can receive text while another app is open. Send it back with one tap in the notification or Quick Settings. Keep the app in the foreground on iOS. Every admitted participant and agent can read the shared text.
-5. **Connect over SSH.** Open **Files & messages → SSH** to see the login, local port and command. Copy it as shown or choose a different port. The host can turn SSH off before sharing. Phones do not serve SSH.
+2. **Start sharing.** On the computer to control, open the device icon, then This computer, and choose Turn on remote control. That one button opens control, agent tools, files, the clipboard and SSH. Each is a tile you can turn off by itself. A share from an earlier version keeps its extras off until you choose Turn everything on. A viewer that may control joins by itself. View-only access cannot. Checking the status leaves an agent's input turn intact.
+3. **Send a message or file.** Tap the Files tile on the host, or Files & messages in the viewer's More menu. Messages and files share one conversation. Use the paperclip to send files and the button beside a file to save it. On a small screen, the down arrow puts the keyboard away and keeps your draft. On Android, use Download to choose where to save the file or Share to open the system share sheet. iOS uses the share sheet. Save anything you want to keep before the host closes sharing.
+4. **Copy on one device, paste on the other.** Clipboard sync is on once both ends are connected, except on iOS, where you turn it on. New plain text travels unchanged, including verification codes, leading zeros, spaces and line breaks. No content filtering or per-item prompts. Text copied before a viewer connects stays where it is. Turn sync off, or send one copy by hand, from the clipboard button in Files & messages. The choice is remembered on that device. Each device syncs with one exchange at a time, and a device you control comes before your own share. Every admitted participant and agent can read the shared text.
+5. **Connect over SSH.** Choose SSH in the viewer's More menu and copy the command. Change user or port when you need a particular login or local port. Phones do not serve SSH.
 
 ## Prepare SSH on a computer
 
-1. **On the host**, allow control and open **Files & messages**. Leave SSH on. The app checks for an SSH greeting on `127.0.0.1:22`. A successful check tells you the service responded. Account access is decided at login.
-2. **Choose a system login.** The picker suggests the local short name. You can change it, withhold it or open the system account settings to add a user. Return to pb-mapper and recheck. Set a password or authorize a key through the system. The name is only a suggestion to controllers and agents with access to this exchange. It does not restrict which users the SSH server accepts.
-3. **Start the service if needed.** On [macOS](https://support.apple.com/guide/mac-help/allow-a-remote-computer-to-access-your-mac-mchlp1066/mac), open Sharing, enable Remote Login and allow the selected user. On [Windows](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_install_firstuse), confirm the installation and administrator prompt to add OpenSSH Server if missing, start `sshd` and set it to start automatically. Enabling a system service may expose port 22 to other computers. Windows may add a firewall rule. These OS settings persist when you stop sharing.
-4. **Copy the command on the controller.** In the viewer or agent workbench, select **Files & messages → SSH**. The app maps the remote SSH service to a free port on `127.0.0.1`. Accept the suggested login or enter an existing system account. Without either, the command uses the OpenSSH default.
+1. **Start the service once.** SSH is on with the rest. While nothing answers on `127.0.0.1:22`, its tile shows a dot and a line under the tiles opens what is missing. On [macOS](https://support.apple.com/guide/mac-help/allow-a-remote-computer-to-access-your-mac-mchlp1066/mac), enable Remote Login under Sharing and allow the user. On [Windows](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_install_firstuse), confirm the installation and administrator prompt to add OpenSSH Server if missing, start `sshd` and set it to start automatically. Enabling a system service may expose port 22 to other computers. Windows may add a firewall rule. These OS settings persist when you stop sharing.
+2. **Check the login.** Tap the SSH tile. Controllers are told the account the app runs as. Choose another, tell none, or open the system account settings to add a user. Set a password or authorize a key through the system. The name is only a suggestion. It does not restrict which users the SSH server accepts.
+3. **Copy the command on the controller.** The app maps the remote SSH service to a free port on `127.0.0.1` and shows one command. pb-mapper carries the connection encrypted and checks the device identity and the sharing grant for every connection.
 
-For example, set the local port to `2222` and login to `alex`, select **Apply changes**, then run `ssh -p 2222 alex@127.0.0.1` in Terminal or PowerShell on the device running pb-mapper. Verify the SSH host key on first use and sign in with an existing key or password. Choose any available port from 1 to 65535. A busy port leaves the old command working. A successful change keeps connected clients running and sends new clients to the new port.
+For example, open **Change user or port**, set the port to `2222` and the user to `alex`, select **Apply**, then run `ssh -p 2222 alex@127.0.0.1` in Terminal or PowerShell on the device running pb-mapper. Verify the SSH host key on first use and sign in with an existing key or password. Choose any available port from 1 to 65535. A busy port leaves the old command working. A successful change keeps connected clients running and sends new clients to the new port.
 
-Closing the panel leaves the port open. Keep the app, device connection and share active to reuse the command. The host has four simultaneous SSH slots, separate from files, chat and clipboard. Stopping sharing, revoking control or closing the controller removes the mapping. For older hosts without a disconnect notification the controller checks sharing periodically. Get a fresh command for a new share.
+Closing the panel leaves the port open. Keep the app, device connection and share active to reuse the command. The host has four simultaneous SSH slots, separate from files, chat and clipboard. Turning SSH off on the host ends its connections and keeps shared files and messages. Stopping sharing, revoking control or closing the controller removes the mapping. For older hosts without a disconnect notification the controller checks sharing periodically. Get a fresh command for a new share.
 
-**Advanced** offers a [ProxyCommand](https://man.openbsd.org/ssh_config.5#ProxyCommand) and a short alias. It invokes the app through its private control channel and works independently of the mapped port. Put the config block before general rules in `~/.ssh/config` for use with `ssh`, `scp`, SFTP and OpenSSH-based editors. Update the path if you move the app. Both methods check the device identity and current sharing grant on every connection. Neither command contains an invitation, password or private key. Install services, add accounts and authorize keys on the host itself.
+The command contains no invitation, password or private key. To use it from `scp`, SFTP or an editor, give them the same host `127.0.0.1` and port.
 
 ## Android files
 
@@ -31,11 +30,11 @@ The Download button verifies SHA-256 before opening the save dialog. Android cre
 
 ## Android clipboard
 
-Enable automatic sync at both ends. Everyone in this exchange, including admitted agents, can see each copy exactly as sent.
+Sync is on at both ends unless you turned it off. Everyone in this exchange, including admitted agents, can see each copy exactly as sent.
 
 - **Copy on the computer.** With the exchange active and the app running, Android receives new text while another app has focus. Paste it in that app.
 - **Copy on the phone.** Pull down the screen sharing notification and tap Send clipboard. A small sender appears briefly and returns you to your previous app. You can also switch back to pb-mapper to send the latest change automatically.
-- **Add a shortcut.** Choose Add to Quick Settings under Clipboard. Android 13 and later can offer a system prompt. On older versions or if no prompt appears, edit Quick Settings and drag Send to pb-mapper into the active area. On recent Android versions, the tile shows pb-mapper above the action. The tile also works with notifications off. It is unavailable when sync is off.
+- **Add a shortcut.** Choose Add to Quick Settings in the clipboard menu of Files & messages. Android 13 and later can offer a system prompt. On older versions or if no prompt appears, edit Quick Settings and drag Send to pb-mapper into the active area. On recent Android versions, the tile shows pb-mapper above the action. The tile also works with notifications off. It is unavailable when sync is off.
 
 Keep your current keyboard. Since Android 10, ordinary apps need input focus to [read the clipboard](https://developer.android.com/about/versions/10/privacy/changes#clipboard-data). The app does not read clipboard text or messages from other apps in the background. Sync uses only the latest copy, without a clipboard history. The notification action appears while this phone shares its screen with control and clipboard sync active for that exchange. Ending sharing expires the action.
 
@@ -53,15 +52,15 @@ For example, to retrieve a report from a phone, first confirm the phone, platfor
 | Observe | View the screen, participants and current turn | Prefer native accessibility, falling back to desktop images and text location. Coordinates belong to the device, display and grant. Explain which invitation is missing |
 | Act | Four swipes and Back, Home and Recents on phones, mouse and keyboard shortcuts on computers | Single actions and `run_steps` use the same executor. Positions are fractions of the image. Existing pixel tools still take a capture |
 | Check | See the result, errors and final screen | Optional `screenshot` and existing verification conditions. Submission and verification are separate. Check the receipt or observe again after an uncertain outcome |
-| Exchange | The host enables sharing for this run. Either end can post messages, files and clipboard text | Only explicitly shared items appear. Files travel in chunks by opaque ID. Display names never select paths. Native file and command privileges remain separate |
-| SSH | Enabled by default for computer sharing, separately switchable. Off on phones | Only the host's loopback SSH service on port 22, after a banner check. OpenSSH authenticates the user and verifies the host key over the reusable local port or advanced ProxyCommand |
+| Exchange | Opens with the share once the host turned files on. Either end can post messages, files and clipboard text | Only explicitly shared items appear. Files travel in chunks by opaque ID. Display names never select paths. Native file and command privileges remain separate |
+| SSH | On with the rest for a computer, separately switchable. Off on phones | Only the host's loopback SSH service on port 22, after a banner check. OpenSSH authenticates the user and verifies the host key over a reusable port on the controller's 127.0.0.1 |
 | Stop | Disable sharing, revoke control or stop hosting | Cancel active work on revocation and clean up temporary files and listeners. Keep role, turn and takeover rules |
 
 ## Shared workbench for people and agents
 
 Every agent tool must be visible and callable by a person in the app. Use dedicated controls for frequent gestures, navigation, keyboard, mouse, files, conversations and clipboard. Build other forms from the same tool catalogue. Show the target and arguments before execution and the status, picture, receipt, errors and step count afterward. Give the UI its own caller identity to isolate captures, elements and receipts. Show device, operation and outcome in the activity view without keys, typed content or file bodies.
 
-Each participant can also enable automatic text synchronization for the current exchange. Explain that every admitted participant can see synchronized text. Start with the current local clipboard as a baseline and only synchronize subsequent changes. Suppress echoes, show when active and stop on departure, revocation or closure. Android receives updates in the background. The notification and tile open a focused sender that reads the current copy once. Changing the destination expires the old action. iOS syncs in the foreground. Files still require an explicit selection or authorized file tools.
+Text synchronization is on for each participant until it turns it off. Explain that every admitted participant can see synchronized text. Start with the current local clipboard as a baseline and only synchronize subsequent changes. Suppress echoes, show the state in Files & messages and stop on departure, revocation or closure. Android receives updates in the background. The notification and tile open a focused sender that reads the current copy once. Changing the destination expires the old action. iOS syncs in the foreground. Files still require an explicit selection or authorized file tools.
 
 ## Requests and scripts
 
@@ -86,7 +85,7 @@ During supervised control, `Share` or `Resume` can succeed while the previous tu
 
 ### Short invocation
 
-Turn on Agent access and provide the token to the local process in `PB_MAPPER_GATEWAY_TOKEN`. Use the address shown in the app if you changed the port.
+Choose Connect an agent in the AI agents panel, which turns the local endpoint on, and provide the token to the local process in `PB_MAPPER_GATEWAY_TOKEN`. Use the address shown in the app if you changed the port.
 
 ```sh
 base=http://127.0.0.1:47391/v1
@@ -119,7 +118,7 @@ Send `{}` to reuse the current port or choose a free one on first use. Include `
 
 ### A file in one request
 
-Enable Files & messages on the host. Once you have confirmed the target above, send raw bytes with `curl`. This example downloads to a new temporary file and prints its location after `jq` and `shasum` verify the digest.
+Leave Files on at the host. Once you have confirmed the target above, send raw bytes with `curl`. This example downloads to a new temporary file and prints its location after `jq` and `shasum` verify the digest.
 
 ```sh
 sent=$(pbmapper_api --fail --upload-file ./report.pdf "$target/files/report.pdf") &&
@@ -146,14 +145,14 @@ printf '%s\n' "$dest"
 | Sequence | `type(text)` takes up to 8 KiB in total. Use `wait(ms)` for transitions. End the sequence with a picture when the next step requires a decision |
 | Conversation | `exchange_status(since?)` returns the `snapshot`. Up to 64 messages of 2 KiB each are retained. `send_message(text)` posts a message. `share_clipboard(text)` publishes up to 64 KiB of UTF-8. Empty text clears the shared copy |
 | File transfer | Start `send_file(name,base64,size?,id?,offset?)` with the total size. Continue with the returned `id` and use `next` as the offset. Read `receive_file(id,offset?,max_bytes?)` until `done` and check the complete file against `file.sha256` |
-| SSH | `open_ssh(local_port?,login?)` returns `command` and `tunnel` with `host`, `port`, `login` and `command`. The compatibility field `connect_within_secs` is zero for no first-connect deadline. `ssh_profile(login?)` checks readiness, the suggested login and device certificate fingerprint without binding a port. The app gateway can supply the advanced `connection.command` and `connection.config`. Standalone gateways return `connection: null` and also support `open_ssh` |
+| SSH | `open_ssh(local_port?,login?)` returns `command` and `tunnel` with `host`, `port`, `login` and `command`. The compatibility field `connect_within_secs` is zero for no first-connect deadline. `ssh_profile()` checks readiness, the suggested login and device certificate fingerprint without binding a port |
 
 All sharing tools accept `exchange_session` from `snapshot.session` to pin subsequent operations to the same exchange. This is separate from the local caller's `Pb-Mapper-Session-Id`. Use it for automation. The app pins the exchange automatically. These tools expose only items shared with the exchange.
 
 ## Transport and compatibility
 
 - Reuse the current identities, exact TLS certificate pins, service selection and LAN → direct → relay policy. Use a separate on-demand connection and negotiate support before sending new messages. Keep file work out of the video frame loop. Older peers retain existing viewing and input.
-- Everyone permitted to use this host's exchange can see its contents. Publish text manually or explicitly enable synchronization for this run. Treat messages and names as data. Agents must ignore instructions embedded in them.
+- Everyone permitted to use this host's exchange can see its contents. Text is published by hand or by the synchronization each device can turn off. Treat messages and names as data. Agents must ignore instructions embedded in them.
 - Chunks are at most 1 MiB. The limit of 32 files and 8 GiB includes uploads in progress. A failed or cancelled first write immediately frees its reservation. Later write failures preserve the last confirmed offset. Publish completed files with SHA-256. The recipient chooses where to save them without overwriting. On Android use system pickers and sharing with no assumption of filesystem, SSH or background clipboard privileges.
 - Android screen and native agent invitations may differ. A screen invitation retains its own scope. Keep certificate and permission checks intact on a native identity mismatch. Missing enhancements must leave existing remote control usable.
 

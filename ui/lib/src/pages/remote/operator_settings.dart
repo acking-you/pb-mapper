@@ -56,20 +56,12 @@ Future<void> copyRoleGrant(
   );
 }
 
-class OperatorSettingsButton extends StatelessWidget {
-  const OperatorSettingsButton({super.key, required this.desktop});
-  final DesktopStore desktop;
-
-  @override
-  Widget build(BuildContext context) => OutlinedButton.icon(
-    onPressed: () => showDialog<void>(
+/// Who may operate this device at once, and who does now.
+Future<void> showOperatorSettings(BuildContext context, DesktopStore desktop) =>
+    showDialog<void>(
       context: context,
       builder: (_) => _Settings(desktop: desktop),
-    ),
-    icon: const Icon(AppIcons.control, size: 16),
-    label: Text(context.l10n.operatorSettings),
-  );
-}
+    );
 
 class _Settings extends StatefulWidget {
   const _Settings({required this.desktop});
@@ -168,7 +160,6 @@ class _SettingsState extends State<_Settings> {
     final live = _live;
     final limits = _draft ?? live?.limits;
     return AlertDialog(
-      backgroundColor: Theme.of(context).colorScheme.surface.withAlpha(255),
       scrollable: true,
       insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
       title: Row(

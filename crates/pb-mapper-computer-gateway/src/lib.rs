@@ -34,8 +34,7 @@ mod token;
 
 // The fleet's own items, at the paths they had while it lived here.
 pub use pb_mapper_computer_fleet::{
-    AgentConnector, AgentProxy, Check, Computer, Fleet, Preview, Reach, Source, Summary, Tier,
-    computer_from_desktop,
+    Check, Computer, Fleet, Preview, Reach, Source, Summary, Tier, computer_from_desktop,
 };
 pub use server::{DEFAULT_PORT, Gateway, GatewayError, GatewayOptions};
 pub use token::generate_token;

@@ -67,7 +67,6 @@ const MAX_REQUEST: usize = 16 * 1024;
 
 #[derive(Default)]
 pub(crate) struct DesktopState {
-    pub(crate) proxies: std::sync::OnceLock<Arc<crate::ctl::server::Proxies>>,
     transfers: exchange::Transfers,
     // Outbound connection setup must never hold the local host's stop/revoke
     // lock. Each endpoint owns its lifecycle independently.

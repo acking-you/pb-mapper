@@ -122,11 +122,99 @@ void main() {
   );
 
   testWidgets(
-    'enabling shares view-only or with control, Stop works while busy, and '
+    'one button opens control, agents, files, the clipboard and SSH, and '
+    'nothing opens beside a share its owner did not open it for',
+    (tester) async {
+      var api = _Api();
+      api.desktop.computerUse.supportAll();
+      await pumpApp(tester, api, page: AppPage.remote);
+      await openPlanet(tester, 'share');
+      await _tapIn(tester, _key('host-enable'));
+      await settle(tester);
+      // From this app, which is what carries the rest.
+      final start = api.desktop.argsOf('host_start').single;
+      expect(start['background'], isFalse);
+      expect(start['allow_control'], isTrue);
+      expect(api.desktop.argsOf('computer_use_set_host').single, {
+        'enabled': true,
+        'shell': true,
+        'files': true,
+      });
+      expect(api.desktop.argsOf('exchange_enable').single['ssh'], isTrue);
+      final store = AppScope.of(
+        tester.element(find.byType(RemotePage)),
+      ).store.desktop;
+      expect(store.hostExchange.active, isTrue);
+      expect(store.sharing.clipboard, isTrue);
+
+      // SSH withheld leaves the files; without control nothing is left.
+      unawaited(store.sharing.set(ssh: false));
+      await settle(tester);
+      expect(api.desktop.argsOf('exchange_enable').last['ssh'], isFalse);
+      expect(store.hostExchange.active, isTrue);
+      await _tapIn(tester, _key('host-tile-control'));
+      await settle(tester);
+      expect(store.hostExchange.active, isFalse);
+      await finish(tester);
+
+      // Shared before this was a choice: it opens nothing by itself.
+      api = _Api();
+      api.desktop
+        ..hostSnapshot = viewedHost(controlling: true)
+        ..computerUse.supportAll();
+      await pumpApp(tester, api, page: AppPage.remote);
+      await openPlanet(tester, 'share');
+      expect(api.desktop.ops, isNot(contains('exchange_enable')));
+      expect(api.desktop.ops, isNot(contains('computer_use_set_host')));
+      await _tapIn(tester, _key('host-tiles-all'));
+      await settle(tester);
+      expect(api.desktop.ops, contains('exchange_enable'));
+      expect(api.desktop.ops, contains('computer_use_set_host'));
+      await finish(tester);
+    },
+  );
+
+  testWidgets(
+    "the service's grant is revoked before this app shares in its place, "
+    'and its ordinary link stays view-only',
+    (tester) async {
+      final api = _Api();
+      api.desktop
+        ..hostSnapshot = const DesktopHostSnapshot(
+          background: DesktopBackground(
+            configured: true,
+            enabled: true,
+            service: 'desktop:studio',
+            paired: true,
+            invitation: 'pbd1.studio.SECRET',
+            allowControl: true,
+            displayId: 1,
+            host: DesktopHostStatus(controlAllowed: true),
+          ),
+        )
+        ..computerUse.supportAll();
+      await pumpApp(tester, api, page: AppPage.remote);
+      await openPlanet(tester, 'share');
+      await _tapIn(tester, _key('host-share-from-app'));
+      await settle(tester);
+      expect(api.desktop.ops, isNot(contains('trust_revoke')));
+      await tester.tap(_key('confirm-destructive'));
+      await settle(tester);
+      final ops = api.desktop.ops;
+      expect(ops.indexOf('trust_revoke'), isNonNegative);
+      expect(ops.indexOf('trust_revoke'), lessThan(ops.indexOf('host_start')));
+      expect(api.desktop.argsOf('host_start').single['background'], isFalse);
+      expect(api.desktop.argsOf('host_start').single['paired'], isTrue);
+      await finish(tester);
+    },
+  );
+
+  testWidgets(
+    'the background service stays a choice, Stop works while busy, and '
     'helper maintenance stays reachable',
     (tester) async {
-      // An installed helper of an older protocol: the one action
-      // reinstalls it too (D2). This share is view-only.
+      // An installed helper of an older protocol: handing the desktop to
+      // the service reinstalls it too (D2).
       var api = _Api();
       api.desktop.available = const DesktopCapabilities(
         host: true,
@@ -140,32 +228,33 @@ void main() {
       expect(find.text('Not sharing'), findsOneWidget);
       await tester.tap(_key('orbit-share'));
       await settle(tester);
-      await tester.tap(_key('host-allow-control'));
-      await settle(tester);
-      await _tapIn(tester, _key('host-enable'));
+      await _tapIn(tester, _key('host-enable-service'));
       await settle(tester);
       final enable = api.desktop.argsOf('host_enable').single;
       expect(enable['service'], startsWith('desktop:'));
       expect(enable['display_id'], 1);
-      expect(enable['allow_control'], isFalse);
+      expect(enable['allow_control'], isTrue);
       expect(api.desktop.hostSnapshot.background?.enabled, isTrue);
       expect(_key('host-enable'), findsNothing);
+      // The service carries the screen and control alone.
+      expect(api.desktop.ops, isNot(contains('exchange_enable')));
 
       // Allowing control waits its turn; Stop never waits behind it.
+      await _tapIn(tester, _key('host-tile-control'));
+      await settle(tester);
       final hold = api.desktop.holdPermission = Completer<void>();
-      final control = find.descendant(
-        of: _key('host-permission'),
-        matching: find.text('View and control'),
-      );
-      await _tapIn(tester, control);
+      await _tapIn(tester, _key('host-tile-control'));
       await tester.pump();
       await _tapIn(tester, _key('host-stop'));
       await tester.pump();
       expect(api.desktop.ops, contains('host_stop'));
-      expect(api.desktop.argsOf('host_permission'), isEmpty);
+      expect(api.desktop.argsOf('host_permission'), [
+        {'allow_control': false},
+      ]);
       hold.complete();
       await settle(tester);
       expect(api.desktop.argsOf('host_permission'), [
+        {'allow_control': false},
         {'allow_control': true},
       ]);
       await finish(tester);
@@ -196,11 +285,8 @@ void main() {
       await openPlanet(tester, 'share');
       await _tapIn(tester, _key('host-more'));
       await settle(tester);
-      expect(
-        tester.widget<MenuItemButton>(_key('host-helper-uninstall')).onPressed,
-        isNotNull,
-      );
-      await tester.tap(_key('host-helper-disable'));
+      expect(_key('host-helper-uninstall'), findsOneWidget);
+      await _tapIn(tester, _key('host-helper-disable'));
       await settle(tester);
       expect(api.desktop.argsOf('helper_action'), [
         {'action': 'disable'},
@@ -233,7 +319,7 @@ void main() {
       await openPlanet(tester, 'share');
       await _tapIn(tester, _key('host-enable'));
       await settle(tester);
-      expect(api.desktop.hostSnapshot.background?.host?.controlAllowed, isTrue);
+      expect(api.desktop.hostSnapshot.host?.controlAllowed, isTrue);
       expect(tester.takeException(), isNull);
       await tester.tap(_key('orbit-panel-close'));
       await settle(tester);
@@ -247,7 +333,7 @@ void main() {
       await openPlanet(tester, 'share');
       await _tapIn(tester, _key('host-stop'));
       await settle(tester);
-      expect(api.desktop.hostSnapshot.background?.enabled, isFalse);
+      expect(api.desktop.hostSnapshot.host, isNull);
       expect(sharingDot, findsNothing);
       await finish(tester);
     },

@@ -6,16 +6,12 @@ rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "OpenSSH profiles bound to active pb-mapper exchanges"
+description = "OpenSSH commands over the loopback ports of pb-mapper exchanges"
 publish = ["crates-io"]
 
 [dependencies]
 pb-mapper-exchange.workspace = true
-parking_lot.workspace = true
 serde.workspace = true
-
-[target.'cfg(not(windows))'.dependencies]
-shlex.workspace = true
 
 [lints]
 workspace = true

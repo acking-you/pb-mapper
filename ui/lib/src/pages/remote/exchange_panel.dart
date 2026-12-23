@@ -10,27 +10,32 @@ import '../../common/l10n_extension.dart';
 import '../../ffi/android_documents.dart';
 import '../../state/exchange_store.dart';
 import '../../theme/app_icons.dart';
+import '../../theme/app_theme.dart';
+import '../../theme/metrics.dart';
 import 'exchange_ssh.dart';
 
+/// Files and messages of one share in a single conversation, with its
+/// clipboard and SSH in the title. [name] is the other device's; none for
+/// this device's own share.
 Future<void> showExchange(
   BuildContext context,
   ExchangeStore store, {
-  bool ssh = false,
+  String? name,
 }) async {
   if (store.open) return;
   unawaited(store.enter());
   try {
     await showDialog<void>(
       context: context,
-      builder: (_) => _Panel(store, ssh),
+      builder: (_) => _Panel(store, name ?? store.computerName),
     );
   } finally {
     store.leave();
   }
 }
 
-/// Keep active clipboard synchronization and incoming items visible
-/// even while the viewer is in full screen.
+/// Something of the exchange wants its owner: an item came in, or a file
+/// is on its way. Nothing shows while it only runs.
 class ExchangeIndicator extends StatelessWidget {
   const ExchangeIndicator({super.key, required this.store, required this.open});
   final ExchangeStore store;
@@ -39,28 +44,17 @@ class ExchangeIndicator extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: store,
     builder: (context, _) {
-      if (!store.active || store.open) return const SizedBox.shrink();
-      if (!store.host &&
-          store.computerName == null &&
-          !store.automatic &&
-          !store.transferring &&
-          store.unread == 0 &&
-          store.error == null) {
+      if (!store.active ||
+          store.open ||
+          (store.unread == 0 && !store.transferring)) {
         return const SizedBox.shrink();
       }
-      final scheme = Theme.of(context).colorScheme;
-      final l = context.l10n;
-      final label = [
-        if (store.host) l.exchangeHost,
-        ?store.computerName,
-        store.automatic ? l.exchangeAutoOn : l.exchangeTitle,
-      ].join(' · ');
       return Badge.count(
         count: store.unread,
         isLabelVisible: store.unread > 0,
         child: IconButton.filledTonal(
           onPressed: open,
-          tooltip: store.error ?? store.transferName ?? label,
+          tooltip: store.transferName ?? context.l10n.exchangeTitle,
           icon: store.transferring
               ? SizedBox.square(
                   dimension: 18,
@@ -69,52 +63,7 @@ class ExchangeIndicator extends StatelessWidget {
                     strokeWidth: 2,
                   ),
                 )
-              : Icon(
-                  store.automatic ? AppIcons.copy : AppIcons.exchange,
-                  size: 18,
-                  color: store.error != null ? scheme.error : null,
-                ),
-        ),
-      );
-    },
-  );
-}
-
-class ExchangeButton extends StatelessWidget {
-  const ExchangeButton({super.key, required this.store});
-  final ExchangeStore store;
-  @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: store,
-    builder: (context, _) {
-      final l = context.l10n;
-      return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: Wrap(
-          crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: 12,
-          children: [
-            OutlinedButton.icon(
-              onPressed: () => showExchange(context, store),
-              icon: Badge.count(
-                count: store.unread,
-                isLabelVisible: store.unread > 0,
-                child: const Icon(AppIcons.exchange, size: 18),
-              ),
-              label: Text(l.exchangeTitle),
-            ),
-            if (store.ssh)
-              TextButton.icon(
-                onPressed: () => showExchange(context, store, ssh: true),
-                icon: const Icon(AppIcons.key, size: 16),
-                label: const Text('SSH'),
-              ),
-            if (store.active)
-              Text(
-                store.automatic ? l.exchangeAutoOn : l.exchangeAvailable,
-                style: TextStyle(color: Theme.of(context).colorScheme.primary),
-              ),
-          ],
+              : const Icon(AppIcons.exchange, size: 18),
         ),
       );
     },
@@ -122,9 +71,9 @@ class ExchangeButton extends StatelessWidget {
 }
 
 class _Panel extends StatefulWidget {
-  const _Panel(this.store, this.openSsh);
+  const _Panel(this.store, this.name);
   final ExchangeStore store;
-  final bool openSsh;
+  final String? name;
   @override
   State<_Panel> createState() => _PanelState();
 }
@@ -132,7 +81,6 @@ class _Panel extends StatefulWidget {
 class _PanelState extends State<_Panel> {
   final _message = TextEditingController();
   ExchangeStore get s => widget.store;
-  bool _ssh = true;
   bool get mobile => Platform.isAndroid || Platform.isIOS;
 
   @override
@@ -224,12 +172,11 @@ class _PanelState extends State<_Panel> {
     }
   }
 
-  String _sender(BuildContext context, SharedEntry item) =>
-      switch (item['sender']) {
-        'host' => context.l10n.exchangeHost,
-        'agent' => context.l10n.exchangeAgent,
-        _ => context.l10n.exchangeViewer,
-      };
+  String _sender(SharedEntry item) => switch (item['sender']) {
+    'host' => context.l10n.exchangeHost,
+    'agent' => context.l10n.exchangeAgent,
+    _ => context.l10n.exchangeViewer,
+  };
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -239,7 +186,6 @@ class _PanelState extends State<_Panel> {
       // host clear of the screen-sharing controls above the navigator.
       final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
       return Dialog(
-        backgroundColor: Theme.of(context).colorScheme.surface.withAlpha(255),
         // The platform animates the insets. A second animation would keep
         // the old height for a frame after the keyboard has disappeared.
         insetAnimationDuration: Duration.zero,
@@ -250,8 +196,8 @@ class _PanelState extends State<_Panel> {
           keyboard ? 4 : 18,
         ),
         child: SizedBox(
-          width: 610,
-          height: s.active || (s.host && !mobile) ? 650 : 400,
+          width: 520,
+          height: 600,
           child: LayoutBuilder(
             builder: (context, space) =>
                 _contents(context, space.maxHeight, keyboard),
@@ -264,432 +210,286 @@ class _PanelState extends State<_Panel> {
   Widget _contents(BuildContext context, double height, bool keyboard) {
     final l = context.l10n;
     final scheme = Theme.of(context).colorScheme;
-    // Allow four rows of controls and eight lines of scaled text for the
-    // status, error, file name and conversation.
+    // Typing on a short screen: the conversation and its field take all of
+    // it, and the field gets a way to put the keyboard away.
     final line = MediaQuery.textScalerOf(context).scale(18);
-    final compact = height < 4 * kToolbarHeight + 8 * line;
-    final composing = s.active && compact && keyboard;
-    final showHeader = !composing || height >= 3 * kToolbarHeight;
-    final canLeave = s.host || s.computerName != null;
-    final status = s.automatic ? l.exchangeAutoOn : l.exchangeReady;
+    final composing = s.active && keyboard && height < 300 + 4 * line;
     return Padding(
-      padding: compact
+      padding: composing
           ? const EdgeInsets.symmetric(horizontal: 10, vertical: 4)
-          : const EdgeInsets.fromLTRB(18, 12, 18, 16),
+          : const EdgeInsets.fromLTRB(18, 10, 12, 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (showHeader)
-            Row(
-              children: [
-                if (compact && !composing && s.transferring)
-                  _cancel(context)
-                else
-                  Icon(
-                    s.automatic && compact ? AppIcons.copy : AppIcons.exchange,
-                    color: scheme.primary,
-                    semanticLabel: s.active && compact ? status : null,
-                  ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    [l.exchangeTitle, ?s.computerName].join(' · '),
-                    style: Theme.of(context).textTheme.titleLarge,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
+          if (!composing) _header(context),
+          if (s.error case final error? when !composing)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Tooltip(
+                message: error,
+                child: Text(
+                  error,
+                  style: TextStyle(fontSize: 12.5, color: scheme.error),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                 ),
-                if (compact && s.active && canLeave)
-                  _leave(context, compact: true),
-                IconButton(
-                  onPressed: () => Navigator.pop(context),
-                  tooltip: l.close,
-                  icon: const Icon(AppIcons.close),
-                ),
-              ],
-            ),
-          if (s.error case final error? when showHeader)
-            Tooltip(
-              message: error,
-              child: Text(
-                error,
-                style: TextStyle(color: scheme.error),
-                maxLines: compact ? 1 : 2,
-                overflow: TextOverflow.ellipsis,
               ),
             ),
           if (s.busy || s.choosingFile && !s.transferring)
             const LinearProgressIndicator(minHeight: 2),
           if (!s.active)
-            Expanded(child: _setup(context))
-          else ...[
-            if (!compact) ...[
-              Text(
-                status,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: s.automatic ? scheme.primary : scheme.onSurfaceVariant,
-                ),
-              ),
-              const SizedBox(height: 8),
-            ],
-            // Keep the focused field mounted when the header disappears.
             Expanded(
-              key: ValueKey(s.session),
-              child: _tabs(context, composing: composing),
-            ),
-            if (s.transferring && !compact)
-              Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          s.transferName ?? '',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        LinearProgressIndicator(value: s.progress),
-                      ],
-                    ),
-                  ),
-                  TextButton(onPressed: s.cancel, child: Text(l.cancel)),
-                ],
+              child: _Empty(
+                text: l.exchangeOff,
+                action: l.retry,
+                onPressed: task(() => s.refresh(initial: true)),
               ),
-            if (!compact && canLeave)
-              Row(
-                children: [
-                  if (s.host && s.ssh) const Text('SSH · 22'),
-                  Expanded(
-                    child: Align(
-                      alignment: AlignmentDirectional.centerEnd,
-                      child: _leave(context, compact: false),
-                    ),
-                  ),
-                ],
-              ),
+            )
+          else ...[
+            // Keep the focused field mounted when the header disappears.
+            Expanded(key: ValueKey(s.session), child: _timeline(context)),
+            if (s.transferring && !composing) _transfer(context),
+            _composer(context, composing: composing),
           ],
         ],
       ),
     );
   }
 
-  Widget _tabs(BuildContext context, {required bool composing}) {
+  Widget _header(BuildContext context) {
     final l = context.l10n;
-    final ssh = (s.ssh || widget.openSsh) && (!mobile || !s.host);
-    return DefaultTabController(
-      length: ssh ? 4 : 3,
-      initialIndex: ssh && widget.openSsh ? 3 : 0,
-      child: Column(
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
         children: [
-          if (!composing)
-            TabBar(
-              isScrollable: true,
-              tabAlignment: TabAlignment.start,
-              labelPadding: const EdgeInsets.symmetric(horizontal: 12),
-              onTap: (_) => FocusScope.of(context).unfocus(),
-              tabs: [
-                Tab(text: l.exchangeMessages),
-                Tab(text: '${l.exchangeFiles}  ${s.files.length}'),
-                Tab(text: l.exchangeClipboard),
-                if (ssh) const Tab(text: 'SSH'),
-              ],
-            ),
           Expanded(
-            child: TabBarView(
-              physics: composing ? const NeverScrollableScrollPhysics() : null,
-              children: [
-                LayoutBuilder(
-                  builder: (context, constraints) =>
-                      _chat(context, constraints, composing: composing),
-                ),
-                _files(context),
-                _clipboard(context),
-                if (ssh)
-                  if (!s.ssh)
-                    ListView(
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                      children: [Text(l.sshDisabled)],
-                    )
-                  else if (s.host)
-                    ListView(
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                      children: [HostSshSetup(store: s)],
-                    )
-                  else
-                    SshConnectionPanel(store: s),
-              ],
+            child: Text(
+              widget.name ?? l.exchangeTitle,
+              style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
             ),
+          ),
+          if (s.active) ...[
+            _Clipboard(store: s, task: task),
+            if (s.ssh && (!mobile || !s.host))
+              IconButton(
+                key: const Key('exchange-ssh'),
+                tooltip: 'SSH',
+                onPressed: () => unawaited(
+                  s.host
+                      ? showHostSsh(context, s)
+                      : showSsh(context, s, widget.name ?? ''),
+                ),
+                icon: const Icon(AppIcons.key, size: AppIconSize.button),
+              ),
+            if (s.host || s.computerName != null)
+              IconButton(
+                key: const Key('exchange-stop'),
+                tooltip: s.host ? l.exchangeStop : l.viewerDisconnect,
+                onPressed: () {
+                  if (s.host) {
+                    unawaited(s.prefs?.set(files: false));
+                  } else {
+                    s.reset();
+                  }
+                  Navigator.pop(context);
+                },
+                icon: const Icon(AppIcons.disconnect, size: AppIconSize.button),
+              ),
+          ],
+          IconButton(
+            onPressed: () => Navigator.pop(context),
+            tooltip: l.close,
+            icon: const Icon(AppIcons.close, size: AppIconSize.button),
           ),
         ],
       ),
     );
   }
 
-  Widget _leave(BuildContext context, {required bool compact}) {
-    final l = context.l10n;
-    final label = s.host ? l.exchangeDisable : l.viewerDisconnect;
-    final icon = Icon(
-      s.host ? AppIcons.stop : AppIcons.disconnect,
-      size: compact ? 20 : 16,
-    );
-    final onPressed = s.host
-        ? task(s.disable)
-        : () {
-            s.reset();
-            Navigator.pop(context);
-          };
-    return compact
-        ? IconButton(onPressed: onPressed, tooltip: label, icon: icon)
-        : TextButton.icon(onPressed: onPressed, icon: icon, label: Text(label));
-  }
-
-  Widget _cancel(BuildContext context) => IconButton(
-    onPressed: s.cancel,
-    tooltip: [context.l10n.cancel, ?s.transferName].join(' · '),
-    icon: Stack(
-      alignment: Alignment.center,
+  Widget _transfer(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(bottom: 4),
+    child: Row(
       children: [
-        SizedBox.square(
-          dimension: 24,
-          child: CircularProgressIndicator(value: s.progress, strokeWidth: 2),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                s.transferName ?? '',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 12.5),
+              ),
+              const SizedBox(height: 4),
+              LinearProgressIndicator(value: s.progress),
+            ],
+          ),
         ),
-        const Icon(AppIcons.close, size: 16),
+        TextButton(onPressed: s.cancel, child: Text(context.l10n.cancel)),
       ],
     ),
   );
 
-  Widget _setup(BuildContext context) {
-    final l = context.l10n;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Expanded(
-          child: ListView(
-            padding: const EdgeInsets.only(top: 18),
-            children: [
-              Text(
-                s.host
-                    ? l.exchangeAbout
-                    : widget.openSsh
-                    ? l.sshDisabled
-                    : l.exchangeOff,
-              ),
-              const SizedBox(height: 16),
-              if (s.host && !mobile)
-                SwitchListTile.adaptive(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(l.exchangeAllowSsh),
-                  subtitle: Text(l.exchangeSshHost),
-                  value: _ssh,
-                  onChanged: (value) => setState(() => _ssh = value),
-                ),
-              if (s.host && !mobile && _ssh) HostSshSetup(store: s),
-            ],
-          ),
-        ),
-        const SizedBox(height: 12),
-        FilledButton.icon(
-          onPressed: task(
-            s.host
-                ? () => s.enable(allowSsh: _ssh)
-                : () => s.refresh(initial: true),
-          ),
-          icon: Icon(s.host ? AppIcons.share : AppIcons.refresh, size: 18),
-          label: Text(s.host ? l.exchangeEnable : l.retry),
-        ),
-      ],
-    );
-  }
-
-  Widget _chat(
-    BuildContext context,
-    BoxConstraints bounds, {
-    required bool composing,
-  }) {
+  Widget _composer(BuildContext context, {required bool composing}) {
     final l = context.l10n;
     final send = task(() async {
       final text = _message.text;
       await s.message(text);
       if (mounted && text == _message.text) _message.clear();
     });
-    return Column(
+    return Row(
       children: [
-        Expanded(child: LayoutBuilder(builder: _history)),
-        ConstrainedBox(
-          constraints: bounds.loosen(),
-          child: Row(
-            children: [
-              if (composing)
-                IconButton(
-                  onPressed: () => FocusScope.of(context).unfocus(),
-                  tooltip: [l.touchHideKeyboard, ?s.error].join(' · '),
-                  icon: Badge(
-                    isLabelVisible: s.error != null,
-                    child: const Icon(AppIcons.chevronDown),
-                  ),
-                ),
-              if (composing && s.transferring)
-                _cancel(context)
-              else
-                IconButton(
-                  onPressed: fileTask(_upload),
-                  icon: const Icon(AppIcons.attach),
-                  tooltip: l.exchangeUpload,
-                ),
-              Expanded(
-                child: TextField(
-                  controller: _message,
-                  textAlignVertical: TextAlignVertical.center,
-                  textInputAction: TextInputAction.send,
-                  onSubmitted: (_) => send?.call(),
-                  decoration: InputDecoration(
-                    hintText: l.exchangeMessageHint,
-                    border: const OutlineInputBorder(),
-                    contentPadding: composing
-                        ? const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 10,
-                          )
-                        : null,
-                    isDense: true,
-                  ),
-                ),
-              ),
-              IconButton(
-                onPressed: send,
-                tooltip: l.exchangeSend,
-                icon: const Icon(AppIcons.send),
-              ),
-            ],
+        if (composing)
+          IconButton(
+            onPressed: () => FocusScope.of(context).unfocus(),
+            tooltip: [l.touchHideKeyboard, ?s.error].join(' · '),
+            icon: Badge(
+              isLabelVisible: s.error != null,
+              child: const Icon(AppIcons.chevronDown),
+            ),
           ),
+        IconButton(
+          key: const Key('exchange-attach'),
+          onPressed: fileTask(_upload),
+          icon: composing && s.transferring
+              ? SizedBox.square(
+                  dimension: 20,
+                  child: CircularProgressIndicator(
+                    value: s.progress,
+                    strokeWidth: 2,
+                  ),
+                )
+              : const Icon(AppIcons.attach),
+          tooltip: l.exchangeUpload,
+        ),
+        Expanded(
+          child: TextField(
+            key: const Key('exchange-message'),
+            controller: _message,
+            textAlignVertical: TextAlignVertical.center,
+            textInputAction: TextInputAction.send,
+            onSubmitted: (_) => send?.call(),
+            decoration: InputDecoration(
+              hintText: l.exchangeMessageHint,
+              isDense: true,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 14,
+                vertical: 11,
+              ),
+            ),
+          ),
+        ),
+        IconButton(
+          key: const Key('exchange-send'),
+          onPressed: send,
+          tooltip: l.exchangeSend,
+          icon: const Icon(AppIcons.send),
         ),
       ],
     );
   }
 
-  Widget _history(BuildContext context, BoxConstraints space) {
-    final entries = s.messages;
-    final line = MediaQuery.textScalerOf(context).scale(20);
-    if (space.maxHeight < line) return const SizedBox.shrink();
-    final inline = space.maxHeight < 2 * line + 32;
+  Widget _timeline(BuildContext context) {
+    final entries = s.timeline;
     if (entries.isEmpty) {
-      return Center(child: Text(context.l10n.exchangeNoMessages));
+      final l = context.l10n;
+      return _Empty(
+        text: [
+          l.exchangeEmpty,
+          // Android reads a copy only in front, or when asked to.
+          if (s.android != null)
+            s.host ? l.exchangeAndroidHost : l.exchangeAndroidSend,
+        ].join('\n\n'),
+      );
     }
-    final scheme = Theme.of(context).colorScheme;
     return ListView.builder(
       reverse: true,
-      padding: EdgeInsets.symmetric(vertical: space.maxHeight < 160 ? 2 : 12),
+      padding: const EdgeInsets.fromLTRB(0, 8, 6, 8),
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       itemCount: entries.length,
-      itemBuilder: (context, i) {
-        final entry = entries[entries.length - 1 - i];
-        final sender = Text(
-          _sender(context, entry),
-          style: Theme.of(
-            context,
-          ).textTheme.labelSmall?.copyWith(color: scheme.primary),
-        );
-        final message = SelectableText(entry['text'] as String);
-        if (inline) {
-          return Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              sender,
-              const SizedBox(width: 8),
-              Expanded(child: message),
-            ],
-          );
-        }
-        final outgoing = (entry['sender'] == 'host') == s.host;
-        return Align(
-          alignment: outgoing
-              ? AlignmentDirectional.centerEnd
-              : AlignmentDirectional.centerStart,
-          child: Container(
-            constraints: const BoxConstraints(maxWidth: 450),
-            margin: const EdgeInsets.symmetric(vertical: 4),
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-            decoration: BoxDecoration(
-              color: outgoing
-                  ? scheme.primaryContainer
-                  : scheme.surfaceContainerHighest,
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [sender, const SizedBox(height: 3), message],
-            ),
-          ),
-        );
-      },
+      itemBuilder: (context, i) =>
+          _entry(context, entries[entries.length - 1 - i]),
     );
   }
 
-  Widget _files(BuildContext context) {
-    final l = context.l10n;
-    final files = s.files;
-    return CustomScrollView(
-      slivers: [
-        SliverList.list(
+  Widget _entry(BuildContext context, SharedEntry entry) {
+    final scheme = Theme.of(context).colorScheme;
+    final outgoing = (entry['sender'] == 'host') == s.host;
+    final text = entry['text'] as String?;
+    return Align(
+      alignment: outgoing
+          ? AlignmentDirectional.centerEnd
+          : AlignmentDirectional.centerStart,
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 380),
+        margin: const EdgeInsets.symmetric(vertical: 4),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+        decoration: BoxDecoration(
+          color: outgoing ? scheme.tertiaryContainer : cardFieldFill(scheme),
+          borderRadius: BorderRadius.circular(kRowRadius),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const SizedBox(height: 14),
-            FilledButton.tonalIcon(
-              onPressed: fileTask(_upload),
-              icon: const Icon(AppIcons.export, size: 18),
-              label: Text(l.exchangeUpload),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              l.exchangeLimits,
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-            if (files.isEmpty)
+            // One's own side needs no name.
+            if (!outgoing)
               Padding(
-                padding: const EdgeInsets.symmetric(vertical: 48),
-                child: Center(child: Text(l.exchangeNoFiles)),
+                padding: const EdgeInsets.only(bottom: 2),
+                child: Text(
+                  _sender(entry),
+                  style: TextStyle(fontSize: 11.5, color: quietText(scheme)),
+                ),
               ),
+            if (text != null) SelectableText(text) else _file(context, entry),
           ],
         ),
-        SliverList.builder(
-          itemCount: files.length,
-          itemBuilder: (context, i) {
-            final file = files[files.length - i - 1];
-            return ListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text(
+      ),
+    );
+  }
+
+  Widget _file(BuildContext context, SharedEntry file) {
+    final l = context.l10n;
+    final scheme = Theme.of(context).colorScheme;
+    Widget action(IconData icon, String label, {bool share = false}) =>
+        IconButton(
+          tooltip: label,
+          visualDensity: VisualDensity.compact,
+          onPressed: fileTask(() => _save(file, share: share)),
+          icon: Icon(icon, size: AppIconSize.button),
+        );
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(AppIcons.attach, size: AppIconSize.button, color: scheme.primary),
+        const SizedBox(width: 10),
+        Flexible(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
                 file['name'] as String,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.w500),
               ),
-              subtitle: Text(
-                '${_sender(context, file)}  ·  ${_size(file['size'] as int)}  ·  SHA-256 ${(file['sha256'] as String).substring(0, 8)}…',
+              Text(
+                _size(file['size'] as int),
+                style: TextStyle(fontSize: 12, color: quietText(scheme)),
               ),
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (!Platform.isIOS)
-                    IconButton(
-                      tooltip: l.save,
-                      onPressed: fileTask(() => _save(file)),
-                      icon: const Icon(AppIcons.download),
-                    ),
-                  if (mobile)
-                    IconButton(
-                      tooltip: Platform.isAndroid
-                          ? l.exchangeShareFile
-                          : l.exchangeOpenFiles,
-                      onPressed: fileTask(() => _save(file, share: true)),
-                      icon: const Icon(AppIcons.share),
-                    ),
-                ],
-              ),
-            );
-          },
+            ],
+          ),
         ),
+        const SizedBox(width: 6),
+        if (!Platform.isIOS) action(AppIcons.download, l.save),
+        if (mobile)
+          action(
+            AppIcons.share,
+            Platform.isAndroid ? l.exchangeShareFile : l.exchangeOpenFiles,
+            share: true,
+          ),
       ],
     );
   }
@@ -699,91 +499,93 @@ class _PanelState extends State<_Panel> {
     if (size < 1024 * 1024) return '${(size / 1024).toStringAsFixed(1)} KiB';
     return '${(size / 1024 / 1024).toStringAsFixed(1)} MiB';
   }
+}
 
-  Widget _clipboard(BuildContext context) {
+/// Nothing here yet, and what to do about it.
+class _Empty extends StatelessWidget {
+  const _Empty({required this.text, this.action, this.onPressed});
+
+  final String text;
+  final String? action;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) => Center(
+    child: SingleChildScrollView(
+      padding: const EdgeInsets.symmetric(horizontal: 32),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            text,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 13,
+              height: 1.5,
+              color: quietText(Theme.of(context).colorScheme),
+            ),
+          ),
+          if (action case final action?) ...[
+            const SizedBox(height: 12),
+            FilledButton.tonal(onPressed: onPressed, child: Text(action)),
+          ],
+        ],
+      ),
+    ),
+  );
+}
+
+/// The clipboard, one button: lit while it follows, with a menu to turn
+/// that on and off and to send or take one copy by hand.
+class _Clipboard extends StatelessWidget {
+  const _Clipboard({required this.store, required this.task});
+
+  final ExchangeStore store;
+  final VoidCallback? Function(Future<void> Function()) task;
+
+  @override
+  Widget build(BuildContext context) {
     final l = context.l10n;
     final scheme = Theme.of(context).colorScheme;
-    return ListView(
-      padding: const EdgeInsets.only(top: 10),
-      children: [
-        SwitchListTile.adaptive(
-          contentPadding: EdgeInsets.zero,
-          value: s.automatic,
-          title: Text(l.exchangeAuto),
-          subtitle: Text(
-            s.android != null
-                ? l.exchangeAndroid
-                : [
-                    l.exchangeAutoAbout,
-                    if (mobile) l.exchangeMobile,
-                  ].join('\n'),
-          ),
-          onChanged: s.busy
-              ? null
-              : (value) {
-                  if (value) {
-                    unawaited(s.run(s.startAuto));
-                  } else {
-                    s.stopAuto();
-                  }
-                },
+    final s = store;
+    final shared = s.clipboard != null;
+    Widget item(IconData? icon, String label, Future<void> Function()? run) =>
+        MenuItemButton(
+          leadingIcon: Icon(icon, size: AppIconSize.inline),
+          onPressed: run == null ? null : task(run),
+          child: Text(label),
+        );
+    return MenuAnchor(
+      menuChildren: [
+        item(
+          s.automatic ? AppIcons.check : null,
+          l.exchangeAuto,
+          () => s.setClipboard(!s.automatic),
         ),
-        if (s.android case final phone?) ...[
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 6),
-            child: Text(
-              s.host ? l.exchangeAndroidHost : l.exchangeAndroidSend,
-              style: Theme.of(
-                context,
-              ).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
-            ),
-          ),
-          if (s.automatic)
-            Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: OutlinedButton.icon(
-                onPressed: task(phone.addTile),
-                icon: const Icon(AppIcons.add, size: 16),
-                label: Text(l.exchangeAddTile),
-              ),
-            ),
-        ],
-        const SizedBox(height: 14),
-        Container(
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: scheme.surfaceContainerHighest,
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: SelectableText(
-            s.clipboard?['text'] as String? ?? l.exchangeNoClipboard,
-            minLines: 1,
-            maxLines: 7,
-          ),
+        const Divider(height: 9),
+        item(AppIcons.send, l.exchangeSendClipboard, s.sendClipboard),
+        item(
+          AppIcons.copy,
+          l.exchangeCopyClipboard,
+          shared ? s.copyClipboard : null,
         ),
-        const SizedBox(height: 14),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            FilledButton.tonalIcon(
-              onPressed: task(s.sendClipboard),
-              icon: const Icon(AppIcons.clipboard, size: 16),
-              label: Text(l.exchangeSendClipboard),
-            ),
-            OutlinedButton.icon(
-              onPressed: s.clipboard == null ? null : task(s.copyClipboard),
-              icon: const Icon(AppIcons.copy, size: 16),
-              label: Text(l.exchangeCopyClipboard),
-            ),
-            if (s.clipboard != null)
-              TextButton(
-                onPressed: task(s.clearClipboard),
-                child: Text(l.exchangeClear),
-              ),
-          ],
-        ),
+        item(AppIcons.clear, l.exchangeClear, shared ? s.clearClipboard : null),
+        if (s.android case final phone? when s.automatic)
+          item(AppIcons.add, l.exchangeAddTile, phone.addTile),
       ],
+      builder: (context, menu, _) => IconButton(
+        key: const Key('exchange-clipboard'),
+        tooltip: s.automatic ? l.exchangeAutoOn : l.exchangeAutoOff,
+        isSelected: s.automatic,
+        style: s.automatic
+            ? IconButton.styleFrom(
+                backgroundColor: scheme.tertiaryContainer,
+                foregroundColor: signalColor(scheme),
+              )
+            : null,
+        onPressed: () => menu.isOpen ? menu.close() : menu.open(),
+        icon: const Icon(AppIcons.clipboard, size: AppIconSize.button),
+      ),
     );
   }
 }

@@ -225,7 +225,7 @@ pb-mapper-ffi ─▶ pb-mapper-computer-{gateway,proto} (macOS, Windows, Linux),
                  pb-mapper-computer-android (Android)
 pb-mapper-computer-gateway ─▶ pb-mapper-computer-{mcp,fleet,proto}
 pb-mapper-computer-{gateway,mcp,host,agent} ─▶ pb-mapper-exchange
-pb-mapper-ffi, pb-mapper-computer-{agent,mcp} ─▶ pb-mapper-ssh ─▶ pb-mapper-exchange
+pb-mapper-ffi, pb-mapper-computer-mcp ─▶ pb-mapper-ssh ─▶ pb-mapper-exchange
 pb-mapper-computer-mcp ─▶ pb-mapper-computer-steps ─▶ pb-mapper-computer-{agent,proto}
 pb-mapper-computer-host ─▶ pb-mapper-computer-{backend,shell}, pb-mapper-computer-{mac,win,android} (per OS),
                            pb-mapper-desktop-transport, pb-mapper-client
@@ -964,20 +964,16 @@ Nothing in the SDK crates knows it exists.
   Each viewer or driver peer owns at most one loopback SSH listener.
   Rebinding swaps the listening socket after a successful bind and keeps
   established streams alive. Ending the grant closes the listener and
-  all its streams. Both the listener and the proxy use `SshRoute<C>` to
-  check the certificate and room on every dial. `Endpoint<C>` uses the
-  viewer's or driver's `Connector` for the authenticated handshake. `Channel<S>` keeps
+  all its streams. A listener keeps only a weak `Route<C>`, which checks
+  the certificate and room on every dial. The owner can withhold SSH from a
+  running room (`allow_ssh`): its streams and watches end, and files and
+  messages stay. `Endpoint<C>` uses the viewer's or driver's `Connector`
+  for the authenticated handshake. `Channel<S>` keeps
   one reusable header buffer per stream. Only reads on a stale pooled
   connection can be repeated. File transfers check size and SHA-256.
-- **`pb-mapper-ssh/`** builds the mapped SSH command by default. It can
-  also build a ProxyCommand and an OpenSSH config block. Each
-  `Proxy<C>` keeps at most 128 weak routes. The app starts separate
-  registries for its viewer and agent workbench only after claiming the
-  local control socket or named pipe. Desktop runners send `ssh-proxy`
-  directly to the Rust CLI before starting Flutter. One framed request and
-  acknowledgement turn that connection into a byte stream. Each launch
-  must pass exchange admission, certificate and room checks again. The
-  system SSH client authenticates the user and verifies the SSH host key.
+- **`pb-mapper-ssh/`** renders the one SSH command over that loopback port.
+  The system SSH client authenticates the user and verifies the SSH host
+  key.
 - **`pb-mapper-computer-steps/`** validates a complete script before sending
   input. A script holds the driver's input turn and reports progress to a
   caller-provided callback. The app and gateway share the same interpreter.
@@ -1161,22 +1157,25 @@ The design and its rules are in `docs/ui-design.md`.
     its title bar (`DeviceOrb`, ringed while shared, with a dot while
     agents may use the device), its orbit of planets (share, AI agents,
     add) and each planet's panel, routes that carry the page's scope
-    (`AppScope.around`). The sharing panel is `host_card.dart` (this
-    computer as a host, its masked invitation and `invite_qr.dart`; on
-    Android this phone, shared through Android's consent each time over
-    the `pb_mapper/phone` channel, view only or control, with the way to
-    the accessibility service that control needs); `add_computer.dart` and
+    (`AppScope.around`). The sharing panel is `host_card.dart`: one button
+    until the device is shared (on Android through its consent each time
+    over the `pb_mapper/phone` channel), then `host_sharing.dart` with the
+    invitation and `invite_qr.dart`, `host_tiles.dart` with a tile for each
+    thing the invitation opens, `host_viewer_panel.dart` with who is there
+    and `host_more.dart` with what is set once; `host_parts.dart` holds
+    what they share. `exchange_panel.dart` is the conversation of files and
+    messages and `exchange_ssh.dart` the SSH panels. `add_computer.dart` and
     `invite_scanner.dart` recognise a pasted or scanned invitation before
     connecting; `remote_actions.dart` holds the confirmations
-  - `remote/agents/`: The AI agents panel's cards (`agents_section.dart`;
-    on Android only this phone, which needs no shared screen)
-    — `agent_host_card.dart` (whether agents may use this computer, why
-    not and what clears it, its masked invitation, commands and files),
-    `agent_access_card.dart` (the local endpoint, its token and port) with
-    `connect_agent_sheet.dart` and `agent_snippets.dart` (setup for Claude
-    Code, other MCP clients and curl), `agent_computers_card.dart` (the
-    computers, Test, Preview, rename and remove) with
-    `add_agent_computer.dart`; `agent_widgets.dart` holds what they share
+  - `remote/agents/`: The AI agents panel (`agents_section.dart`) —
+    `agent_access_card.dart` (one button that turns the local endpoint on
+    and shows what to paste; addresses, token and port folded) with
+    `connect_agent_sheet.dart` and `agent_snippets.dart` (Claude Code,
+    other MCP clients and curl), `agent_computers_card.dart` (the devices,
+    their workbench, and a menu to test, look, rename and remove) with
+    `add_agent_computer.dart`; on Android only `agent_host_card.dart`, the
+    phone's own switch for agents; `agent_widgets.dart` holds what they
+    share
   - `remote/viewer/`: The viewer, shown by `viewer_screen.dart` in place of
     the shell. `viewer_stage.dart` (picture, remote cursor, overlays) is
     shared by `desktop_viewer.dart` (title bar, floating toolbar, menus) and
@@ -1246,7 +1245,11 @@ The design and its rules are in `docs/ui-design.md`.
   own listeners, never `AppStore`), `RemoteDesktop` (`remote_desktop.dart`: which computer is
   open, Back pausing it, remembering at the first picture),
   `RemoteComputerStore` (`remote_computers.dart`: the remembered list and
-  its thumbnails) and `ViewerPrefs` (`viewer_prefs.dart`, which also keeps
+  its thumbnails), `ExchangeStore` (`exchange_store.dart`: the files,
+  messages, clipboard and SSH of one share, one each for this device's own,
+  the viewed one and the workbench's; `DesktopStore` opens the host's as
+  `SharingPrefs`, `sharing_prefs.dart`, say, and joins the viewed one) and
+  `ViewerPrefs` (`viewer_prefs.dart`, which also keeps
   each computer's keyboard setting, `viewer_keyboard`: the input method and
   the Ctrl/Cmd swap, by remembered computer, at most 64, and the decoder
   install hints dismissed on this device). `DesktopStore`

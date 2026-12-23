@@ -8,7 +8,7 @@
 //!                                                             │    accessibility tree and actions
 //!                                                             ├─ shell: exec, background jobs
 //!                                                             ├─ files
-//!                                                             └─ forward (ssh's ProxyCommand)
+//!                                                             └─ forward (ssh)
 //! ```
 //!
 //! The service shares the running desktop host's identity. In paired mode

@@ -86,12 +86,6 @@ enum Request {
         session: Option<String>,
         login: Option<String>,
     },
-    #[serde(rename = "exchange_ssh_profile")]
-    SshProfile {
-        session: String,
-        computer: Option<String>,
-        login: Option<String>,
-    },
     #[serde(rename = "exchange_disable")]
     Disable { session: String },
     #[serde(rename = "exchange_snapshot")]
@@ -166,7 +160,6 @@ enum Action {
         text: String,
     },
     Ssh(Option<String>, Option<NonZeroU16>),
-    Profile(Option<String>),
     Transfer {
         transfer: String,
         path: PathBuf,
@@ -203,11 +196,6 @@ pub(super) async fn call(handle: &PbMapperHandle, request: Value) -> Result<Valu
             let listening = pb_mapper::desktop::exchange::ssh_listening().await;
             return Ok(json!({"listening":listening, "login":suggested}));
         }
-        Request::SshProfile {
-            session,
-            computer,
-            login,
-        } => (false, computer, Some(session), Action::Profile(login)),
         Request::Enable {
             directory,
             ssh,
@@ -224,6 +212,8 @@ pub(super) async fn call(handle: &PbMapperHandle, request: Value) -> Result<Valu
                     .ok_or_else(|| CtlError::not_found("start this app's desktop host first"))?;
                 host.enable_exchange(&directory, ssh).map_err(failure)?
             };
+            // Asked again while it runs, only what it says of SSH changes.
+            room.allow_ssh(ssh);
             if login.is_some() {
                 room.suggest_ssh_login(login).map_err(failure)?;
             }
@@ -311,8 +301,7 @@ pub(super) async fn call(handle: &PbMapperHandle, request: Value) -> Result<Valu
         {
             let target =
                 crate::computer_use::sharing_endpoint(handle, &id, session.is_none()).await?;
-            let proxy = state.proxies.get().map(|p| p.agent.as_ref());
-            return execute(&state.transfers, proxy, target, session.as_deref(), action).await;
+            return execute(&state.transfers, target, session.as_deref(), action).await;
         }
         #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
         return Err(CtlError::unsupported(
@@ -332,13 +321,11 @@ pub(super) async fn call(handle: &PbMapperHandle, request: Value) -> Result<Valu
         state.viewer().and_then(|viewer| viewer.exchange())
     }
     .ok_or_else(|| CtlError::not_found("sharing is not active"))?;
-    let proxy = state.proxies.get().map(|p| &p.viewer);
-    execute(&state.transfers, proxy, target, session.as_deref(), action).await
+    execute(&state.transfers, target, session.as_deref(), action).await
 }
 
 async fn execute<C: Connector>(
     transfers: &Transfers,
-    proxy: Option<&pb_mapper_ssh::Proxy<C>>,
     target: Endpoint<C>,
     session: Option<&str>,
     action: Action,
@@ -364,12 +351,6 @@ async fn execute<C: Connector>(
         Action::Publish { clipboard, text } => {
             let seq = target.publish(clipboard, &text).await.map_err(failure)?;
             Ok(json!({"seq":seq}))
-        }
-        Action::Profile(login) => {
-            let settings = pb_mapper_ssh::prepare(&target, proxy, login.as_deref())
-                .await
-                .map_err(failure)?;
-            Ok(json!(settings))
         }
         Action::Ssh(login, local_port) => {
             match pb_mapper_ssh::open(&target, login, local_port).await {

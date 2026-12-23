@@ -34,6 +34,7 @@ import 'package:pb_mapper_ui/src/state/app_store.dart';
 import 'package:pb_mapper_ui/src/state/computer_use_store.dart';
 import 'package:pb_mapper_ui/src/state/relay_store.dart';
 import 'package:pb_mapper_ui/src/state/remote_desktop.dart';
+import 'package:pb_mapper_ui/src/state/sharing_prefs.dart';
 import 'package:pb_mapper_ui/src/state/tunnel.dart';
 import 'package:pb_mapper_ui/src/state/viewer_prefs.dart';
 import 'package:pb_mapper_ui/src/theme/app_theme.dart';
@@ -54,6 +55,7 @@ class PbMapperApp extends StatefulWidget {
     this.changes,
     this.prefs,
     this.viewerPrefs,
+    this.sharingPrefs,
     this.vault,
     this.thumbnailDir,
     this.needsSetup,
@@ -69,6 +71,7 @@ class PbMapperApp extends StatefulWidget {
   final Stream<StateChange>? changes;
   final AppPrefs? prefs;
   final ViewerPrefs? viewerPrefs;
+  final SharingPrefs? sharingPrefs;
 
   /// Where remembered computers are kept; tests pass their own.
   final RemoteComputerVault? vault;
@@ -100,9 +103,11 @@ class PbMapperApp extends StatefulWidget {
 }
 
 class _PbMapperAppState extends State<PbMapperApp> with WindowListener {
+  late final SharingPrefs _sharingPrefs = widget.sharingPrefs ?? SharingPrefs();
   late final AppStore _store = AppStore(
     api: widget.api,
     changes: widget.changes,
+    sharing: _sharingPrefs,
     onRestartReady: () async => _quit(),
     vault: widget.vault,
     thumbnailDir: widget.thumbnailDir,
@@ -164,7 +169,7 @@ class _PbMapperAppState extends State<PbMapperApp> with WindowListener {
     // be in it first: shown any earlier, setup would offer a blank credential
     // and saving the relay would overwrite the real one with it.
     final (_, read) = await (
-      Future.wait([_prefs.load(), _viewerPrefs.load()]),
+      Future.wait([_prefs.load(), _viewerPrefs.load(), _sharingPrefs.load()]),
       _store.ready,
     ).wait;
     // Whether this install needs setup comes from that same read. A read that

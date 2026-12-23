@@ -47,12 +47,63 @@ DesktopViewerStatus stoppedStatus(String reason) =>
 class FakeDesktopApi with FakeComputerUse implements DesktopApiClient {
   final List<(String op, Map<String, Object?> args)> calls = [];
 
+  /// The exchange beside this device's own share, once opened, and what a
+  /// viewed device shares; as Rust's snapshots.
+  Map<String, dynamic>? hostExchange, viewerExchange;
+
+  /// Whether this computer's SSH service answers.
+  bool sshListening = false;
+
+  /// An open exchange holding [messages] and [files], which its host may
+  /// have offered SSH beside.
+  static Map<String, dynamic> exchange({
+    String session = 'share-1',
+    bool ssh = false,
+    List<Map<String, dynamic>> messages = const [],
+    List<Map<String, dynamic>> files = const [],
+  }) => {
+    'session': session,
+    'revision': 1,
+    'messages': messages,
+    'files': files,
+    'clipboard': null,
+    'ssh': ssh,
+  };
+
+  /// As Rust: the host's exchange is open until closed or until its share
+  /// ends, and joining one that is not there is refused.
   @override
   Future<Map<String, dynamic>> exchangeCall(
     String action,
     Map<String, Object?> arguments,
   ) async {
-    calls.add(('exchange_$action', arguments));
+    _log('exchange_$action', arguments);
+    if (hostSnapshot.host?.controlAllowed != true) hostExchange = null;
+    switch (action) {
+      case 'enable':
+        final open = hostExchange ??= exchange();
+        open['ssh'] = arguments['ssh'];
+        return {'snapshot': open};
+      case 'disable':
+        hostExchange = null;
+      case 'snapshot':
+        final open = arguments['host'] == true ? hostExchange : viewerExchange;
+        if (open == null) {
+          throw const DesktopCallException('NOT_FOUND', 'sharing is off');
+        }
+        return {'snapshot': open};
+      case 'ssh_host':
+        return {'listening': sshListening, 'login': arguments['login']};
+      case 'ssh':
+        final port = arguments['local_port'] ?? 52022;
+        final login = arguments['login'] ?? 'alex';
+        return {
+          'host': '127.0.0.1',
+          'port': port,
+          'login': login,
+          'command': 'ssh -p $port $login@127.0.0.1',
+        };
+    }
     return {};
   }
 

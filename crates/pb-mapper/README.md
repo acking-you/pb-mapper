@@ -250,9 +250,10 @@ subsequent calls during this exchange. Use
 `endpoint.map_ssh(std::num::NonZeroU16::new(2222)).await?` to choose the
 local port and get both the tunnel and profile. `connect_within_secs` is
 zero for a port with no connection deadline. The desktop app and agents
-use `pb-mapper-ssh` to render the command. For a ProxyCommand without a
-listener, call `endpoint.ssh_profile()` and use the resulting
-`endpoint.ssh_route(&profile)?` to admit each stream with `connect()`.
+use `pb-mapper-ssh` to render the command. `endpoint.ssh_profile()` checks
+the service and the login hint without opening a port, and
+`room.allow_ssh(false)` withholds SSH again and ends its streams while the
+shared items stay.
 See the [protocol and examples](https://github.com/acking-you/pb-mapper/blob/master/docs/agent-remote-control.md).
 
 ### Several operators on one device

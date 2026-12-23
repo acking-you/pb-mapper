@@ -8,7 +8,7 @@ mod transfer;
 pub use pb_mapper_exchange_proto::*;
 pub use peer::{Connector, Peer, Pipe, Stream};
 pub use room::{Admission, Room, Slot};
-pub use ssh::{SshProfile, SshRoute, SshStream, Tunnel, listening as ssh_listening};
+pub use ssh::{SshProfile, Tunnel, listening as ssh_listening};
 pub use transfer::Download;
 
 use bytes::Bytes;

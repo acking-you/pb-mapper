@@ -263,4 +263,4 @@ mod imp {
 /// Windows only: see the note where the unix side would have defined it.
 #[cfg(windows)]
 pub use imp::bind_next;
-pub use imp::{Stream, bind_first, connect, endpoint};
+pub use imp::{bind_first, connect, endpoint};

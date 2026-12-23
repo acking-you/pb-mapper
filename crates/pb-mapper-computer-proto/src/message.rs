@@ -202,7 +202,7 @@ pub enum Request {
     WriteFile(WriteFileRequest),
     ListDir(ListDirRequest),
     /// Splice the connection to a local TCP port the host allows, after the
-    /// reply: ssh's `ProxyCommand` path.
+    /// reply.
     Forward(ForwardRequest),
     /// Upgrade the authenticated stream to the optional exchange protocol.
     Exchange,

@@ -23,6 +23,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pb_mapper_ui/src/ffi/pb_mapper_api.dart';
 import 'package:pb_mapper_ui/src/pages/remote/invite_scanner.dart';
 import 'package:pb_mapper_ui/src/shell/app_scope.dart';
+import 'package:pb_mapper_ui/src/state/sharing_prefs.dart';
 import 'package:pb_mapper_ui/src/state/viewer_prefs.dart';
 
 import 'fake_desktop_api.dart';
@@ -745,7 +746,7 @@ void main() {
           vault: previewComputers(),
         );
         await openPlanet(tester, 'agents');
-        await tester.ensureVisible(find.byKey(const Key('agents-test-c2')));
+        await tester.tap(find.byKey(const Key('agents-more-c2')));
         await settle(tester);
         await tester.tap(find.byKey(const Key('agents-test-c2')));
         await settle(tester);
@@ -771,20 +772,70 @@ void main() {
       await finish(tester);
     });
 
-    _preview('remote agents blocked', (tester) async {
+    // One button, what it opens, and what is folded away.
+    _preview('remote this computer', (tester) async {
+      final api = agentsApi(shared: false);
+      api.desktop.computerUse.hostEnabled = false;
+      // Named by a share left on another relay, not by this machine.
+      api.desktop.trust = const DesktopTrust(
+        supported: true,
+        saved: DesktopTrustedHost(
+          relay: 'other.example:7666',
+          service: 'desktop:studio-mac',
+          displayId: 1,
+        ),
+      );
       await pumpApp(
         tester,
-        agentsApi(shared: false),
+        api,
         page: AppPage.remote,
-        size: const Size(1100, 1900),
+        size: const Size(1280, 1100),
+        locale: const Locale('zh'),
         vault: previewComputers(),
       );
-      await openPlanet(tester, 'agents');
-      await tester.ensureVisible(find.byKey(const Key('agents-host-more')));
+      await openPlanet(tester, 'share');
+      await _capture(tester, 'remote_this_computer_off');
+      await tester.tap(find.byKey(const Key('host-enable')));
       await settle(tester);
-      await tester.tap(find.byKey(const Key('agents-host-more')));
+      await _capture(tester, 'remote_this_computer_on');
+      await tester.tap(find.byKey(const Key('host-more')));
       await settle(tester);
-      await _capture(tester, 'remote_agents_blocked');
+      await _capture(tester, 'remote_this_computer_more');
+      await finish(tester);
+    });
+
+    _preview('remote files and messages', (tester) async {
+      final api = agentsApi()..desktop.sshListening = true;
+      api.desktop.hostExchange = FakeDesktopApi.exchange(
+        ssh: true,
+        messages: const [
+          {'sender': 'agent', 'text': '构建完成，日志见附件。', 'seq': 2},
+          {'sender': 'host', 'text': '收到，我看一下', 'seq': 3},
+        ],
+        files: [
+          {
+            'id': 'f1',
+            'name': 'build-log.txt',
+            'size': 48213,
+            'sender': 'agent',
+            'sha256': 'a' * 64,
+          },
+        ],
+      );
+      final sharing = SharingPrefs(persist: false);
+      unawaited(sharing.set(files: true, clipboard: true, ssh: true));
+      await pumpApp(
+        tester,
+        api,
+        page: AppPage.remote,
+        locale: const Locale('zh'),
+        vault: previewComputers(),
+        sharingPrefs: sharing,
+      );
+      await openPlanet(tester, 'share');
+      await tester.tap(find.byKey(const Key('host-tile-files')));
+      await settle(tester);
+      await _capture(tester, 'remote_files_and_messages');
       await finish(tester);
     });
   });
@@ -951,6 +1002,27 @@ void main() {
         live: false,
         (_) async {},
       );
+    });
+
+    _preview('viewer ssh', (tester) async {
+      await onWindows(tester, () async {
+        final api = previewRemoteApi();
+        api.desktop.viewerExchange = FakeDesktopApi.exchange(ssh: true);
+        await pumpApp(
+          tester,
+          api,
+          page: AppPage.remote,
+          size: const Size(1440, 900),
+          vault: previewComputers(),
+        );
+        await viewPreviewComputer(tester, api);
+        await tester.tap(find.byKey(const Key('viewer-more')));
+        await settle(tester);
+        await tester.tap(find.byKey(const Key('viewer-ssh')));
+        await settle(tester);
+        await _capture(tester, 'viewer_ssh');
+        await finish(tester);
+      });
     });
 
     _preview('viewer shortcuts', (tester) async {

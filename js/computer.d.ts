@@ -261,7 +261,6 @@ export interface SshMapping {
 
 export interface SshProfile {
   profile: { fingerprint: string; session: string; listening: boolean; login: string | null };
-  connection: { alias: string; command: string; config: string; login: string } | null;
   tier: string;
 }
 
@@ -327,7 +326,7 @@ export class ComputerClient {
   shareClipboard(computer: string, text: string, exchange?: Pick<Exchange, "session">): Promise<ToolReply<{ seq: number; receipt: ActionReceipt }>>;
   sendFile(computer: string, path: string, name?: string, exchange?: Pick<Exchange, "session">): Promise<SharedFile>;
   receiveFile(computer: string, id: string, path: string, exchange?: Pick<Exchange, "session">): Promise<SharedFile>;
-  sshProfile(computer: string, options?: { session?: string; login?: string }): Promise<SshProfile>;
+  sshProfile(computer: string, options?: { session?: string }): Promise<SshProfile>;
   openSsh(computer: string, options?: { session?: string; login?: string; localPort?: number }): Promise<SshMapping>;
   tools(): Promise<Tool[]>;
   /** Local observations only. Does not open a connection or reset its idle timer. */

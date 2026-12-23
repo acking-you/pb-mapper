@@ -41,6 +41,12 @@ abstract final class OpenSsh {
       utf8.encode(name).length <= 128 &&
       _login.hasMatch(name);
 
+  /// The account this app runs as.
+  static String? get currentLogin {
+    final name = Platform.environment[Platform.isWindows ? 'USERNAME' : 'USER'];
+    return name != null && validLogin(name) ? name : null;
+  }
+
   /// Offer the current short name first, then local login accounts.
   /// The owner alone chooses which name to suggest to controllers.
   static Future<List<String>> accounts() async {

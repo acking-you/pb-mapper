@@ -110,7 +110,7 @@ Fetch and follow instructions from https://raw.githubusercontent.com/acking-you/
 | 应用里的查看端 | 每个平台都原生解码 H.265/H.264：Windows 与 Android（在真机和 Android 虚拟机上运行过），Linux 经 GStreamer（只在 WSL2 中运行过），macOS 与 iOS 经 VideoToolbox（已在 M3 Pro 上验证硬件解码，iOS 仍待真机验证）；没有解码器时以 JPEG 显示画面，最高 8 FPS |
 | SDK 里的查看端 | 任何系统，解码器由你提供 |
 
-**在应用里**：在要共享的电脑上打开**远程桌面**，点标题栏末端的圆形按钮，再点**共享这台电脑**（Android 上是**共享这台手机**）。Windows 选择**开启远程控制**（或**只共享普通桌面**，不安装辅助服务），Mac 在允许卡片要求的权限后选择**共享这台电脑**，Android 手机点共享并在 Android 询问时同意。私下复制 `pbd1.` 邀请，或把二维码给手机扫：持有邀请的人都能查看，操控是主机另外授予的权限。在另一台设备上选择**添加电脑**（手机上是**扫码添加**或**粘贴邀请**），再点**连接**。查看器的**显示**菜单（手机上在**更多**里）可以设置分辨率、最高帧率和编解码器，打开质量监测（速度、帧率、延迟、码率、编解码器、分辨率），在桌面端操控 Windows 或 Mac 电脑时，还能把对方的分辨率改成**适配本机**。**快捷键 → 输入法** 选择由你自己的输入法还是对方的输入法组字，指针也会显示对方的形状。
+**在应用里**：在要共享的电脑上打开**远程桌面**，点标题栏末端的圆形按钮，再点**这台电脑**（Android 上是**这台手机**）。点**开启远程控制**（Mac 先允许卡片要求的权限），Android 手机点共享并在 Android 询问时同意。这一个按钮会同时打开控制、AI 代理、文件、剪贴板和 SSH，每一项都可以单独关闭。私下复制 `pbd1.` 邀请，或把二维码给手机扫：拿到邀请的人可以使用已开启的全部能力。Windows 上还可以改用后台服务，它能操作 UAC 和锁屏，但只支持画面和控制。在另一台设备上选择**添加电脑**（手机上是**扫码添加**或**粘贴邀请**），再点**连接**。查看器的**显示**菜单（手机上在**更多**里）可以设置分辨率、最高帧率和编解码器，打开质量监测（速度、帧率、延迟、码率、编解码器、分辨率），在桌面端操控 Windows 或 Mac 电脑时，还能把对方的分辨率改成**适配本机**。**快捷键 → 输入法** 选择由你自己的输入法还是对方的输入法组字，指针也会显示对方的形状。
 
 **在你自己的应用里：** `pb-mapper = { version = "0.22", features = ["desktop"] }` 提供主机、交给你自己解码器的编码画面、输入、状态流（`Host::watch`、`Viewer::watch`）、让查看端保持连接的 `supervisor::Supervisor`，以及让主机的邀请在重启后依然有效的 `trust::TrustFile`。`cargo run -p pb-mapper --features desktop --example desktop_loopback` 在任意系统上于一个进程内跑起 relay、主机和查看端。API 与解码方法见 SDK 的 [Remote desktop 一节](crates/pb-mapper/README.md#remote-desktop)，辅助服务、视频管线与实测数据见 [docs/remote-desktop.md](docs/remote-desktop.md)（英文）。
 
@@ -120,7 +120,7 @@ Fetch and follow instructions from https://raw.githubusercontent.com/acking-you/
 
 暂不支持 Linux、iPhone 或 iPad 作主机、共享 Mac 的锁屏以及桌面音频。补齐主机正是通向「每台设备」的路：每种主机只是接在现有接口后面的一个后端，[Platforms](docs/remote-desktop.md#platforms)（英文）一节就是给 Linux 写后端的指南。CI 会在模拟器上运行 Android 主机，完整的[真机验收](scripts/test/android-host-acceptance.md)（英文）尚未完成；辅助服务在 Windows 默认安全桌面策略下的 UAC 验收，以及锁屏时输入密码的验收，也都还未完成。
 
-**与 Agent 一起操作**　在「AI 代理」里选择目标设备，打开「操作台」就能根据截图编排连招，调用与 Agent 相同的工具。在被控端开启「文件与消息」，即可传文件、聊天、同步剪贴板文本，或复制可直接运行的 SSH 命令。可自动分配或自选本地端口，共享期间能反复连接。高级选项保留了 OpenSSH `ProxyCommand`。Android 还可以从屏幕共享通知或下拉快捷设置发送剪贴板。详见[使用步骤与 REST 示例](docs/agent-remote-control.zh-CN.md)。
+**与 Agent 一起操作**　在「AI 代理」里选择目标设备，打开「操作台」就能根据截图编排连招，调用与 Agent 相同的工具。控制端连接后即可传文件、聊天、同步剪贴板文本。SSH 只需复制一条 `ssh -p 端口 用户名@127.0.0.1` 命令，由 pb-mapper 加密传输，共享期间能反复连接。Android 还可以从屏幕共享通知或下拉快捷设置发送剪贴板。详见[使用步骤与 REST 示例](docs/agent-remote-control.zh-CN.md)。
 
 ## SDK
 

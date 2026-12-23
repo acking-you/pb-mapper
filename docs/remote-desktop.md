@@ -64,28 +64,28 @@ is the Remote tab. How the page and the viewer are laid out is in
    access. Use a dedicated scoped relay credential for the controller; never
    transfer the relay administrator credential to a phone.
 2. Open **Remote desktop**, tap the orb at the end of its title bar, which
-   stands for this device, and then **Share this computer** (**Share this
-   phone** on a phone): the host card opens over the page. On Windows,
-   choose **Turn on remote control**.
-   This single action prepares the authorized helper, persistent service,
+   stands for this device, then **This computer** (**This phone** on a
+   phone), and choose **Turn on remote control**. The app then shares the
+   desktop itself, with control, agent tools, files, the clipboard and SSH,
+   each a tile of the card. On Windows, **Use the background service** is the
+   second choice, for UAC and the lock screen: it carries the screen and
+   control only. It prepares the authorized helper, persistent service,
    input permission and automatic restoration. Complete any Windows consent
    yourself; a successful installation restarts the unprivileged UI on this
-   page and resumes the saved operation. **Share the ordinary desktop only**
-   skips the helper, and with it UAC and the lock screen. On a Mac, see
-   [Sharing a Mac](#sharing-a-mac): the card has one **Share this computer**
-   button and first asks for the permissions macOS requires. On an Android
+   page and resumes the saved operation. On a Mac, see
+   [Sharing a Mac](#sharing-a-mac): the card first asks for the permissions
+   macOS requires. On an Android
    phone, see [Sharing a phone](#sharing-a-phone): Android asks for its
-   consent each time sharing starts. The card selects
+   consent each time sharing starts. **More settings** selects
    the shared display; switching it reconnects the current viewer. While it
-   shares, **More** renames the service, for example to
+   shares, it also renames the service, for example to
    `desktop:my-computer`. Names start with `desktop:` and contain only ASCII
    letters, digits, `.`, `_`, `:`, or `-`, with a maximum of 128 bytes. A
    slash is invalid for scoped relay services.
 3. Copy the invitation privately, or show its QR code to a phone: anyone
-   holding it can view this desktop, and control it while **View and
-   control** is chosen. It contains no relay credential. The card shows it
-   masked; the QR code hides again when you close the card or leave the
-   app.
+   holding it can view this desktop, and use whatever tiles are lit. It
+   contains no relay credential. The card never shows it; the QR code hides
+   again when you close the card or leave the app.
 4. On the controller, open Remote desktop and choose **Add computer** (on a
    phone, **Scan to add** or **Paste invitation**). The app recognises the
    host's service and fingerprint before connecting, and refuses a pb-mapper
@@ -174,10 +174,10 @@ leaves the capture used for recognition and input intact.
 A Mac shares from the app itself, on macOS 12.3 or later (ScreenCaptureKit);
 below that, the Remote page says only Windows and macOS 12.3 or later can
 share. There is no helper or background service: hosting runs while the app
-runs, and resumes with the app when **Share this computer** was left on.
+runs, and resumes with the app when sharing was left on.
 
 - macOS asks the owner for two permissions, which the host card lists while
-  they are missing, each with **Allow in System Settings**: that asks macOS,
+  they are missing, each with **Allow**: that asks macOS,
   which prompts the first time, and otherwise opens Privacy & Security on the
   right page. **Screen Recording** is needed to share at all and takes effect
   once the app is reopened; **Accessibility** is needed for control and takes
@@ -597,7 +597,7 @@ the share to a new relay or namespace, replaces the invitations and keeps
 the separate roles. Issue fresh owner and agent invitations. The new
 ordinary invitation still allows viewing only.
 
-Open **Operators and limits** in the local sharing or AI agents panel.
+Open **Operators and limits** under **More settings** in the sharing panel.
 The total defaults to 4 (range 1–8), with separate ceilings of 4 people
 (range 1–4) and 4 agents (range 0–8). All three limits apply. Release
 control or revoke an invitation before lowering a limit below current
@@ -917,8 +917,8 @@ pasting an invitation again:
 
 ## Remembered authorization and unattended use
 
-**Turn on remote control** is the explicit host authorization for persistent
-viewing and input. The Windows service owns the TLS identity, 256-bit invitation
+**Use the background service** is the explicit host authorization for
+persistent viewing and input through Windows' service. The Windows service owns the TLS identity, 256-bit invitation
 token, selected display and permissions. The grant is bound to the exact relay
 address and credential namespace ID. The controller keeps its private
 invitation itself, or lets the app remember it in its encrypted vault (see
@@ -933,7 +933,7 @@ mismatch stops automatic retries and never replaces the pinned identity.
 
 | Action | Result |
 | --- | --- |
-| Turn on remote control | Starts the service-owned host with input and automatic restoration enabled; reuses its invitation; a viewer of the app's own sharing reconnects by itself when the service is ready (installed, running, current and verified for this installed app, so nothing needs installing or updating) and takes over the same invitation (the same relay, namespace and service); otherwise it ends with sharing stopped |
+| Use the background service | Starts the service-owned host with input and automatic restoration enabled; reuses its invitation; a viewer of the app's own sharing reconnects by itself when the service is ready (installed, running, current and verified for this installed app, so nothing needs installing or updating) and takes over the same invitation (the same relay, namespace and service); otherwise it ends with sharing stopped |
 | Stop sharing | Closes sessions and disables automatic sharing; the same invitation resumes on the next explicit Start sharing, while Settings name the same relay and namespace (see [Changing the relay](#changing-the-relay)) |
 | Close the app | Stops its viewer; service-owned sharing continues |
 | Upgrade legacy app-owned sharing | Transfers the saved identity if no same-scope service identity exists; an existing service identity remains authoritative |
@@ -1067,7 +1067,7 @@ Windows remote-control preparation checks
 that the helper is installed, running, that this application is authorized,
 and that its live process image matches the protected installation. An identity
 query failure requires repairing/updating the helper and is never shown as ready.
-Use **Turn on remote control** and deliberately complete Windows' local
+Choose **Use the background service** and deliberately complete Windows' local
 administrator consent when required. Installation automatically replaces the current
 application and returns to the remote desktop page, preserving saved settings
 and background sharing authorization. There is no separate "open installed app"
@@ -1159,7 +1159,7 @@ Abnormal service exits use SCM recovery delays of 5, 15 and then 60 seconds,
 reset after 24 hours. Normal Stop exits do not request recovery. Windows may
 apply the non-crash failure flag after the next OS restart. Disable and uninstall
 disable startup before stopping, so an already queued SCM restart cannot undo
-that action. **Turn on remote control** explicitly restores automatic service
+that action. **Use the background service** explicitly restores automatic service
 startup, even when it must first install or update the helper, in the same
 consent prompt. Updating a disabled or stopped installation from the helper
 row preserves that state.
@@ -1172,7 +1172,7 @@ beside the running app. Another build still works, but the background host
 runs in the service and its capture worker, so a new build's host reaches
 background sessions only once it is installed. **Start sharing** for a paused
 background host whose helper is not ready, or is another build, goes through
-setup as **Turn on remote control** does: one consent prompt installs, updates
+setup as **Use the background service** does: one consent prompt installs, updates
 or enables it, the app restarts into the installed copy when it installed one,
 and the host resumes there. The app's startup restore never installs or asks.
 
@@ -1186,7 +1186,7 @@ read it), and the card shows it as the service's: sharing while the service
 runs, with its settings and invitation unknown, and the helper's update as
 the one action. The update keeps the grant, policy, identity and invitation
 alike, and the service answers the app with it once the app has restarted
-into the new copy. **Turn on remote control** and **Start sharing** are
+into the new copy. **Use the background service** and **Start sharing** are
 refused over such a grant (`HELPER_OUTDATED`, `HELPER_FOREIGN_APP`), since
 configuring it from here would replace its view-only, relay-only or paused
 policy, and under another service name its invitation.
@@ -1394,7 +1394,7 @@ does not require Flutter or a POCOX runtime.
   connected viewer (`HostViewer`: since when, direct or relay, controlling,
   paused, quality preset). `end_session` ends the current viewer's session and
   keeps hosting. `stop` ends hosting, and `stop_with` tells the viewer why
-  (`restarting` for a display switch, or when Turn on remote control hands the
+  (`restarting` for a display switch, or when Use the background service hands the
   app's sharing to a ready service under the same invitation; `revoked` for
   revoked trust, whether the app or the service hosts). A stop returns once the
   viewer has read `Stopped` and closed, or after 1 s.
@@ -5993,7 +5993,7 @@ routing; QUIC carrier and independent cross-network UI acceptance remain separat
 | Rotated displays on a Windows host | Turned upright by the video processor where it has the rotation cap; each angle upright, clicks landing where aimed, the converter's ignored GPU test and a GPU without the cap outstanding on a device |
 | Linux hosts, macOS before 12.3, Android before 11, Windows hosts without Media Foundation | Unsupported |
 | Concurrent viewing | Four seats, including still viewers. See [operator cursors](#operator-cursors) for the separate control limits. |
-| Clipboard text, messages, files and SSH | Enable [Files & messages](agent-remote-control.md) for the current control session. Android includes a notification action and Quick Settings tile for sending text. |
+| Clipboard text, messages, files and SSH | On with [remote control](agent-remote-control.md) when the app shares, and joined by a viewer that may control. Android includes a notification action and Quick Settings tile for sending text. |
 | Desktop audio and recording | Not implemented |
 
 Background operation follows each platform's own constraints. Linux needs its

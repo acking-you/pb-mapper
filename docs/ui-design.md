@@ -260,14 +260,14 @@ the page: it circles an orb at the end of the title bar (`DeviceOrb`,
 `device_orbit.dart`), a round button with a phone's or a computer's icon.
 The orb wears a green ring while the device is shared (the ring breathes
 three times as it appears and then rests, since a share can last for hours
-and nothing may keep the window drawing) and a small dot while agents may
-use the device. The page shows the sharing capsule like every other page.
+and nothing may keep the window drawing) and a small dot while this
+computer's agents may connect, or a phone's agents may use it. The page shows the sharing capsule like every other page.
 
 - **The orbit**, the first level. Tapping the orb opens a popup over the
   dimmed page, with the orb lit at its centre (tapping it closes). Up to
   three planets leave it, each along an orbit arc of its own: a round button
-  with a label beside it giving its name and what it is doing now. **Share
-  this computer** (**Share this phone** on a phone) reads Not sharing,
+  with a label beside it giving its name and what it is doing now. **This
+  computer** (**This phone** on a phone) reads Not sharing,
   Sharing or how many viewers are watching, and is lit green while shared;
   **AI agents** reads On or Off and is lit while on; **Add computer** has no
   state. Sharing is there where the device can be shared or lacks only a
@@ -287,35 +287,55 @@ use the device. The page shows the sharing capsule like every other page.
   shows the controls for whoever is viewing this device, so the fallback
   pill is not raised over it (`ShowsSharingControls`).
 
-On an Android phone (Android 11 or later) the sharing panel is the card for
-**This phone** (`host_card.dart`'s phone
-setup, `phone_widgets.dart`): view only or control, **Share this phone**,
-which asks Android's consent through the `pb_mapper/phone` channel
-(`ffi/phone_channel.dart`) and then starts the host, and, while control
-needs the app's accessibility service, a notice with the way to
-Accessibility settings and App info. While it shares, the card is the
-sharing card without a display, a helper or a mode to restore, with a hint
-to let the app run unrestricted, and **More** renames and revokes. An older
-Android, and an iPhone or iPad, have no sharing planet, and the note under
-the list says the device can view and control but not be controlled. On
-Windows without Media Foundation there is no sharing planet either, and the
-note says sharing needs the Media Feature Pack; viewing still works, over
-JPEG. On a Mac the card has no helper steps: one **Share this computer**
-button, disabled until Screen Recording is granted, and a row for each
-permission macOS still lacks (Screen Recording, Accessibility) with **Allow
-in System Settings**; the rows for running in the background and for UAC and
-the lock screen are left out.
-
-- **This computer** (`host_card.dart`). Off, one action turns remote
-  control on: Windows' consent for the helper service when needed, then a
-  private invitation. Sharing, the card says who is connected and what they
-  may do, with Make view-only and Disconnect viewer on that line; then who
-  the invitation lets in (View only or View and control), the invitation,
-  the shared display, how sharing outlives the window and the UAC helper's
-  state, with Stop sharing at its foot and revoke, rename and helper
-  maintenance under More.
-- **The invitation stays a secret on screen.** It shows masked, Copy puts
-  it on the clipboard, and its QR code (`invite_qr.dart`) appears only when
+- **This computer** (`host_card.dart`) says one thing at a time.
+  - *Off*, it is one button, **Turn on remote control**, over the five
+    things it opens and one line on what that lets the holder of the
+    invitation do. It chooses all of them: control, agents with commands and
+    files, files and messages, the clipboard and SSH. The app then shares
+    the desktop itself, which is what carries them. On Windows the
+    background service is the quiet second choice below, for UAC and the
+    lock screen.
+  - *On* (`host_sharing.dart`), it shows who is there with Make view-only
+    and Disconnect viewer, **Copy invitation** and **QR code**, and the
+    tiles. Stop sharing and More settings are its foot.
+  - *Tiles* (`host_tiles.dart`): Control, Agents, Files, Clipboard, SSH.
+    Lit is working, a dot is chosen but not working yet, plain is off. A
+    tap turns one on or off; Files and SSH, once on, open, and are turned
+    off inside. Files carries the clipboard and SSH, and control carries
+    everything. A tile has no text of its own: only what is in the way gets
+    a line under the tiles, with the action that clears it (`HostHint`).
+    **Turn everything on** shows while something is off.
+  - *More settings* (`host_more.dart`) folds away what is set once: the
+    display, agents' commands and files, operators and limits, separate
+    invitations, the name, the background service and revoking.
+  - A share from before the tiles existed keeps them off until its owner
+    turns them on (`SharingPrefs`): updating never opens anything by itself.
+- **A permission macOS still lacks** is one line with **Allow**, which opens
+  its pane in System Settings; the button waits for Screen Recording.
+  Granting Accessibility from the card turns control on.
+- **On an Android phone** (Android 11 or later) the card is **This phone**:
+  the button asks Android's consent through the `pb_mapper/phone` channel
+  (`ffi/phone_channel.dart`) and then starts the host. Control, Files and
+  Clipboard are its tiles. A phone serves no SSH, and its agents keep a
+  switch and an invitation of their own. While control needs the app's
+  accessibility service, a notice leads to Accessibility settings and App
+  info (`phone_widgets.dart`). An older Android, and an iPhone or iPad,
+  have no such planet, and the note under the list says the device can view
+  and control but not be controlled. Windows without Media Foundation has
+  none either, and the note says sharing needs the Media Feature Pack;
+  viewing still works, over JPEG.
+- **Files & messages** (`exchange_panel.dart`) is one conversation: text and
+  files in the order they came, a paperclip and a field under it. The
+  clipboard is a button in its title, lit while it follows, with a menu to
+  stop it or send one copy by hand; SSH is the button beside it. A viewer
+  that may control joins by itself. The title bar and the picture show a
+  badge only when something came in or is on its way.
+- **SSH** (`exchange_ssh.dart`) is one command to copy, over a port on
+  127.0.0.1. The user and the port fold under it. There is no other way in:
+  no ProxyCommand, no config block.
+- **Dialogs are opaque**, since one may open over a panel's own words.
+- **The invitation stays a secret on screen.** It is never
+  shown, Copy puts it on the clipboard, and its QR code (`invite_qr.dart`) appears only when
   asked for and hides again when its panel closes or the app goes inactive.
 - **Remote computers** (`computer_list.dart`, `computer_list_compact.dart`).
   Each remembered computer with its state: Online while the relay lists its
@@ -364,9 +384,10 @@ the lock screen are left out.
 ### AI agents
 
 The orbit's **AI agents** planet opens a sheet of that name (AI 代理), whose
-cards are the agents section (`pages/remote/agents/`, `AgentsSection`
-without its own title): what [computer use](computer-use.zh-CN.md)
-lets an agent such as Claude Code or Cursor do, from the app. It reads
+cards are the agents section (`pages/remote/agents/`, `AgentsSection`): how
+an agent on this computer, such as Claude Code or Cursor, connects, and the
+devices it can [use](computer-use.zh-CN.md). What others' agents may do on
+this computer is a tile of **This computer** instead. The sheet reads
 `ComputerUseStore` (`state/computer_use_store.dart`), which asks Rust
 through the desktop call's `computer_use_*` ops. Rust says when what they
 show may have changed (the `computerUse` change event), the host view beside
@@ -380,63 +401,37 @@ service is off; there is no endpoint and no added computers, since agents
 run elsewhere. On iOS the orbit has no AI agents planet and Rust is not
 asked.
 
-- **This computer** (`agent_host_card.dart`, macOS and Windows): the switch
-  letting agents use it. Agents ride on this app's own desktop host and its
-  identity, so they run only while the app shares the desktop with control
-  allowed; while they cannot, an amber notice says why, with the action that
-  clears it: Share this computer (the ordinary desktop, from the app), Allow
-  control, or, when the background service shares it, Share from this app
-  instead, which asks first and says what it costs: the service's grant is
-  revoked, since this app may not share while it holds one, so the
-  invitation changes. A share that fails says so in a toast from the
-  notice, and a computer that cannot share at all gets the host's own
-  reason and no action. The setting is saved whatever shares the desktop:
-  it waits. Running, the card shows its `computer:` service and its agent
-  invitation (`pbc1`), masked, with Copy. Commands and files are switches
-  of their own under More options, off by default, beside a warning that
-  either lets an agent do anything the owner can, that anyone holding the
-  agent or the remote-desktop invitation gets the same, and that leaving
-  them off is no sandbox. A start that failed shows in the page's words
-  where it has them (Rust's `error_code`), else in Rust's.
-- **Agent access** (`agent_access_card.dart`): the switch for the MCP and
-  REST endpoint on 127.0.0.1, port 47391 unless changed under More options.
-  On, it shows the MCP and REST addresses and the token, masked until Show,
-  with Copy and Reset; Reset asks first, since agents set up with the old
-  token stop connecting. A port another program holds is said in a toast,
-  or under the switch when it was found taken at start, and More options
-  open on the port; the hint says to reset the token too when that program
-  is unknown. **Connect an agent** (`connect_agent_sheet.dart`) gives
+- **Connect an agent** (`agent_access_card.dart`) is one button. It turns the
+  endpoint on 127.0.0.1 on when it is off (port 47391 unless changed) and
+  opens what to paste (`connect_agent_sheet.dart`), one way at a time:
   Claude Code's `claude mcp add` for every project of the user
   (`--scope user`), an `mcpServers` entry for Cursor and other clients that
-  take a server by its URL, and curl (bash and zsh) for the REST routes
-  (`/v1/sessions`, `/v1/computers`, `/v1/computers/{id}/tools/{tool}`).
-  The example keeps the session header and comments out the click until
-  the user checks the capture. Keep the token masked on screen unless
-  shown, whole on the clipboard.
-- **Computers agents can use** (`agent_computers_card.dart`): this computer
+  take a server by its URL, or curl (bash and zsh) for the REST routes
+  (`/v1/sessions`, `/v1/computers`, `/v1/computers/{id}/tools/{tool}`),
+  where the example keeps the session header and comments out the click
+  until the user checks the capture. The token is masked unless shown, and
+  whole on the clipboard. The switch, the addresses, the token with Reset
+  and the port are under More options. Reset asks first, since agents set
+  up with the old token stop connecting. A port another program holds is
+  said in a toast, or in the card when it was found taken at start, and More
+  options open on the port; the hint says to reset the token too when that
+  program is unknown.
+- **Devices agents can use** (`agent_computers_card.dart`): this computer
   while agents may use it, in blue as everything that is this computer, the
-  remote desktops the vault remembers, and those added here. Each says where
-  it comes from, the way agents have to it (native, with its remote desktop
-  as the fallback, or through its remote desktop) and whether an agent is
-  connected. Refresh reads only the local records. These distinguish
-  idle timers, the last picture, a protected desktop and the application
-  state last reported by a caller. Active test and Watch once disclose
-  their temporary room use upfront and timestamp the observation.
-  Active test tries each way and says which works and why the other does
-  not, under the row, where it stays (a refusal in Rust's own words: a
-  revoked invitation, a missing permission and a lock screen all refuse);
-  Watch once shows a small screenshot as an agent gets it, decoded no larger
-  than the panel. What was added here is renamed and removed here. Add takes
-  an agent invitation (`pbc1`) or a remote desktop's (`pbd1`, read first
-  for its service and fingerprint), masked once recognised; a name refuses
-  an invitation pasted into it. While a remote desktop is open, the card
-  offers its computer to agents too. Added computers are kept sealed in
+  remote desktops the vault remembers, and those added here. A row is a
+  name, one line (an agent is connected, or where it comes from) and
+  **Workbench**. Its menu holds **Test connection**, **Take a look**, and
+  for those added here Rename and Remove. Test tries each way and says
+  under the row which works and why the other does not, in Rust's own words
+  for a refusal; Take a look shows a small screenshot as an agent gets it,
+  decoded no larger than the panel. Both may briefly take a viewing seat.
+  Add takes an agent invitation (`pbc1`) or a remote desktop's (`pbd1`, read
+  first for its service and fingerprint), masked once recognised; a name
+  refuses an invitation pasted into it. While a remote desktop is open, the
+  card offers its computer to agents too. Added computers are kept sealed in
   `computer-use-computers.sealed`: under the login Keychain on macOS, DPAPI
   on Windows, and on Linux a key in a file beside it that only its user
-  reads (`trust::KeyFile`). While agent access is off, the card says that
-  agents on this computer reach them only once it is on.
-- **Side by side.** In a sheet wide enough, the first two cards stand side
-  by side, as two equal halves; narrower, everything stacks.
+  reads (`trust::KeyFile`).
 
 ### The viewer
 

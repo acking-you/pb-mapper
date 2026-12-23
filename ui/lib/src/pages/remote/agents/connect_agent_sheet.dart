@@ -13,6 +13,7 @@ import 'package:pb_mapper_ui/src/state/computer_use_store.dart';
 import 'package:pb_mapper_ui/src/theme/app_icons.dart';
 import 'package:pb_mapper_ui/src/theme/app_theme.dart';
 import 'package:pb_mapper_ui/src/theme/fonts.dart';
+import 'package:pb_mapper_ui/src/theme/glass.dart';
 import 'package:pb_mapper_ui/src/theme/metrics.dart';
 import 'package:pb_mapper_ui/src/widgets/surfaces.dart';
 
@@ -41,6 +42,7 @@ class ConnectAgentPanel extends StatefulWidget {
 
 class _ConnectAgentPanelState extends State<ConnectAgentPanel> {
   bool _showToken = false;
+  String _way = 'claude';
   String? _target;
 
   @override
@@ -98,6 +100,93 @@ class _ConnectAgentPanelState extends State<ConnectAgentPanel> {
                   child: Text(l10n.agentsStateOff),
                 )
               else ...[
+                const SizedBox(height: 14),
+                GlassSegmented<String>(
+                  key: const Key('agents-connect-way'),
+                  height: 36,
+                  selected: _way,
+                  onChanged: (way) => setState(() => _way = way),
+                  segments: const [
+                    GlassSegment(value: 'claude', label: 'Claude Code'),
+                    GlassSegment(
+                      key: Key('agents-way-mcp'),
+                      value: 'mcp',
+                      label: 'MCP',
+                    ),
+                    GlassSegment(
+                      key: Key('agents-way-rest'),
+                      value: 'rest',
+                      label: 'REST',
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                if (_way == 'claude')
+                  _Snippet(
+                    id: 'claude',
+                    help: l10n.agentsSnippetClaudeHelp,
+                    shown: AgentSnippets.claudeCode(
+                      mcpUrl: mcpUrl,
+                      token: shown,
+                    ),
+                    copied: AgentSnippets.claudeCode(
+                      mcpUrl: mcpUrl,
+                      token: token,
+                    ),
+                  ),
+                if (_way == 'mcp')
+                  _Snippet(
+                    id: 'mcp',
+                    help: l10n.agentsSnippetMcpHelp,
+                    shown: AgentSnippets.mcpJson(mcpUrl: mcpUrl, token: shown),
+                    copied: AgentSnippets.mcpJson(mcpUrl: mcpUrl, token: token),
+                  ),
+                if (_way == 'rest') ...[
+                  if (store.computers.isNotEmpty) ...[
+                    DropdownButtonFormField<String>(
+                      icon: const Icon(AppIcons.chevronDown, size: 18),
+                      key: ValueKey(computerId),
+                      isExpanded: true,
+                      initialValue: computerId,
+                      decoration: InputDecoration(
+                        labelText: l10n.workbenchSendTarget,
+                        border: const OutlineInputBorder(),
+                      ),
+                      items: [
+                        const DropdownMenuItem(
+                          value: 'COMPUTER_ID',
+                          child: Text('COMPUTER_ID'),
+                        ),
+                        for (final c in store.computers)
+                          DropdownMenuItem(
+                            value: c.id,
+                            child: Text(
+                              '${c.name}  ·  ${c.id}',
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                      ],
+                      onChanged: (id) => setState(() => _target = id),
+                    ),
+                    const SizedBox(height: 16),
+                  ],
+                  _Snippet(
+                    id: 'rest',
+                    help: l10n.agentsSnippetRestHelp,
+                    shown: AgentSnippets.rest(
+                      url: url,
+                      token: shown,
+                      computerId: computerId,
+                      comments: comments,
+                    ),
+                    copied: AgentSnippets.rest(
+                      url: url,
+                      token: token,
+                      computerId: computerId,
+                      comments: comments,
+                    ),
+                  ),
+                ],
                 Align(
                   alignment: AlignmentDirectional.centerStart,
                   child: TextButton.icon(
@@ -115,71 +204,6 @@ class _ConnectAgentPanelState extends State<ConnectAgentPanel> {
                     ),
                   ),
                 ),
-                const SizedBox(height: 4),
-                _Snippet(
-                  id: 'claude',
-                  title: 'Claude Code',
-                  help: l10n.agentsSnippetClaudeHelp,
-                  shown: AgentSnippets.claudeCode(mcpUrl: mcpUrl, token: shown),
-                  copied: AgentSnippets.claudeCode(
-                    mcpUrl: mcpUrl,
-                    token: token,
-                  ),
-                ),
-                const SizedBox(height: 18),
-                _Snippet(
-                  id: 'mcp',
-                  title: l10n.agentsSnippetMcpTitle,
-                  help: l10n.agentsSnippetMcpHelp,
-                  shown: AgentSnippets.mcpJson(mcpUrl: mcpUrl, token: shown),
-                  copied: AgentSnippets.mcpJson(mcpUrl: mcpUrl, token: token),
-                ),
-                const SizedBox(height: 18),
-                if (store.computers.isNotEmpty) ...[
-                  DropdownButtonFormField<String>(
-                    icon: const Icon(AppIcons.chevronDown, size: 18),
-                    key: ValueKey(computerId),
-                    isExpanded: true,
-                    initialValue: computerId,
-                    decoration: InputDecoration(
-                      labelText: l10n.workbenchSendTarget,
-                      border: const OutlineInputBorder(),
-                    ),
-                    items: [
-                      const DropdownMenuItem(
-                        value: 'COMPUTER_ID',
-                        child: Text('COMPUTER_ID'),
-                      ),
-                      for (final c in store.computers)
-                        DropdownMenuItem(
-                          value: c.id,
-                          child: Text(
-                            '${c.name}  ·  ${c.id}',
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                    ],
-                    onChanged: (id) => setState(() => _target = id),
-                  ),
-                  const SizedBox(height: 16),
-                ],
-                _Snippet(
-                  id: 'rest',
-                  title: 'REST',
-                  help: l10n.agentsSnippetRestHelp,
-                  shown: AgentSnippets.rest(
-                    url: url,
-                    token: shown,
-                    computerId: computerId,
-                    comments: comments,
-                  ),
-                  copied: AgentSnippets.rest(
-                    url: url,
-                    token: token,
-                    computerId: computerId,
-                    comments: comments,
-                  ),
-                ),
               ],
             ],
           ),
@@ -194,13 +218,12 @@ class _ConnectAgentPanelState extends State<ConnectAgentPanel> {
 class _Snippet extends StatelessWidget {
   const _Snippet({
     required this.id,
-    required this.title,
     required this.help,
     required this.shown,
     required this.copied,
   });
 
-  final String id, title, help;
+  final String id, help;
 
   /// [shown] carries the token as the panel shows it; [copied] the real one.
   final String shown, copied;
@@ -217,26 +240,13 @@ class _Snippet extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
             Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: const TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    help,
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      height: 1.45,
-                      color: quietText(scheme),
-                    ),
-                  ),
-                ],
+              child: Text(
+                help,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  height: 1.45,
+                  color: quietText(scheme),
+                ),
               ),
             ),
             const SizedBox(width: 10),

@@ -97,8 +97,13 @@ pub struct Room {
     directory: PathBuf,
     cancel: CancellationToken,
     capacity: Semaphore,
-    ssh: Option<ssh::Access>,
+    /// None while the owner withholds SSH.
+    ssh: parking_lot::RwLock<Option<Arc<ssh::Access>>>,
 }
+
+/// A controller keeps one stream while it follows the room: the most
+/// viewers a desktop admits, and the most operators beside them.
+const MAX_REQUESTS: usize = 12;
 
 impl Room {
     /// The application supplies a private cache directory. Only random
@@ -108,21 +113,38 @@ impl Room {
         if !directory.is_dir() {
             return Err(Refusal::Storage.into());
         }
-        Ok(Arc::new(Self {
+        let room = Self {
             session: security::secret()?,
             state: parking_lot::Mutex::default(),
             directory: directory.to_owned(),
-            capacity: Semaphore::new(4),
+            capacity: Semaphore::new(MAX_REQUESTS),
             cancel: CancellationToken::new(),
-            ssh: (ssh && !cfg!(any(target_os = "android", target_os = "ios")))
-                .then(ssh::Access::new),
-        }))
+            ssh: Default::default(),
+        };
+        room.allow_ssh(ssh);
+        Ok(Arc::new(room))
+    }
+
+    /// Offers SSH, or withholds it from now on: every SSH stream then ends,
+    /// and the shared files and messages stay. A phone serves none.
+    pub fn allow_ssh(&self, allow: bool) {
+        let allow = allow && !cfg!(any(target_os = "android", target_os = "ios"));
+        let mut access = self.ssh.write();
+        if access.is_some() == allow {
+            return;
+        }
+        if let Some(withheld) = access.take() {
+            withheld.cancel.cancel();
+        }
+        *access = allow.then(|| Arc::new(ssh::Access::new()));
+        drop(access);
+        self.state.lock().revision += 1;
     }
 
     /// Optional hint chosen on the host. OpenSSH owns login authorization.
     /// A remote exchange has no operation to change the hint or OS settings.
     pub fn suggest_ssh_login(&self, login: Option<String>) -> Result<()> {
-        let access = self.ssh.as_ref().ok_or(Refusal::Disabled)?;
+        let access = self.ssh.read().clone().ok_or(Refusal::Disabled)?;
         if !self.active() {
             return Err(Refusal::Disabled.into());
         }
@@ -134,7 +156,7 @@ impl Room {
     }
 
     pub fn ssh_login(&self) -> Option<String> {
-        self.ssh.as_ref()?.login.read().clone()
+        self.ssh.read().as_ref()?.login.read().clone()
     }
 
     pub fn id(&self) -> &str {
@@ -173,7 +195,7 @@ impl Room {
                 .map(|e| e.file.clone())
                 .collect(),
             clipboard: state.clipboard.clone(),
-            ssh: self.ssh.is_some(),
+            ssh: self.ssh.read().is_some(),
         }))
     }
 
@@ -419,19 +441,26 @@ impl Room {
                 continue;
             }
             if matches!(header, Request::Ssh | Request::SshInfo { .. }) {
-                let Some(access) = &self.ssh else {
+                let Some(access) = self.ssh.read().clone() else {
                     return channel.refuse(Refusal::Disabled).await;
                 };
-                return if let Request::SshInfo { watch } = header {
-                    access.info(&mut channel, self.id(), watch, permit).await
-                } else {
-                    drop(permit);
-                    access.bridge(&mut channel).await
+                return tokio::select! {
+                    biased;
+                    () = access.cancel.cancelled() => Ok(()),
+                    result = async {
+                        if let Request::SshInfo { watch } = header {
+                            access.info(&mut channel, self.id(), watch, permit).await
+                        } else {
+                            drop(permit);
+                            access.bridge(&mut channel).await
+                        }
+                    } => result,
                 };
             }
             // Only a full List is a capability probe. Keep incremental
             // polling byte-identical, even when sharing SSH.
-            let advertise = self.ssh.is_some() && matches!(header, Request::List { since: None });
+            let advertise =
+                self.ssh.read().is_some() && matches!(header, Request::List { since: None });
             let (reply, data) = match self.handle(sender, header, &data).await {
                 Ok(answer) => answer,
                 Err(error) => {

@@ -9,16 +9,33 @@ import 'package:path_provider/path_provider.dart';
 
 import '../ffi/android_clipboard.dart';
 import '../ffi/desktop_api.dart';
+import '../ffi/mac_pasteboard.dart';
+import '../ffi/openssh.dart';
+import 'sharing_prefs.dart';
 
 typedef SharedEntry = Map<String, dynamic>;
 
+/// The files, messages, clipboard text and SSH one share carries, from this
+/// device's side: what it offers as the [host], or what it joined.
+///
 /// A reconnect cannot move an automatic clipboard update to a different
 /// exchange. Text is passed through unchanged, including whitespace.
 class ExchangeStore extends ChangeNotifier {
-  ExchangeStore(this._api, {required this.host, this.android});
+  /// With [prefs] the clipboard follows the owner's choice by itself;
+  /// without, only [setClipboard] starts it. [idle] says no viewer is
+  /// there, so the exchange is read less often and copies stay here.
+  ExchangeStore(
+    this._api, {
+    required this.host,
+    this.android,
+    this.prefs,
+    this.idle,
+  });
   final DesktopApiClient _api;
   final bool host;
   final AndroidClipboard? android;
+  final SharingPrefs? prefs;
+  final bool Function()? idle;
   late final List<ExchangeStore> others;
   String? _computer;
   String? computerName;
@@ -43,6 +60,11 @@ class ExchangeStore extends ChangeNotifier {
   SharedEntry? get clipboard => _snapshot?['clipboard'] as SharedEntry?;
   List<SharedEntry> _list(String key) =>
       (_snapshot?[key] as List? ?? const []).cast<SharedEntry>();
+
+  /// Messages and files as they came, oldest first. The exchange orders
+  /// each by itself; between them the order is this device's own.
+  List<SharedEntry> timeline = const [];
+  final _arrived = <Object, int>{};
   bool automatic = false;
   bool busy = false;
   bool choosingFile = false;
@@ -50,17 +72,29 @@ class ExchangeStore extends ChangeNotifier {
   int unread = 0;
   String? error;
 
-  /// The host's optional suggestion, or a controller's local override.
-  /// Neither survives a change of share or device.
+  /// A controller's own login for the SSH command, for as long as it
+  /// stays with this share.
   String? sshLogin;
+
+  /// Whether this computer's SSH service answers; null until asked.
+  bool? sshListening;
   SharedEntry? _sshMapping;
   SharedEntry? get sshMapping => _sshMapping;
   String? _transfer;
   String? transferName;
   double? progress;
   bool get transferring => _transfer != null;
-  Timer? _timer;
+  Timer? _timer, _joining;
   int? _pollingEpoch;
+
+  /// The clipboard could not be read: left alone until asked for again.
+  bool _clipboardHeld = false;
+  int? _copies;
+  bool _enabling = false;
+
+  /// What the open exchange was asked to offer of SSH.
+  bool _offersSsh = false;
+  bool get offersSsh => _offersSsh;
   bool _disposed = false;
   int _epoch = 0;
   int _clipGeneration = 0;
@@ -87,6 +121,7 @@ class ExchangeStore extends ChangeNotifier {
   void _apply(SharedEntry snapshot) {
     final initial = !active;
     _snapshot = snapshot;
+    if (initial) error = null;
     final newest = messages.lastOrNull?['seq'] as int? ?? 0;
     if (!initial && !open) {
       unread += messages.where((m) => (m['seq'] as int) > _lastMessage).length;
@@ -94,16 +129,48 @@ class ExchangeStore extends ChangeNotifier {
     }
     _lastMessage = newest;
     _lastFiles = files.length;
-    _timer ??= Timer.periodic(
-      const Duration(seconds: 1),
-      (_) => unawaited(refresh()),
-    );
+    final entries = {
+      for (final file in files) file['id'] as Object: file,
+      for (final message in messages) message['seq'] as Object: message,
+    };
+    _arrived.removeWhere((key, _) => !entries.containsKey(key));
+    var next = _arrived.values.fold(0, (last, at) => at > last ? at : last);
+    for (final key in entries.keys) {
+      _arrived[key] ??= ++next;
+    }
+    timeline = [
+      for (final MapEntry(:key)
+          in _arrived.entries.toList()
+            ..sort((a, b) => a.value.compareTo(b.value)))
+        entries[key]!,
+    ];
+    if (_timer == null) _schedule();
     _emit();
+  }
+
+  static const _pace = Duration(seconds: 1), _idlePace = Duration(seconds: 5);
+
+  /// One read after another, slower while nobody is there to answer.
+  void _schedule() {
+    final quiet = !open && !transferring && (idle?.call() ?? false);
+    _timer = Timer(quiet ? _idlePace : _pace, () async {
+      final timer = _timer;
+      await refresh();
+      if (active && identical(timer, _timer)) _schedule();
+    });
+  }
+
+  /// The next read comes at the full pace again.
+  void _hurry() {
+    if (_timer == null) return;
+    _timer?.cancel();
+    _schedule();
   }
 
   Future<void> enter() async {
     open = true;
     unread = 0;
+    _hurry();
     _emit();
     await refresh(initial: true);
   }
@@ -114,35 +181,79 @@ class ExchangeStore extends ChangeNotifier {
     _emit();
   }
 
-  Future<void> enable({required bool allowSsh}) async {
+  /// The login controllers are told of this computer.
+  String get offeredLogin => prefs?.sshLogin ?? OpenSsh.currentLogin ?? '';
+
+  /// Opens the exchange beside the share, or changes what the open one
+  /// offers of [ssh]. Whether it did; [error] says why not.
+  Future<bool> enable({required bool ssh}) async {
+    if (_disposed || _enabling) return active;
+    _enabling = true;
     final epoch = _epoch;
-    final login = sshLogin;
-    final dir = await getTemporaryDirectory();
-    if (_disposed || epoch != _epoch) return;
-    final result = await _request('enable', {
-      'directory': dir.path,
-      'ssh': allowSsh && !_mobile,
-      if (allowSsh && !_mobile && (login?.isNotEmpty ?? false)) 'login': login,
-    });
-    if (epoch == _epoch) _apply(result['snapshot'] as SharedEntry);
+    try {
+      final dir = await getTemporaryDirectory();
+      if (_disposed || epoch != _epoch) return false;
+      final login = offeredLogin;
+      final result = await _request('enable', {
+        'directory': dir.path,
+        'ssh': ssh,
+        if (ssh && login.isNotEmpty) 'login': login,
+      });
+      final snapshot = result['snapshot'] as SharedEntry?;
+      if (_disposed || epoch != _epoch || snapshot == null) return false;
+      _offersSsh = ssh;
+      _apply(snapshot);
+      return true;
+    } catch (e) {
+      if (!_disposed && epoch == _epoch) {
+        error = e.toString();
+        _emit();
+      }
+      return false;
+    } finally {
+      _enabling = false;
+    }
   }
 
+  bool get enabling => _enabling;
+
+  /// Closes the exchange; the screen stays shared.
   Future<void> disable() async {
     final id = session;
     if (id == null) return;
-    stopAuto();
+    reset();
     await _request('disable', {'session': id});
-    if (session == id) reset();
+  }
+
+  /// Joins what the controlled device shares, quietly: one that shares
+  /// nothing, or is too old to, is no failure of the session. A share that
+  /// is only just starting is asked again.
+  void join([int attempt = 0]) {
+    const again = [Duration(seconds: 3), Duration(seconds: 10)];
+    final epoch = _epoch;
+    unawaited(
+      refresh(initial: true, quiet: true).then((_) {
+        if (_disposed || epoch != _epoch || active || attempt >= again.length) {
+          return;
+        }
+        _joining = Timer(again[attempt], () => join(attempt + 1));
+      }),
+    );
   }
 
   void reset() {
     _epoch++;
     _timer?.cancel();
     _timer = null;
+    _joining?.cancel();
+    _joining = null;
     _snapshot = null;
+    timeline = const [];
+    _arrived.clear();
     error = null;
     sshLogin = null;
     _sshMapping = null;
+    _clipboardHeld = false;
     busy = false;
     choosingFile = false;
     unread = 0;
@@ -153,7 +264,7 @@ class ExchangeStore extends ChangeNotifier {
     stopAuto();
   }
 
-  Future<void> refresh({bool initial = false}) async {
+  Future<void> refresh({bool initial = false, bool quiet = false}) async {
     if (_disposed ||
         _pollingEpoch == _epoch ||
         !initial && !active ||
@@ -163,7 +274,7 @@ class ExchangeStore extends ChangeNotifier {
     _pollingEpoch = _epoch;
     final epoch = _epoch;
     try {
-      final shown = open ? _sshMapping : null;
+      final shown = _sshMapping;
       final result = await _request('snapshot', {
         'host': host,
         'session': ?session,
@@ -187,27 +298,34 @@ class ExchangeStore extends ChangeNotifier {
         progress = total > 0 ? (p['done'] as int) / total : null;
         _emit();
       }
-      if (automatic && active && !busy && _canReceive) {
+      if (active && !busy && _canReceive) {
         final generation = _clipGeneration;
         try {
-          await _sync();
+          if (automatic) {
+            await _sync();
+          } else if (_mayFollowClipboard) {
+            await startAuto();
+          }
         } catch (e) {
           // A local clipboard failure must not cancel a file transfer or
           // close the conversation. Leave manual sharing available.
-          if (epoch == _epoch && generation == _clipGeneration) {
+          if (epoch == _epoch) {
+            _clipboardHeld = true;
             error = e.toString();
-            stopAuto();
+            if (generation == _clipGeneration) stopAuto();
+            _emit();
           }
         }
       }
     } catch (e) {
       if (epoch != _epoch) return;
-      // An initial host lookup normally finds no room. Keep the account
-      // choice and local SSH check made while that lookup was in flight.
-      if (initial && host && !active) return;
+      // An initial host lookup normally finds no room.
+      if (quiet || (initial && host && !active)) return;
+      final joined = active && !host && prefs != null;
       reset();
       error = e.toString();
       _emit();
+      if (joined) join();
     } finally {
       if (_pollingEpoch == epoch) _pollingEpoch = null;
     }
@@ -268,6 +386,41 @@ class ExchangeStore extends ChangeNotifier {
   Future<String?> _local() async =>
       (await Clipboard.getData(Clipboard.kTextPlain))?.text;
 
+  /// The clipboard's text when something was copied since [_copies], and
+  /// the count that goes with it, to be kept once the text was dealt with.
+  Future<(int?, String?)> _copied() async {
+    final copies = await MacPasteboard.changeCount();
+    if (copies != null && copies == _copies) return (copies, null);
+    return (copies, await _local());
+  }
+
+  bool get _wantsClipboard => switch (prefs) {
+    final prefs? => host ? prefs.clipboard : prefs.clipboardOut,
+    null => false,
+  };
+
+  /// The owner's choice may start it now. A device this one controls takes
+  /// over from its own share, never the other way round, and neither takes
+  /// over from an exchange its owner chose by hand.
+  bool get _mayFollowClipboard =>
+      _wantsClipboard &&
+      !_clipboardHeld &&
+      _foreground &&
+      others.every((o) => !o.automatic || (o.host && !host));
+
+  /// The choice changed: stop at once, or start with the next read.
+  void followPrefs() {
+    _clipboardHeld = false;
+    if (automatic && !_wantsClipboard) stopAuto();
+  }
+
+  /// Turns synchronization on or off, for good where it is remembered.
+  Future<void> setClipboard(bool on) async {
+    _clipboardHeld = false;
+    await prefs?.set(clipboard: on);
+    on ? await startAuto() : stopAuto();
+  }
+
   Future<void> sendClipboard() async {
     final id = session;
     if (id == null || !_foreground) return;
@@ -313,8 +466,10 @@ class ExchangeStore extends ChangeNotifier {
     final id = session;
     if (id == null || !_foreground || automatic) return;
     final generation = ++_clipGeneration;
-    final text = await _local();
+    _copies = null;
+    final (copies, text) = await _copied();
     if (_disposed || generation != _clipGeneration || !_foreground) return;
+    _copies = copies;
     for (final other in others) {
       other.stopAuto();
     }
@@ -348,7 +503,7 @@ class ExchangeStore extends ChangeNotifier {
     final id = session;
     // In the background Android may receive a new value but cannot
     // read the system clipboard. A user can send it from the system UI.
-    final text = _foreground ? await _local() : null;
+    final (copies, text) = _foreground ? await _copied() : (_copies, null);
     if (_disposed ||
         id == null ||
         !automatic ||
@@ -358,8 +513,15 @@ class ExchangeStore extends ChangeNotifier {
         !_canReceive) {
       return;
     }
+    _copies = copies;
     if (text != null && _foreground && _digest(text) != _localDigest) {
-      await _publish(text, id);
+      // With nobody there a copy goes nowhere: kept for whoever joins
+      // later, it could be a password long cleared from the clipboard.
+      if (idle?.call() ?? false) {
+        _localDigest = _digest(text);
+      } else {
+        await _publish(text, id);
+      }
     } else if ((clipboard?['seq'] as int? ?? 0) > _remoteSeq) {
       await copyClipboard();
     }
@@ -387,6 +549,7 @@ class ExchangeStore extends ChangeNotifier {
     _transfer = token;
     transferName = displayName;
     progress = null;
+    _hurry();
     _emit();
     try {
       final result = await _request('transfer', {
@@ -407,17 +570,19 @@ class ExchangeStore extends ChangeNotifier {
     }
   }
 
-  Future<SharedEntry?> checkSsh({String? login}) async {
+  /// Asks whether this computer's own SSH service answers, and tells
+  /// controllers [login] from now on when given.
+  Future<void> checkSsh({String? login}) async {
+    if (!host || _mobile) return;
     final epoch = _epoch;
-    if (!host && (!active || !ssh)) return null;
-    final id = session;
-    final result = await _request(host ? 'ssh_host' : 'ssh_profile', {
-      'session': ?id,
-      'login': ?login,
+    if (login != null) await prefs?.setSshLogin(login);
+    final result = await _request('ssh_host', {
+      if (ssh) 'session': ?session,
+      if (ssh) 'login': ?login,
     });
-    if (_disposed || epoch != _epoch || session != id) return null;
-    if (host && active) sshLogin = (result['login'] as String?) ?? '';
-    return result;
+    if (_disposed || epoch != _epoch) return;
+    sshListening = result['listening'] == true;
+    _emit();
   }
 
   /// The peer owns the listener. Closing this panel does not release it.
