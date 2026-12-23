@@ -335,6 +335,22 @@ fn present(viewer: &pb_mapper_desktop_viewer::Viewer) -> tokio::task::JoinHandle
     })
 }
 
+/// `viewer`'s status once `ready`. Read rather than watched: `fresh` moves
+/// with every frame, so a watch never wakes for it, and a picture presented
+/// after the last change would be waited for in vain.
+async fn until(
+    viewer: &pb_mapper_desktop_viewer::Viewer,
+    ready: impl Fn(&pb_mapper_desktop_viewer::ViewerStatus) -> bool,
+) -> pb_mapper_desktop_viewer::ViewerStatus {
+    loop {
+        let status = viewer.status();
+        if ready(&status) {
+            return status;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 /// Ordinary sharing has no handover. Both video viewers and both native
 /// agents retain their own point, even after another source moves.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -366,20 +382,9 @@ async fn people_and_agents_control_an_ordinary_share_together() {
         .await
         .unwrap();
         let video = present(&viewer);
-        let mut changes = viewer.watch(Duration::from_millis(20));
-        drop(
-            changes
-                .wait_for(|s| s.control_allowed && s.fresh)
-                .await
-                .unwrap(),
-        );
+        until(&viewer, |s| s.control_allowed && s.fresh).await;
         viewer.request_control(true).unwrap();
-        drop(
-            changes
-                .wait_for(|s| s.controlling && s.fresh)
-                .await
-                .unwrap(),
-        );
+        until(&viewer, |s| s.controlling && s.fresh).await;
         (viewer, video)
     };
     tokio::time::timeout(Duration::from_secs(12), async {
@@ -541,10 +546,8 @@ async fn shared_input_requires_a_new_turn_and_a_new_picture() {
         }
     };
     tokio::time::timeout(Duration::from_secs(25), async {
-        let revision = changes
-            .wait_for(|s| s.fresh && s.access.is_some())
+        let revision = until(&viewer, |s| s.fresh && s.access.is_some())
             .await
-            .unwrap()
             .access
             .unwrap()
             .revision;
@@ -568,16 +571,11 @@ async fn shared_input_requires_a_new_turn_and_a_new_picture() {
         .unwrap();
         assert_eq!(hidden.outcome, Outcome::Conflict);
         viewer.resume();
-        drop(changes.wait_for(|s| s.fresh).await.unwrap());
+        until(&viewer, |s| s.fresh).await;
         let shared = manage(Manage::Share { seconds: 120 }, revision).await;
         drop(changes.wait_for(active(shared)).await.unwrap());
         viewer.request_control(true).unwrap();
-        drop(
-            changes
-                .wait_for(|s| s.fresh && s.controlling)
-                .await
-                .unwrap(),
-        );
+        until(&viewer, |s| s.fresh && s.controlling).await;
         // Sharing is unavailable to a supervised agent. Even when it
         // is the first native call, refusing it must leave the approved
         // turn intact for the screenshot and input below.
