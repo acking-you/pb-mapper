@@ -226,17 +226,23 @@ class ExchangeStore extends ChangeNotifier {
   }
 
   /// Joins what the controlled device shares, quietly: one that shares
-  /// nothing, or is too old to, is no failure of the session. A share that
-  /// is only just starting is asked again.
+  /// nothing, or is too old to, is no failure of the session. Its owner may
+  /// open the share at any time, which nothing announces: it is asked again
+  /// until [reset], soon at first and then now and then.
   void join([int attempt = 0]) {
-    const again = [Duration(seconds: 3), Duration(seconds: 10)];
+    const again = [
+      Duration(seconds: 3),
+      Duration(seconds: 10),
+      Duration(seconds: 30),
+    ];
     final epoch = _epoch;
     unawaited(
       refresh(initial: true, quiet: true).then((_) {
-        if (_disposed || epoch != _epoch || active || attempt >= again.length) {
-          return;
-        }
-        _joining = Timer(again[attempt], () => join(attempt + 1));
+        if (_disposed || epoch != _epoch || active) return;
+        _joining = Timer(
+          again[attempt.clamp(0, again.length - 1)],
+          () => join(attempt + 1),
+        );
       }),
     );
   }
@@ -417,7 +423,7 @@ class ExchangeStore extends ChangeNotifier {
   /// Turns synchronization on or off, for good where it is remembered.
   Future<void> setClipboard(bool on) async {
     _clipboardHeld = false;
-    await prefs?.set(clipboard: on);
+    await (host ? prefs?.set(clipboard: on) : prefs?.set(clipboardOut: on));
     on ? await startAuto() : stopAuto();
   }
 

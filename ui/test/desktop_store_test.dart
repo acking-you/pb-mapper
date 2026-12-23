@@ -100,6 +100,33 @@ void main() {
   );
 
   testWidgets(
+    'a viewer that may control joins what its host shares, also when the host '
+    'opens it later, and leaves with the session',
+    (tester) async {
+      final api = FakeDesktopApi();
+      final store = DesktopStore(api);
+      final viewer = store.demand(DesktopDemand.viewer);
+      await store.connect(
+        const DesktopTarget(invitation: 'pbd1.test', name: 'Desk'),
+      );
+      api.viewerStatusValue = liveStatus();
+      for (var second = 0; second < 60; second++) {
+        await tester.pump(const Duration(seconds: 1));
+      }
+      expect(api.ops, contains('exchange_snapshot'));
+      expect(store.viewerExchange.active, isFalse);
+      api.viewerExchange = FakeDesktopApi.exchange(ssh: true);
+      await tester.pump(const Duration(seconds: 30));
+      expect(store.viewerExchange.active, isTrue);
+      expect(store.viewerExchange.ssh, isTrue);
+      await store.disconnect();
+      expect(store.viewerExchange.active, isFalse);
+      viewer.dispose();
+      store.dispose();
+    },
+  );
+
+  testWidgets(
     'Android receives in the background without reading and only sends from the current shortcut',
     (tester) async {
       final api = _ClipboardHost();
@@ -198,6 +225,12 @@ void main() {
         await sharing.startAuto();
         await sharing.refresh();
         expect(api.sent, isEmpty);
+        // Chosen while controlling another device, it opens nothing of this
+        // device's own share.
+        await sharing.setClipboard(false);
+        await sharing.setClipboard(true);
+        expect(sharing.automatic, isTrue);
+        expect(store.sharing.clipboard, isFalse);
         clipboard = ' 004260 ';
         await sharing.refresh();
         expect(api.sent, [' 004260 ']);
