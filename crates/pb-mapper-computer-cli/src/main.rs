@@ -6,7 +6,7 @@
 //!   computer:<name>  accessibility, input,           pb-mapper-computer gateway  (several computers,
 //!                    screenshots, shell, files         MCP over HTTP and REST on loopback)
 //!   desktop:<name>   the remote desktop, the fallback pb-mapper-computer exec / screenshot / status
-//!                                                    ssh -o ProxyCommand='pb-mapper-computer proxy' …
+//!                                                  pb-mapper-computer forward  (ssh -p PORT user@127.0.0.1)
 //! ```
 //!
 //! Both ends take the relay from `--server` or `PB_MAPPER_SERVER` and the
@@ -22,10 +22,16 @@ use pb_mapper_computer_agent::{Driver, Via};
 use pb_mapper_computer_gateway::{Reach, computer_from_desktop};
 use pb_mapper_computer_mcp as mcp;
 use pb_mapper_computer_proto::{ExecRequest, ImageFormat, ScreenshotRequest, Shell};
+use pb_mapper_core::listener::accept;
 use pb_mapper_desktop_proto::{Invitation, invite::InvitationFormat};
 use std::error::Error;
+use std::net::Ipv4Addr;
+use std::pin::pin;
 use std::process::ExitCode;
 use std::sync::Arc;
+use tokio::io::copy_bidirectional;
+use tokio::net::TcpListener;
+use tokio::task::JoinSet;
 
 type Outcome<T = ()> = Result<T, Box<dyn Error>>;
 
@@ -52,8 +58,8 @@ enum Command {
     Gateway(gateway::GatewayArgs),
     /// Run a command on the remote computer, as ssh HOST COMMAND would.
     Exec(ExecArgs),
-    /// Join stdin and stdout to a forwarded port of the remote computer: ssh's ProxyCommand.
-    Proxy(ProxyArgs),
+    /// Open a port on 127.0.0.1 that reaches a port of the remote computer, SSH's by default.
+    Forward(ForwardArgs),
     /// Save a screenshot of the remote computer.
     Screenshot(ShotArgs),
     /// Show both paths to the remote computer.
@@ -167,12 +173,15 @@ struct ExecArgs {
 }
 
 #[derive(Debug, Args)]
-struct ProxyArgs {
+struct ForwardArgs {
     #[command(flatten)]
     target: Target,
     /// The port on the remote computer, which its host forwards.
     #[arg(long, default_value_t = 22)]
     port: u16,
+    /// The port on 127.0.0.1; any free one when omitted.
+    #[arg(long, default_value_t = 0)]
+    local_port: u16,
 }
 
 #[derive(Debug, Args)]
@@ -260,7 +269,7 @@ async fn run(cli: Cli) -> Outcome<u8> {
             Ok(0)
         }
         Command::Exec(args) => exec(args).await,
-        Command::Proxy(args) => proxy(args).await.map(|()| 0),
+        Command::Forward(args) => forward(args).await.map(|()| 0),
         Command::Screenshot(args) => {
             let driver = args.target.driver()?;
             let format = match args.out.extension().and_then(|e| e.to_str()) {
@@ -327,16 +336,39 @@ async fn exec(args: ExecArgs) -> Outcome<u8> {
     })
 }
 
-async fn proxy(args: ProxyArgs) -> Outcome {
-    let driver = args.target.driver()?;
-    let remote = driver
-        .remote()
-        .ok_or("proxy needs the computer service: pass a pbc1. invitation")?;
-    let mut forwarded = remote
-        .forward(args.port)
-        .await
-        .map_err(|e| e.into_failure())?;
-    let mut local = tokio::io::join(tokio::io::stdin(), tokio::io::stdout());
-    tokio::io::copy_bidirectional(&mut local, &mut forwarded.stream).await?;
-    Ok(())
+/// Serves until Ctrl+C. Each local connection opens a stream of its own, so
+/// one that fails says why here and leaves the port open.
+async fn forward(args: ForwardArgs) -> Outcome {
+    let driver = Arc::new(args.target.driver()?);
+    if driver.remote().is_none() {
+        return Err("forward needs the computer service: pass a pbc1. invitation".into());
+    }
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, args.local_port)).await?;
+    let local = listener.local_addr()?.port();
+    let port = args.port;
+    eprintln!("127.0.0.1:{local} reaches port {port} of the remote computer until Ctrl+C");
+    if port == 22 {
+        println!("ssh -p {local} <user>@127.0.0.1");
+    }
+    let mut streams = JoinSet::new();
+    let mut stopped = pin!(tokio::signal::ctrl_c());
+    loop {
+        tokio::select! {
+            stopped = &mut stopped => return Ok(stopped?),
+            Some(_) = streams.join_next() => {}
+            mut client = accept(&listener) => {
+                let driver = driver.clone();
+                streams.spawn(async move {
+                    let Some(remote) = driver.remote() else { return };
+                    match remote.forward(port).await {
+                        // Either end hanging up is how a stream ends.
+                        Ok(mut forwarded) => {
+                            let _ = copy_bidirectional(&mut client, &mut forwarded.stream).await;
+                        }
+                        Err(error) => eprintln!("{}", error.into_failure()),
+                    }
+                });
+            }
+        }
+    }
 }

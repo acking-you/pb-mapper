@@ -703,19 +703,17 @@ void main() {
 
   group('ai agents', () {
     /// [previewRemoteApi] with agents set up: this computer shared with
-    /// control and let to agents ([shared]), their endpoint on, and two
+    /// control and let to agents, their endpoint on, and two
     /// computers besides this one.
-    FakePbMapperApi agentsApi({bool shared = true}) {
+    FakePbMapperApi agentsApi() {
       final api = previewRemoteApi();
-      if (shared) {
-        api.desktop.hostSnapshot = const DesktopHostSnapshot(
-          host: DesktopHostStatus(
-            controlAllowed: true,
-            service: 'desktop:studio-mac',
-            invitation: 'pbd1.studio-mac.k7Hq-SECRET-Zx2Q',
-          ),
-        );
-      }
+      api.desktop.hostSnapshot = const DesktopHostSnapshot(
+        host: DesktopHostStatus(
+          controlAllowed: true,
+          service: 'desktop:studio-mac',
+          invitation: 'pbd1.studio-mac.k7Hq-SECRET-Zx2Q',
+        ),
+      );
       api.desktop.computerUse
         ..supportAll()
         ..hostEnabled = true
@@ -745,7 +743,7 @@ void main() {
           vault: previewComputers(),
         );
         await openPlanet(tester, 'agents');
-        await tester.ensureVisible(find.byKey(const Key('agents-test-c2')));
+        await tester.tap(find.byKey(const Key('agents-more-c2')));
         await settle(tester);
         await tester.tap(find.byKey(const Key('agents-test-c2')));
         await settle(tester);
@@ -768,23 +766,6 @@ void main() {
       await tester.tap(find.byKey(const Key('agents-connect')));
       await settle(tester);
       await _capture(tester, 'remote_agents_connect');
-      await finish(tester);
-    });
-
-    _preview('remote agents blocked', (tester) async {
-      await pumpApp(
-        tester,
-        agentsApi(shared: false),
-        page: AppPage.remote,
-        size: const Size(1100, 1900),
-        vault: previewComputers(),
-      );
-      await openPlanet(tester, 'agents');
-      await tester.ensureVisible(find.byKey(const Key('agents-host-more')));
-      await settle(tester);
-      await tester.tap(find.byKey(const Key('agents-host-more')));
-      await settle(tester);
-      await _capture(tester, 'remote_agents_blocked');
       await finish(tester);
     });
   });

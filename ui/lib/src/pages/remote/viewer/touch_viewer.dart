@@ -243,7 +243,9 @@ class _TouchViewerState extends State<TouchViewer> {
     onMaxFps: (fps) => (widget.onMaxFps ?? _desktop.setMaxFps)(fps),
     onExchange: () {
       _input.releaseAll();
-      unawaited(showExchange(context, _desktop.viewerExchange));
+      unawaited(
+        showExchange(context, _desktop.viewerExchange, name: widget.title),
+      );
     },
     onTypeText: _textInput.show,
     onBack: () => widget.onBack(),

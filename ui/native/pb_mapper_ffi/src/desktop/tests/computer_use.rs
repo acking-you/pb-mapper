@@ -232,7 +232,8 @@ fn computer_use_serves_beside_the_apps_host_while_it_allows_control() {
     let enabled = call_json(
         handle,
         json!({
-            "op":"exchange_enable","directory":root.path(),"ssh":false
+            "op":"exchange_enable","directory":root.path(),"ssh":false,
+            "clipboard":true
         }),
     );
     let session = enabled["data"]["snapshot"]["session"].as_str().unwrap();

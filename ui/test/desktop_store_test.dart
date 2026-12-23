@@ -2,7 +2,9 @@ import 'dart:ui' show AppLifecycleState;
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pb_mapper_ui/src/common/secret_clipboard.dart';
 import 'package:pb_mapper_ui/src/ffi/android_clipboard.dart';
+import 'package:pb_mapper_ui/src/ffi/mac_pasteboard.dart';
 import 'package:pb_mapper_ui/src/ffi/desktop_api.dart';
 import 'package:pb_mapper_ui/src/state/desktop_store.dart';
 import 'package:pb_mapper_ui/src/state/exchange_store.dart';
@@ -99,6 +101,33 @@ void main() {
   );
 
   testWidgets(
+    'a viewer that may control joins what its host shares, also when the host '
+    'opens it later, and leaves with the session',
+    (tester) async {
+      final api = FakeDesktopApi();
+      final store = DesktopStore(api);
+      final viewer = store.demand(DesktopDemand.viewer);
+      await store.connect(
+        const DesktopTarget(invitation: 'pbd1.test', name: 'Desk'),
+      );
+      api.viewerStatusValue = liveStatus();
+      for (var second = 0; second < 60; second++) {
+        await tester.pump(const Duration(seconds: 1));
+      }
+      expect(api.ops, contains('exchange_snapshot'));
+      expect(store.viewerExchange.active, isFalse);
+      api.viewerExchange = FakeDesktopApi.exchange(ssh: true);
+      await tester.pump(const Duration(seconds: 30));
+      expect(store.viewerExchange.active, isTrue);
+      expect(store.viewerExchange.ssh, isTrue);
+      await store.disconnect();
+      expect(store.viewerExchange.active, isFalse);
+      viewer.dispose();
+      store.dispose();
+    },
+  );
+
+  testWidgets(
     'Android receives in the background without reading and only sends from the current shortcut',
     (tester) async {
       final api = _ClipboardHost();
@@ -109,6 +138,8 @@ void main() {
       )..others = [];
       final messenger = tester.binding.defaultBinaryMessenger;
       const channel = AndroidClipboard.channel;
+      // No Mac tells how often its pasteboard changed.
+      messenger.setMockMethodCallHandler(MacPasteboard.channel, (_) => null);
       var binding = 0;
       var text = 'already on phone';
       var reads = 0;
@@ -169,6 +200,7 @@ void main() {
         );
         messenger.setMockMethodCallHandler(SystemChannels.platform, null);
         messenger.setMockMethodCallHandler(channel, null);
+        messenger.setMockMethodCallHandler(MacPasteboard.channel, null);
       }
     },
   );
@@ -181,6 +213,7 @@ void main() {
       final sharing = store.viewerExchange;
       final messenger = tester.binding.defaultBinaryMessenger;
       var clipboard = 'previous text';
+      messenger.setMockMethodCallHandler(MacPasteboard.channel, (_) => null);
       messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
         if (call.method == 'Clipboard.getData') return {'text': clipboard};
         if (call.method == 'Clipboard.setData') {
@@ -193,6 +226,12 @@ void main() {
         await sharing.startAuto();
         await sharing.refresh();
         expect(api.sent, isEmpty);
+        // Chosen while controlling another device, it opens nothing of this
+        // device's own share.
+        await sharing.setClipboard(false);
+        await sharing.setClipboard(true);
+        expect(sharing.automatic, isTrue);
+        expect(store.sharing.clipboard, isFalse);
         clipboard = ' 004260 ';
         await sharing.refresh();
         expect(api.sent, [' 004260 ']);
@@ -201,6 +240,37 @@ void main() {
         expect(clipboard, 'from the other end');
         await sharing.refresh();
         expect(api.sent, hasLength(1));
+        // The other device's owner takes no clipboard text: what is copied
+        // meanwhile stays here, also once they take it again.
+        api.takes = false;
+        clipboard = 'a password';
+        await sharing.refresh();
+        expect(sharing.automatic, isFalse);
+        api.takes = true;
+        await sharing.refresh();
+        expect(sharing.automatic, isTrue);
+        await sharing.refresh();
+        expect(api.sent, hasLength(1));
+        // An invitation this app copied may open more than those in the
+        // share were let to: it is left out, and the next copy is not.
+        await SecretClipboard.copy('pbd1.owner');
+        expect(clipboard, 'pbd1.owner');
+        await sharing.refresh();
+        expect(api.sent, hasLength(1));
+        clipboard = 'copied after it';
+        await sharing.refresh();
+        expect(api.sent.removeLast(), 'copied after it');
+        // This device's own share, with nobody viewing: a copy is not left
+        // in the exchange for whoever joins later.
+        final own = ExchangeStore(api, host: true, idle: () => true)
+          ..others = [];
+        await own.enter();
+        await own.startAuto();
+        clipboard = 'a password';
+        await own.refresh();
+        expect(own.automatic, isTrue);
+        expect(api.sent, hasLength(1));
+        own.dispose();
         sharing.reset();
         clipboard = 'after disconnect';
         await sharing.refresh();
@@ -208,6 +278,7 @@ void main() {
       } finally {
         store.dispose();
         messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+        messenger.setMockMethodCallHandler(MacPasteboard.channel, null);
       }
     },
   );
@@ -302,6 +373,7 @@ void main() {
 class _ClipboardHost extends FakeDesktopApi {
   final sent = <String>[];
   int seq = 1;
+  bool takes = true;
   String? current;
   void publish(String value) {
     current = value;
@@ -320,6 +392,7 @@ class _ClipboardHost extends FakeDesktopApi {
       return {'seq': seq};
     }
     return {
+      'takes_clipboard': takes && arguments['since'] != null,
       'snapshot': arguments['since'] == seq
           ? null
           : <String, dynamic>{

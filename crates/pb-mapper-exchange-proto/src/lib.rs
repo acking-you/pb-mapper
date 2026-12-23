@@ -225,8 +225,9 @@ pub enum Response {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Record<T, S = String> {
-    /// Requests pin the target room. On a Snapshot, echoing its ID also
-    /// advertises support for the session-bound SshInfo query on this pipe.
+    /// Requests pin the target room. Echoing its ID answers a full List with
+    /// support for the session-bound SshInfo query on this pipe, and an
+    /// incremental one with the owner taking clipboard text from this end.
     /// A v1 reader already accepts and ignores the echo. A v1 writer omits it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session: Option<S>,

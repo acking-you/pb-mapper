@@ -15,6 +15,7 @@ import 'remote_viewport.dart';
 import 'touch_gestures.dart';
 import 'viewer_menus.dart';
 import '../exchange_panel.dart';
+import '../exchange_ssh.dart';
 import 'viewer_overlays.dart';
 import 'viewer_stage.dart';
 import 'viewer_title_bar.dart';
@@ -253,9 +254,16 @@ class _DesktopViewerState extends State<DesktopViewer> with WindowListener {
     if (text != null && text.isNotEmpty) _input.typeText(text);
   }
 
-  void _sharing({bool ssh = false}) {
+  void _sharing() {
     _input.releaseAll();
-    unawaited(showExchange(context, _desktop.viewerExchange, ssh: ssh));
+    unawaited(
+      showExchange(context, _desktop.viewerExchange, name: widget.title),
+    );
+  }
+
+  void _ssh() {
+    _input.releaseAll();
+    unawaited(showSsh(context, _desktop.viewerExchange, widget.title));
   }
 
   ViewerActions _buildActions() => ViewerActions(
@@ -270,7 +278,7 @@ class _DesktopViewerState extends State<DesktopViewer> with WindowListener {
         (widget.onDisplayMode ?? _desktop.setDisplayMode)(target),
     onMaxFps: (fps) => (widget.onMaxFps ?? _desktop.setMaxFps)(fps),
     onExchange: _sharing,
-    onSsh: () => _sharing(ssh: true),
+    onSsh: _ssh,
     onTypeText: () => unawaited(_typeText()),
     onBack: widget.onBack == null ? null : () => widget.onBack?.call(),
     onReconnect: () => (widget.onReconnect ?? _reconnect)(),

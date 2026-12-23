@@ -6,7 +6,9 @@
 use std::io;
 use std::net::SocketAddr;
 
-use tokio::net::{TcpListener, TcpSocket};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
+
+use crate::timeout::RetryBackoff;
 
 /// How many connections a listener's accept queue holds: those the kernel
 /// has completed that are not yet accepted. A connect tunnel's local
@@ -53,6 +55,23 @@ pub fn bind(addr: SocketAddr) -> io::Result<TcpListener> {
     let socket = socket(addr)?;
     socket.bind(addr)?;
     socket.listen(ACCEPT_BACKLOG)
+}
+
+/// The next connection, however many cannot be taken first: a shortage of
+/// file descriptors is waited out, so it never ends a listener whose other
+/// connections still work. Dropping the wait loses no connection.
+pub async fn accept(listener: &TcpListener) -> TcpStream {
+    let mut backoff = RetryBackoff::default();
+    loop {
+        match listener.accept().await {
+            Ok((stream, _)) => return stream,
+            Err(error) if error.kind() == io::ErrorKind::ConnectionAborted => {}
+            Err(error) => {
+                tracing::warn!(%error, "cannot accept a connection; trying again");
+                tokio::time::sleep(backoff.next_delay()).await;
+            }
+        }
+    }
 }
 
 /// Listen as [`bind`] does on the first address `addrs` resolves to that

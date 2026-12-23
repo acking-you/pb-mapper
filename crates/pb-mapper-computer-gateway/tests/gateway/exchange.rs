@@ -49,7 +49,7 @@ async fn exchange_crosses_both_authenticated_channels_until_control_is_revoked()
     let dir = TempPath::new("exchange");
     std::fs::create_dir(&dir).unwrap();
     let room = machine.desktop.enable_exchange(&dir, false).unwrap();
-    let host = Endpoint::Host(room);
+    let host = Endpoint::Host(room.clone());
     host.publish(false, "ready").await.unwrap();
     let clipboard = tool("share_clipboard", json!({"text":"test 文本"})).await;
     assert_eq!(clipboard["ok"], true, "{clipboard}");
@@ -58,12 +58,37 @@ async fn exchange_crosses_both_authenticated_channels_until_control_is_revoked()
     assert_eq!(snap.messages[0].text, "ready");
     assert_eq!(snap.clipboard.unwrap().text, "test 文本");
     assert!(viewer.open_ssh().await.is_err());
-    // The host withheld SSH, so even an authenticated agent gets no
-    // account hint, profile or local route.
-    for name in ["ssh_profile", "open_ssh"] {
-        let denied = tool(name, json!({"exchange_session":snap.session})).await;
-        assert_eq!(denied["error"]["kind"], "disabled", "{denied}");
+    // While the host withholds SSH, from the start or later in the same
+    // exchange, even an authenticated agent gets no account hint, profile
+    // or local route.
+    for offered in [false, true] {
+        room.allow_ssh(offered);
+        let pin = json!({"exchange_session":snap.session});
+        assert_eq!(tool("ssh_profile", pin.clone()).await["ok"], offered);
+        room.allow_ssh(false);
+        for name in ["ssh_profile", "open_ssh"] {
+            let denied = tool(name, pin.clone()).await;
+            assert_eq!(denied["error"]["kind"], "disabled", "{denied}");
+        }
     }
+
+    // Nor does it take anyone's clipboard text once its owner withheld
+    // that: what was shared is gone, each viewer is told before it sends
+    // more, and files and messages stay.
+    let current = async || viewer.snapshot(Some(0)).await.unwrap().unwrap();
+    current().await;
+    assert!(viewer.takes_clipboard());
+    room.allow_clipboard(false);
+    assert!(current().await.clipboard.is_none());
+    assert!(!viewer.takes_clipboard());
+    assert!(viewer.publish(true, "a password").await.is_err());
+    let denied = tool("share_clipboard", json!({"text":"a password"})).await;
+    assert_eq!(denied["error"]["kind"], "disabled", "{denied}");
+    let left = current().await;
+    assert!(left.clipboard.is_none() && left.messages.len() == 1);
+    room.allow_clipboard(true);
+    current().await;
+    assert!(viewer.takes_clipboard());
 
     let first = vec![0xab; MAX_CHUNK];
     let begin = tool(

@@ -1,7 +1,7 @@
 //! Expose one already running SSH service. The protocol has no address or
 //! port argument. End-to-end SSH authentication is still the user's.
 use super::*;
-use pb_mapper_core::timeout::RetryBackoff;
+use pb_mapper_core::listener::accept;
 use ring::digest::{SHA256, digest};
 use std::{net::Ipv4Addr, num::NonZeroU16, sync::Weak};
 use tokio::{
@@ -30,6 +30,8 @@ pub struct Tunnel {
 /// streams and ordinary exchange requests. Idle mappings never dial sshd.
 pub(super) struct Access {
     pub login: parking_lot::RwLock<Option<String>>,
+    /// The owner withheld SSH again: every stream and watch of it ends.
+    pub cancel: CancellationToken,
     streams: Semaphore,
     observers: Semaphore,
 }
@@ -38,6 +40,7 @@ impl Access {
     pub(super) fn new() -> Self {
         Self {
             login: Default::default(),
+            cancel: CancellationToken::new(),
             streams: Semaphore::new(MAX_STREAMS),
             observers: Semaphore::new(8),
         }
@@ -84,37 +87,48 @@ impl Access {
 }
 
 /// A controller, its selected exchange and the full peer certificate pin.
-/// Neither a local port nor a ProxyCommand keeps the controller alive.
-pub struct SshRoute<C: Connector> {
+/// A local port does not keep the controller alive.
+struct Route<C: Connector> {
     peer: Weak<Peer<C>>,
     session: Arc<str>,
     fingerprint: String,
 }
 
-impl<C: Connector> SshRoute<C> {
-    pub fn fingerprint(&self) -> &str {
-        &self.fingerprint
-    }
-
-    pub fn controller_alive(&self) -> bool {
-        self.peer
-            .upgrade()
-            .is_some_and(|peer| !peer.cancel.is_cancelled())
-    }
-
+impl<C: Connector> Route<C> {
     fn target(&self) -> Result<Endpoint<C>> {
         let peer = self.peer.upgrade().ok_or(Refusal::Disabled)?;
         Ok(Endpoint::Scoped(peer, self.session.clone()))
     }
 
-    /// A route is a pin only. Every client needs fresh admission.
-    pub async fn connect(&self) -> Result<SshStream> {
-        self.target()?.ssh_stream(&self.fingerprint).await
+    /// Join `local` to the remote SSH service. A route is only a pin, so
+    /// each client is freshly admitted, and never retargeted to a
+    /// replacement machine or a newly enabled exchange. The admitted TLS
+    /// stream observes cancellation for as long as it is bridged.
+    async fn bridge(&self, local: &mut TcpStream) -> Result<()> {
+        let peer = self.peer.upgrade().ok_or(Refusal::Disabled)?;
+        let cancel = peer.cancel.clone();
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err(Refusal::Disabled.into()),
+            result = async {
+                let mut pipe = peer.open().await?;
+                // From here on only the stream's own end keeps it.
+                drop(peer);
+                if pipe.fingerprint()? != self.fingerprint {
+                    return Err(Refusal::IdentityChanged.into());
+                }
+                pipe.channel
+                    .upgrade_ssh(Some(self.session.as_ref()))
+                    .await?;
+                copy_bidirectional(local, &mut pipe.channel.stream).await?;
+                Ok(())
+            } => result,
+        }
     }
 }
 
 pub(super) struct Mapping<C: Connector> {
-    route: Arc<SshRoute<C>>,
+    route: Arc<Route<C>>,
     local: LocalPort,
 }
 
@@ -184,19 +198,6 @@ impl LocalPort {
     }
 }
 
-// A temporary shortage of file descriptors must not terminate working
-// SSH sessions. The caller can cancel the wait on rebind or revocation.
-async fn accept(listener: &TcpListener) -> TcpStream {
-    let mut backoff = RetryBackoff::default();
-    loop {
-        match listener.accept().await {
-            Ok((stream, _)) => return stream,
-            Err(e) if e.kind() == io::ErrorKind::ConnectionAborted => continue,
-            Err(_) => tokio::time::sleep(backoff.next_delay()).await,
-        }
-    }
-}
-
 /// One accept loop for this sharing session. Changing the listening port
 /// does not drop established streams. Losing the grant drops them all.
 async fn serve<F, T>(
@@ -239,7 +240,7 @@ enum Watch {
 }
 
 impl Watch {
-    async fn ended<C: Connector>(self, route: Arc<SshRoute<C>>) {
+    async fn ended<C: Connector>(self, route: Arc<Route<C>>) {
         match self {
             Self::Attached(mut pipe) => {
                 let stream = &mut pipe.channel.stream;
@@ -402,26 +403,6 @@ impl<C: Connector> Peer<C> {
     }
 }
 
-/// The admitted TLS stream still owns the underlying connection and
-/// observes cancellation even after a local CLI has taken over the pipe.
-pub struct SshStream {
-    pipe: Pipe,
-    cancel: CancellationToken,
-}
-
-impl SshStream {
-    pub async fn bridge<S: AsyncRead + AsyncWrite + Unpin>(mut self, local: &mut S) -> Result<()> {
-        tokio::select! {
-            biased;
-            () = self.cancel.cancelled() => Err(Refusal::Disabled.into()),
-            result = copy_bidirectional(local, &mut self.pipe.channel.stream) => {
-                result?;
-                Ok(())
-            }
-        }
-    }
-}
-
 impl<C: Connector> Endpoint<C> {
     fn remote(&self) -> Result<(&Arc<Peer<C>>, Option<&str>)> {
         match self {
@@ -435,20 +416,6 @@ impl<C: Connector> Endpoint<C> {
     pub async fn ssh_profile(&self) -> Result<SshProfile> {
         let (peer, session) = self.remote()?;
         Ok(peer.inspect(session, Inspection::Profile).await?.0)
-    }
-
-    /// Name the machine and sharing session to check on every future dial.
-    /// A listener and a ProxyCommand use exactly the same route checks.
-    pub fn ssh_route(&self, profile: &SshProfile) -> Result<Arc<SshRoute<C>>> {
-        let (peer, pin) = self.remote()?;
-        if pin.is_some_and(|id| id != profile.session) {
-            return Err(Refusal::Conflict.into());
-        }
-        Ok(Arc::new(SshRoute {
-            peer: Arc::downgrade(peer),
-            session: profile.session.as_str().into(),
-            fingerprint: profile.fingerprint.clone(),
-        }))
     }
 
     /// Nonblocking local observation for a UI sharing its controller with
@@ -509,7 +476,12 @@ impl<C: Connector> Endpoint<C> {
         if peer.cancel.is_cancelled() {
             return Err(Refusal::Disabled.into());
         }
-        let route = self.ssh_route(&profile)?;
+        // The machine and sharing session to check on every future dial.
+        let route = Arc::new(Route {
+            peer: Arc::downgrade(peer),
+            session: profile.session.as_str().into(),
+            fingerprint: profile.fingerprint.clone(),
+        });
         let observed = watch.ended(route.clone());
         let cancel = peer.cancel.clone();
         let ended = async move {
@@ -522,34 +494,12 @@ impl<C: Connector> Endpoint<C> {
         let local = LocalPort::start(listener, ended, move |mut local| {
             let route = target.clone();
             async move {
-                if let Ok(remote) = route.connect().await {
-                    let _ = remote.bridge(&mut local).await;
-                }
+                let _ = route.bridge(&mut local).await;
             }
         })?;
         let tunnel = local.tunnel();
         *current = Some(Box::new(Mapping { route, local }));
         Ok((tunnel, profile))
-    }
-
-    /// Each invocation must be freshly admitted. Never retarget an old
-    /// command to a replacement machine or a newly enabled exchange.
-    pub async fn ssh_stream(&self, fingerprint: &str) -> Result<SshStream> {
-        let Self::Scoped(peer, session) = self else {
-            return Err(Refusal::Invalid.into());
-        };
-        tokio::select! {
-            biased;
-            () = peer.cancel.cancelled() => Err(Refusal::Disabled.into()),
-            result = async {
-                let mut pipe = peer.open().await?;
-                if pipe.fingerprint()? != fingerprint {
-                    return Err(Refusal::IdentityChanged.into());
-                }
-                pipe.channel.upgrade_ssh(Some(session)).await?;
-                Ok(SshStream { pipe, cancel: peer.cancel.clone() })
-            } => result,
-        }
     }
 }
 

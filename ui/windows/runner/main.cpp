@@ -42,28 +42,14 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     }
   }
 
-  auto command_line_arguments = GetCommandLineArguments();
-  // OpenSSH owns the redirected handles. Avoid starting the window and
-  // loading plugins for a binary stream.
-  if (!command_line_arguments.empty() && command_line_arguments.front() == "ssh-proxy") {
-    using Entry = int (*)(int, const char* const*);
-    auto library = ::LoadLibraryExW(L"pb_mapper_ffi.dll", nullptr,
-        LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
-    auto entry = library ? reinterpret_cast<Entry>(::GetProcAddress(library, "pb_mapper_cli_main")) : nullptr;
-    if (!entry) {
-      std::fputs("Cannot load the pb-mapper SSH proxy.\n", stderr);
-      return EXIT_FAILURE;
-    }
-    std::vector<const char*> args;
-    for (const auto& arg : command_line_arguments) args.push_back(arg.c_str());
-    return entry(static_cast<int>(args.size()), args.data());
-  }
-
   // Initialize COM, so that it is available for use in the library and/or
   // plugins.
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
   flutter::DartProject project(L"data");
+
+  std::vector<std::string> command_line_arguments =
+      GetCommandLineArguments();
 
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 

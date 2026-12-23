@@ -1,9 +1,9 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../../common/app_toast.dart';
 import '../../common/l10n_extension.dart';
+import '../../common/secret_clipboard.dart';
 import '../../state/desktop_store.dart';
 import '../../theme/app_icons.dart';
 import '../../widgets/surfaces.dart';
@@ -40,7 +40,7 @@ Future<void> copyRoleGrant(
     return;
   }
   try {
-    await Clipboard.setData(ClipboardData(text: grant.invitation));
+    await SecretClipboard.copy(grant.invitation);
   } catch (_) {
     if (context.mounted) {
       showToast(context, l10n.operatorClipboardFailed, kind: ToastKind.error);
@@ -56,20 +56,12 @@ Future<void> copyRoleGrant(
   );
 }
 
-class OperatorSettingsButton extends StatelessWidget {
-  const OperatorSettingsButton({super.key, required this.desktop});
-  final DesktopStore desktop;
-
-  @override
-  Widget build(BuildContext context) => OutlinedButton.icon(
-    onPressed: () => showDialog<void>(
+/// Who may operate this device at once, and who does now.
+Future<void> showOperatorSettings(BuildContext context, DesktopStore desktop) =>
+    showDialog<void>(
       context: context,
       builder: (_) => _Settings(desktop: desktop),
-    ),
-    icon: const Icon(AppIcons.control, size: 16),
-    label: Text(context.l10n.operatorSettings),
-  );
-}
+    );
 
 class _Settings extends StatefulWidget {
   const _Settings({required this.desktop});
@@ -168,7 +160,6 @@ class _SettingsState extends State<_Settings> {
     final live = _live;
     final limits = _draft ?? live?.limits;
     return AlertDialog(
-      backgroundColor: Theme.of(context).colorScheme.surface.withAlpha(255),
       scrollable: true,
       insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
       title: Row(

@@ -3294,7 +3294,6 @@ dependencies = [
  "pb-mapper-desktop-transport",
  "pb-mapper-desktop-viewer",
  "pb-mapper-exchange",
- "pb-mapper-ssh",
  "pb-mapper-testkit",
  "quinn-plus",
  "serde",
@@ -3983,10 +3982,8 @@ dependencies = [
 name = "pb-mapper-ssh"
 version = "0.22.2"
 dependencies = [
- "parking_lot",
  "pb-mapper-exchange",
  "serde",
- "shlex",
 ]
 
 [[package]]

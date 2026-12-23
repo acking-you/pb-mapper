@@ -254,7 +254,7 @@ pub(crate) async fn run(args: ServeArgs) -> Outcome {
     println!("{invitation}");
     eprintln!("On the agent's machine: PB_MAPPER_COMPUTER_INVITATION=<it> pb-mapper-computer mcp");
     if args.forward.contains(&22) {
-        eprintln!("ssh: ssh -o ProxyCommand='pb-mapper-computer proxy --port 22' <user>@{name}");
+        eprintln!("ssh: pb-mapper-computer forward, then the ssh command it prints");
     }
 
     tokio::signal::ctrl_c().await?;

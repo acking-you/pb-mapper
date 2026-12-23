@@ -15,6 +15,7 @@ import '../ffi/display_refresh.dart';
 import '../ffi/phone_channel.dart';
 import 'desktop_input.dart';
 import 'exchange_store.dart';
+import 'sharing_prefs.dart';
 
 export '../ffi/desktop_api.dart'
     show DesktopCallException, DesktopInvitationFormat, DesktopInvitationInfo;
@@ -303,37 +304,121 @@ class DesktopStore {
     DisplayRefresh? displayRefresh,
     this.phone = const PhoneChannel(),
     Future<void> Function()? unlockVault,
-  }) : _textures = textures ?? createDesktopVideoTexture,
+    SharingPrefs? sharing,
+  }) : sharing = sharing ?? SharingPrefs(persist: false),
+       _textures = textures ?? createDesktopVideoTexture,
        _now = now ?? DateTime.now,
        _onRestartReady = onRestartReady,
        _unlockVault = unlockVault,
        _displayRefresh = displayRefresh ?? DisplayRefresh.platform() {
     final clipboard = Platform.isAndroid ? AndroidClipboard() : null;
-    hostExchange = ExchangeStore(_api, host: true, android: clipboard);
-    viewerExchange = ExchangeStore(_api, host: false, android: clipboard);
+    hostExchange = ExchangeStore(
+      _api,
+      host: true,
+      android: clipboard,
+      prefs: this.sharing,
+      // An agent on its own invitation is no viewer: it waits a little, and
+      // is sent nothing by itself.
+      idle: () => _hostView.value.viewers.isEmpty,
+    );
+    viewerExchange = ExchangeStore(
+      _api,
+      host: false,
+      android: clipboard,
+      prefs: this.sharing,
+    );
     agentExchange = ExchangeStore(_api, host: false, android: clipboard);
     hostExchange.others = [viewerExchange, agentExchange];
     viewerExchange.others = [hostExchange, agentExchange];
     agentExchange.others = [hostExchange, viewerExchange];
-    _hostView.addListener(() {
-      final v = _hostView.value;
-      if (hostExchange.active &&
-          (!v.sharing || !v.controlAllowed || v.background)) {
-        hostExchange.reset();
-      }
-    });
-    _session.addListener(() {
-      final v = _session.value;
-      if (viewerExchange.active && (!v.connected || !v.controlAllowed)) {
-        viewerExchange.reset();
-      }
-    });
+    this.sharing.addListener(_onSharingPrefs);
+    _hostView.addListener(_followShare);
+    // A host started again (another display, another name) ends its
+    // exchange: the next one follows.
+    hostExchange.addListener(_followShare);
+    _session.addListener(_followSession);
     _geometry.addListener(_publishCursor);
     _hostChanges = _api.hostChanges.listen((_) => _onHostChanged());
   }
 
   final DesktopApiClient _api;
+
+  /// What goes with this device's shared screen, as its owner chose.
+  final SharingPrefs sharing;
   late final ExchangeStore hostExchange, viewerExchange, agentExchange;
+  Timer? _exchangeRetry;
+  int _exchangeFailures = 0;
+  bool _viewerJoined = false;
+
+  void _onSharingPrefs() {
+    hostExchange.followPrefs();
+    viewerExchange.followPrefs();
+    _exchangeRetry?.cancel();
+    _exchangeRetry = null;
+    _exchangeFailures = 0;
+    _followShare();
+  }
+
+  /// Keeps the host's exchange as the share and the owner's choice have it:
+  /// open while this app shares the screen with control allowed, and
+  /// offering SSH and taking the clipboard or not. The background service
+  /// carries none.
+  void _followShare() {
+    if (_disposed) return;
+    final v = _hostView.value;
+    if (!v.sharing || !v.controlAllowed || v.background) {
+      _exchangeRetry?.cancel();
+      _exchangeRetry = null;
+      _exchangeFailures = 0;
+      if (hostExchange.active) hostExchange.reset();
+      return;
+    }
+    if (!sharing.files) {
+      if (hostExchange.active) {
+        unawaited(hostExchange.disable().catchError((Object _) {}));
+      }
+      return;
+    }
+    if (hostExchange.enabling || _exchangeRetry != null) return;
+    // A phone serves no SSH.
+    final ssh = sharing.ssh && !v.phone;
+    final clipboard = sharing.clipboard;
+    if (hostExchange.active &&
+        hostExchange.offers(ssh: ssh, clipboard: clipboard)) {
+      return;
+    }
+    unawaited(_openExchange(ssh: ssh, clipboard: clipboard));
+  }
+
+  Future<void> _openExchange({
+    required bool ssh,
+    required bool clipboard,
+  }) async {
+    if (await hostExchange.enable(ssh: ssh, clipboard: clipboard)) {
+      _exchangeFailures = 0;
+      // What was chosen while it opened.
+      _followShare();
+      return;
+    }
+    if (_disposed || _exchangeRetry != null) return;
+    final wait = Duration(seconds: 5 << _exchangeFailures.clamp(0, 4));
+    _exchangeFailures++;
+    _exchangeRetry = Timer(wait, () {
+      _exchangeRetry = null;
+      _followShare();
+    });
+  }
+
+  /// A viewer that may control joins what the host shares, and leaves it
+  /// with the session.
+  void _followSession() {
+    final v = _session.value;
+    final may = v.connected && v.controlAllowed;
+    if (may == _viewerJoined) return;
+    _viewerJoined = may;
+    may ? viewerExchange.join() : viewerExchange.reset();
+  }
+
   final DesktopTextureFactory _textures;
   final DisplayRefresh _displayRefresh;
   final DateTime Function() _now;
@@ -3458,6 +3543,8 @@ class DesktopStore {
   void dispose() {
     if (_disposed) return;
     _cancelHostResume();
+    _exchangeRetry?.cancel();
+    sharing.removeListener(_onSharingPrefs);
     hostExchange.dispose();
     viewerExchange.dispose();
     agentExchange.dispose();

@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import 'package:pb_mapper_ui/src/common/secret_clipboard.dart';
 import 'package:pb_mapper_ui/src/theme/app_icons.dart';
 import 'package:pb_mapper_ui/src/theme/app_theme.dart';
 import 'package:pb_mapper_ui/src/theme/glass.dart';
@@ -45,13 +45,14 @@ void showToast(
 }
 
 /// Copies [value], a secret or an address, and says so with [message],
-/// without showing it again in the toast as `copyText` would.
+/// without showing it again in the toast as `copyText` would. Clipboard
+/// sync leaves it on this device.
 Future<void> copySecret(
   BuildContext context,
   String value,
   String message,
 ) async {
-  await Clipboard.setData(ClipboardData(text: value));
+  await SecretClipboard.copy(value);
   if (!context.mounted) return;
   showToast(context, message, kind: ToastKind.success);
 }

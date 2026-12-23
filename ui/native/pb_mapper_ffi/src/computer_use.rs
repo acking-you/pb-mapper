@@ -39,7 +39,7 @@
 use crate::error::CtlError;
 use crate::handle::PbMapperHandle;
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
-use pb_mapper::desktop::exchange::Endpoint;
+use pb_mapper::desktop::exchange::{Connector, Endpoint};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -163,16 +163,6 @@ enum Request {
     },
 }
 
-#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
-impl ComputerUse {
-    pub(crate) fn attach_ssh_proxy(
-        &self,
-        proxy: std::sync::Arc<pb_mapper_computer_gateway::AgentProxy>,
-    ) {
-        self.fleet.attach_ssh_proxy(proxy);
-    }
-}
-
 /// Open the same peer an agent tool uses, with the local workbench's
 /// identity. Keep picker paths inside the desktop API. A standing transfer
 /// never discovers a replacement driver when its device disappears.
@@ -181,7 +171,7 @@ pub(crate) async fn sharing_endpoint(
     handle: &PbMapperHandle,
     id: &str,
     opening: bool,
-) -> Result<Endpoint<pb_mapper_computer_gateway::AgentConnector>, CtlError> {
+) -> Result<Endpoint<impl Connector + use<>>, CtlError> {
     let fleet = &handle.computer_use.fleet;
     let driver = if opening {
         computers::sync_relay(handle).await;

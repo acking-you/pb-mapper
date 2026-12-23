@@ -138,11 +138,11 @@ class _WorkbenchState extends State<_Workbench> {
     }
   }
 
-  void _sharing({bool ssh = false}) {
+  void _sharing() {
     final sharing = widget.sharing;
     if (sharing.open) return;
     sharing.selectComputer(id, widget.computer.name);
-    unawaited(showExchange(context, sharing, ssh: ssh));
+    unawaited(showExchange(context, sharing));
   }
 
   Future<void> _stop() async {
@@ -264,7 +264,6 @@ class _WorkbenchState extends State<_Workbench> {
           (e) => e['name'] == 'run_steps' && e['outcome'] == 'running',
         );
     return Dialog(
-      backgroundColor: scheme.surface.withAlpha(255),
       insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 18),
       child: SizedBox(
         width: 1080,
@@ -289,22 +288,9 @@ class _WorkbenchState extends State<_Workbench> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           ),
-                          SelectableText(
-                            id,
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                            ),
-                            maxLines: 1,
-                          ),
                         ],
                       ),
                     ),
-                    if (size.width >= 600)
-                      TextButton.icon(
-                        onPressed: () => _sharing(ssh: true),
-                        icon: const Icon(AppIcons.key, size: 16),
-                        label: const Text('SSH'),
-                      ),
                     if (size.width >= 780)
                       OutlinedButton.icon(
                         onPressed: _sharing,

@@ -80,12 +80,15 @@ void main() {
     await pumpApp(tester, api, page: AppPage.remote, size: _tall);
     await openPlanet(tester, 'agents');
     expect(_key('agents-section'), findsOneWidget);
-    expect(_key('agents-connect'), findsNothing);
 
-    await _tap(tester, 'agents-access-switch');
+    // One button: the endpoint on, and what to paste into the agent.
+    await _tap(tester, 'agents-connect');
     expect(api.desktop.argsOf('computer_use_set_gateway'), [
       {'enabled': true},
     ]);
+    expect(_key('agents-connect-panel'), findsOneWidget);
+    await _tap(tester, 'agents-connect-close');
+    await _tap(tester, 'agents-access-more');
     expect(_text(tester, _key('agents-mcp-url')), 'http://127.0.0.1:47391/mcp');
     expect(_text(tester, _key('agents-rest-url')), 'http://127.0.0.1:47391/v1');
     final first = api.desktop.computerUse.token;
@@ -114,6 +117,7 @@ void main() {
       'claude mcp add --transport http --scope user pb-mapper $mcp '
       '--header "Authorization: Bearer $token"',
     );
+    await _tap(tester, 'agents-way-mcp');
     await _tap(tester, 'agents-snippet-mcp-copy');
     expect((jsonDecode(copied.last) as Map)['mcpServers'], {
       'pb-mapper': {
@@ -122,132 +126,13 @@ void main() {
         'headers': {'Authorization': 'Bearer $token'},
       },
     });
+    await _tap(tester, 'agents-way-rest');
     await _tap(tester, 'agents-snippet-rest-copy');
     expect(copied.last, contains('http://127.0.0.1:47391/v1/computers'));
     expect(copied.last, contains('Bearer $token'));
     // Shown only on request.
     await _tap(tester, 'agents-snippets-reveal');
     expect(_text(tester, _key('agents-snippet-rest-text')), contains(token));
-    await finish(tester);
-  });
-
-  testWidgets('agents wait for this computer to be shared with control, and '
-      'the card offers what lets them in', (tester) async {
-    // Not shared: this app shares the desktop itself, with control.
-    var api = FakePbMapperApi();
-    api.desktop.computerUse
-      ..supportAll()
-      ..hostEnabled = true;
-    final copied = _clipboard(tester);
-    await pumpApp(tester, api, page: AppPage.remote, size: _tall);
-    await openPlanet(tester, 'agents');
-    Finder within(String key, String text) =>
-        find.descendant(of: _key(key), matching: find.textContaining(text));
-    expect(within('agents-host-blocked', "isn't shared"), findsOneWidget);
-    expect(within('agents-host-state', 'Waiting'), findsOneWidget);
-    // A share that fails says so where it was asked, and stays to be tried.
-    api.desktop.failNext('host_start', 'TIMEOUT');
-    await _tap(tester, 'agents-share');
-    expect(find.text("Couldn't share this computer"), findsOneWidget);
-    expect(_key('agents-host-blocked'), findsOneWidget);
-    await _tap(tester, 'agents-share');
-    final start = api.desktop.argsOf('host_start').last;
-    expect(start['background'], isFalse);
-    expect(start['allow_control'], isTrue);
-    expect(_key('agents-host-blocked'), findsNothing);
-    expect(within('agents-host-state', 'On'), findsOneWidget);
-    // Its invitation is never shown whole; Copy takes all of it.
-    expect(_text(tester, _key('agents-host-invite')), startsWith('pbc1·'));
-    expect(find.textContaining('SECRET-AGENT-TOKEN'), findsNothing);
-    await _tap(tester, 'agents-host-copy');
-    expect(copied.last, startsWith('pbc1.'));
-    expect(copied.last, contains('SECRET-AGENT-TOKEN'));
-    await finish(tester);
-
-    // Shared view-only: allowing control lets them in.
-    api = FakePbMapperApi();
-    api.desktop
-      ..hostSnapshot = const DesktopHostSnapshot(
-        host: DesktopHostStatus(service: 'desktop:studio'),
-      )
-      ..computerUse.supportAll()
-      ..computerUse.hostEnabled = true;
-    await pumpApp(tester, api, page: AppPage.remote, size: _tall);
-    await openPlanet(tester, 'agents');
-    expect(within('agents-host-blocked', 'view-only'), findsOneWidget);
-    await _tap(tester, 'agents-allow-control');
-    expect(api.desktop.argsOf('host_permission'), [
-      {'allow_control': true},
-    ]);
-    expect(_key('agents-host-blocked'), findsNothing);
-    expect(within('agents-host-state', 'On'), findsOneWidget);
-    await finish(tester);
-
-    // A computer that cannot share at all says why in the host's own
-    // words: there is no permission to grant, and nothing to press.
-    api = FakePbMapperApi();
-    api.desktop
-      ..available = const DesktopCapabilities(
-        host: false,
-        reason: 'media_foundation_missing',
-      )
-      ..computerUse.supportAll()
-      ..computerUse.hostEnabled = true;
-    await pumpApp(tester, api, page: AppPage.remote, size: _tall);
-    await openPlanet(tester, 'agents');
-    expect(within('agents-host-blocked', 'Media Foundation'), findsOneWidget);
-    expect(within('agents-host-blocked', 'permissions'), findsNothing);
-    expect(_key('agents-share'), findsNothing);
-    await finish(tester);
-
-    // Shared by the background service, which holds the desktop while it
-    // has a grant: after asking, that grant is revoked and this app shares
-    // it instead. The new ordinary link must still be view-only.
-    api = FakePbMapperApi();
-    api.desktop
-      ..hostSnapshot = const DesktopHostSnapshot(
-        background: DesktopBackground(
-          configured: true,
-          enabled: true,
-          service: 'desktop:studio',
-          paired: true,
-          invitation: 'pbd1.studio.SECRET',
-          allowControl: true,
-          displayId: 1,
-          host: DesktopHostStatus(controlAllowed: true),
-        ),
-      )
-      ..computerUse.supportAll()
-      ..computerUse.hostEnabled = true;
-    await pumpApp(tester, api, page: AppPage.remote, size: _tall);
-    await openPlanet(tester, 'agents');
-    expect(within('agents-host-blocked', 'background service'), findsOneWidget);
-    expect(within('agents-host-state', 'Desktop control'), findsOneWidget);
-    expect(_key('agents-host-invite'), findsNothing);
-    // Toggling native tools never revokes or replaces the desktop grant.
-    await _tap(tester, 'agents-host-switch');
-    expect(within('agents-host-state', 'Desktop control'), findsOneWidget);
-    expect(api.desktop.ops, isNot(contains('trust_revoke')));
-    expect(api.desktop.ops, isNot(contains('host_start')));
-    await _tap(tester, 'agents-host-switch');
-    await _tap(tester, 'agents-share-from-app');
-    await _tap(tester, 'confirm-destructive');
-    final ops = api.desktop.ops;
-    expect(ops.indexOf('trust_revoke'), isNonNegative);
-    expect(ops.indexOf('trust_revoke'), lessThan(ops.indexOf('host_start')));
-    expect(api.desktop.argsOf('host_start').single['background'], isFalse);
-    expect(api.desktop.argsOf('host_start').single['paired'], isTrue);
-    expect(within('agents-host-state', 'On'), findsOneWidget);
-
-    // Commands and files are opt-ins of their own.
-    await _tap(tester, 'agents-host-more');
-    await _tap(tester, 'agents-shell');
-    expect(api.desktop.argsOf('computer_use_set_host').last, {
-      'enabled': true,
-      'shell': true,
-      'files': false,
-    });
-    expect(tester.widget<Switch>(_key('agents-shell')).value, isTrue);
     await finish(tester);
   });
 
@@ -316,6 +201,7 @@ void main() {
       native: ComputerUseProbe(code: 'TIMEOUT', message: 'timed out'),
       desktop: ComputerUseProbe(ok: true),
     );
+    await _tap(tester, 'agents-more-$id');
     await _tap(tester, 'agents-test-$id');
     Finder inCheck(String text) => find.descendant(
       of: _key('agents-check-$id'),
@@ -328,6 +214,7 @@ void main() {
     expect(inCheck("Native: It didn't answer in time."), findsOneWidget);
     expect(inCheck('Remote desktop: answers'), findsOneWidget);
 
+    await _tap(tester, 'agents-more-$id');
     await _tap(tester, 'agents-preview-$id');
     expect(_key('agents-preview-image'), findsOneWidget);
     Navigator.of(tester.element(_key('agents-preview-panel'))).pop();
@@ -355,14 +242,13 @@ void main() {
     await openPlanet(tester, 'agents');
     // The phone alone: no endpoint here, no computers to add.
     expect(_key('agents-section'), findsOneWidget);
-    expect(_key('agents-access-switch'), findsNothing);
+    expect(_key('agents-connect'), findsNothing);
     expect(_key('agents-accessibility-off'), findsNothing);
 
     await _tap(tester, 'agents-host-switch');
     // It runs for commands and files at once; the screen waits for the
     // service, and the notice leads to it.
     expect(_key('agents-host-invite'), findsOneWidget);
-    expect(_key('agents-host-blocked'), findsNothing);
     expect(_key('agents-accessibility-off'), findsOneWidget);
     await _tap(tester, 'agents-accessibility-open');
     await _tap(tester, 'agents-accessibility-app-info');

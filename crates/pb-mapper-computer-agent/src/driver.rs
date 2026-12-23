@@ -237,11 +237,8 @@ struct State {
     link_used: Option<Instant>,
 }
 
-pub type AgentProxy = pb_mapper_ssh::Proxy<AgentConnector>;
-
 pub struct Driver {
     inner: Arc<Machine>,
-    ssh_proxy: Option<Arc<AgentProxy>>,
     caller: Caller,
     implied: bool,
 }
@@ -382,7 +379,6 @@ impl Driver {
         Ok(Self {
             caller: Caller::new(),
             implied: false,
-            ssh_proxy: None,
             inner: Arc::new(Machine {
                 activity: Default::default(),
                 scripts: Default::default(),
@@ -416,23 +412,12 @@ impl Driver {
         self
     }
 
-    /// Only an app with an attached OpenSSH command server supplies this.
-    pub fn with_ssh_proxy(mut self, proxy: Arc<AgentProxy>) -> Self {
-        self.ssh_proxy = Some(proxy);
-        self
-    }
-
-    pub fn ssh_proxy(&self) -> Option<&AgentProxy> {
-        self.ssh_proxy.as_deref()
-    }
-
     /// Share the existing transports and authority with one caller.
     /// Captures, element references and action IDs are private to it.
     /// Closing any handle closes this machine for every caller.
     pub fn for_caller(&self, caller: Caller) -> Self {
         Self {
             inner: self.inner.clone(),
-            ssh_proxy: self.ssh_proxy.clone(),
             caller,
             implied: self.implied,
         }

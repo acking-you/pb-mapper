@@ -1,26 +1,7 @@
 import Cocoa
 import FlutterMacOS
 
-// OpenSSH runs a process for every connection. Enter the existing Rust CLI
-// before AppKit, Flutter, or any plugin can open a window or write to stdout.
 @main
-enum RunnerMain {
-  static func main() {
-    if CommandLine.arguments.dropFirst().first == "ssh-proxy" {
-      typealias Entry = @convention(c) (Int32, UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>) -> Int32
-      guard let library = dlopen("@executable_path/../Frameworks/libpb_mapper_ffi.dylib", RTLD_NOW | RTLD_LOCAL),
-        let symbol = dlsym(library, "pb_mapper_cli_main")
-      else {
-        fputs("Cannot load the pb-mapper SSH proxy.\n", stderr)
-        exit(EXIT_FAILURE)
-      }
-      let entry = unsafeBitCast(symbol, to: Entry.self)
-      exit(entry(CommandLine.argc - 1, CommandLine.unsafeArgv.advanced(by: 1)))
-    }
-    _ = NSApplicationMain(CommandLine.argc, CommandLine.unsafeArgv)
-  }
-}
-
 class AppDelegate: FlutterAppDelegate {
   /// Closing hides to the tray, so the app has to outlive its window.
   override func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

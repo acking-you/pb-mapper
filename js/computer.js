@@ -231,9 +231,9 @@ class ComputerClient {
     return this.call(computer, "share_clipboard", { text, exchange_session: session });
   }
 
-  /** Check SSH without binding a port. An attached app can supply a ProxyCommand. */
-  async sshProfile(computer, { session, login } = {}) {
-    return (await this.call(computer, "ssh_profile", { exchange_session: session, login })).result;
+  /** Check whether the computer answers SSH, without binding a port. */
+  async sshProfile(computer, { session } = {}) {
+    return (await this.call(computer, "ssh_profile", { exchange_session: session })).result;
   }
 
   /** Return the mapped SSH command. Reuse this port until sharing ends. */

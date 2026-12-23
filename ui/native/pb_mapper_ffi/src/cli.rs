@@ -14,7 +14,6 @@
 use std::ffi::{CStr, c_char, c_int};
 
 use clap::{CommandFactory, Parser};
-use tokio::io::{self, AsyncWriteExt};
 
 use crate::ctl::proto::Response;
 use crate::ctl::{Command, server};
@@ -27,6 +26,10 @@ const EXIT_OK: c_int = 0;
 const EXIT_FAILED: c_int = 1;
 const EXIT_USAGE: c_int = 2;
 const EXIT_NO_UI: c_int = 3;
+
+/// A command 0.22 had people save in their SSH configuration. Taken for a
+/// launch, each `ssh` over such an entry would open a window and hang.
+const RETIRED_SSH_PROXY: &str = "ssh-proxy";
 
 #[derive(Parser)]
 #[command(
@@ -71,6 +74,13 @@ fn print_human(response: &Response) {
 }
 
 fn run(args: Vec<String>) -> c_int {
+    if args.first().is_some_and(|verb| verb == RETIRED_SSH_PROXY) {
+        eprintln!(
+            "pb-mapper no longer has an SSH proxy command. Remove this entry from your SSH \
+             configuration and copy the ssh command from SSH in the app."
+        );
+        return EXIT_FAILED;
+    }
     if !looks_like_command(&args) {
         return NOT_A_COMMAND;
     }
@@ -100,9 +110,8 @@ fn run(args: Vec<String>) -> c_int {
     };
 
     let mutating = cli.command.is_mutating();
-    let ssh = matches!(cli.command, Command::SshProxy { .. });
-    let exit = runtime.block_on(async move {
-        let (response, stream) = match server::request(cli.command).await {
+    runtime.block_on(async move {
+        let response = match server::request(cli.command).await {
             Ok(response) => response,
             Err(e) if e.is_not_listening() => {
                 // Attached is all there is for now; headless arrives in phase 3.
@@ -119,18 +128,6 @@ fn run(args: Vec<String>) -> c_int {
             }
         };
 
-        if ssh {
-            // stdout belongs exclusively to OpenSSH, even with --json.
-            if let Some(error) = response.as_error() {
-                eprintln!("{error}");
-                return EXIT_FAILED;
-            }
-            if let Err(e) = forward_stdio(stream).await {
-                eprintln!("SSH proxy disconnected: {e}");
-                return EXIT_FAILED;
-            }
-            return EXIT_OK;
-        }
         if cli.json {
             match serde_json::to_string(&response) {
                 Ok(text) => println!("{text}"),
@@ -147,29 +144,7 @@ fn run(args: Vec<String>) -> c_int {
         } else {
             EXIT_FAILED
         }
-    });
-    // stdin may still be waiting on an OS read after the server closed.
-    // This process exits immediately with the code returned to Dart.
-    runtime.shutdown_background();
-    exit
-}
-
-async fn forward_stdio(stream: crate::ctl::endpoint::Stream) -> io::Result<()> {
-    let (mut read, mut write) = io::split(stream);
-    let (mut input, mut output) = (io::stdin(), io::stdout());
-    {
-        let download = io::copy(&mut read, &mut output);
-        tokio::pin!(download);
-        tokio::select! {
-            result = &mut download => { result?; }
-            result = io::copy(&mut input, &mut write) => {
-                result?;
-                write.shutdown().await?;
-                download.await?;
-            }
-        }
-    }
-    output.flush().await
+    })
 }
 
 /// Entry point for the Dart side.

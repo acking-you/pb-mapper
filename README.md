@@ -185,13 +185,14 @@ runs where today:
 | Viewer in the SDK | Any OS, with the decoder you bring |
 
 **In the app:** on the computer to share, open **Remote desktop**, tap the
-round button at the end of its title bar and then **Share this computer**
-(**Share this phone** on Android). Choose **Turn on remote control** (or
-**Share the ordinary desktop only**, without the helper) on Windows,
-**Share this computer** on a Mac, after allowing what the card asks for, or
-share on Android and agree when Android asks. Copy the `pbd1.` invitation privately, or
-show its QR code to a phone: whoever holds it can view, and control is a
-separate permission the host grants. On the other device, choose **Add
+round button at the end of its title bar and then **This computer**
+(**This phone** on Android). Choose **Turn on remote control**, after allowing
+what a Mac asks for, or share on Android and agree when Android asks. That one
+button opens control, agent tools, files, the clipboard and SSH, each a tile
+you can turn off by itself. Copy the `pbd1.` invitation privately, or show its
+QR code to a phone: whoever holds it can use everything that is on. On Windows,
+the background service is a second choice that also reaches UAC and the lock
+screen, and carries the screen and control only. On the other device, choose **Add
 computer** (**Scan to add** or **Paste invitation** on a phone) and
 **Connect**. The viewer's **Display** menu (on a phone, **More**) sets the
 resolution, maximum frame rate and codec, turns on the quality monitor (speed,
@@ -232,12 +233,11 @@ under Windows' default secure-desktop policy, and for password entry on a
 locked screen.
 
 **Work with an agent.** Open AI agents, choose a computer and use Workbench to
-build a sequence on a screenshot. People and agents use the same tools. Turn
-on Files & messages on the host to send files, talk, sync plain clipboard
-text or copy an SSH command. Keep the automatic local port or choose one
-and reconnect throughout the share. Advanced settings also offer OpenSSH
-`ProxyCommand`. On Android, send a copy from the screen sharing notification
-or a Quick Settings tile.
+build a sequence on a screenshot. People and agents use the same tools. Files,
+messages and plain clipboard text cross as soon as a controller connects. For
+SSH, copy one command, `ssh -p PORT user@127.0.0.1`: pb-mapper carries it
+encrypted, for as long as the share runs. On Android, send a copy from the
+screen sharing notification or a Quick Settings tile.
 See the [walkthrough and REST examples](docs/agent-remote-control.md).
 
 ## SDKs

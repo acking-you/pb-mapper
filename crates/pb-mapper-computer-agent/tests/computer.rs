@@ -456,7 +456,7 @@ async fn the_native_path_serves_gui_shell_files_and_forwarding() {
     assert!(read.eof);
     assert_eq!(std::str::from_utf8(&bytes).unwrap(), "第一行\n");
 
-    // A forwarded port is a plain byte stream, as ssh's ProxyCommand needs;
+    // A forwarded port is a plain byte stream, as ssh needs;
     // any other port is refused.
     let remote = driver.remote().unwrap();
     let mut forwarded = remote.forward(port).await.unwrap();

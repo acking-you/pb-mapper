@@ -680,17 +680,13 @@ List<ViewerMenuEntry> moreMenu(
     label: l10n.exchangeTitle,
     icon: AppIcons.exchange,
     enabled: a.onExchange != null,
-    detail: exchange.automatic
-        ? l10n.exchangeAutoOn
-        : exchange.active
-        ? l10n.exchangeAvailable
-        : null,
+    detail: exchange.automatic ? l10n.exchangeAutoOn : null,
     onSelected: () => a.onExchange?.call(),
   );
   if (!touch) {
     return [
       sharing,
-      if (a.onSsh != null && !a.input.androidHost)
+      if (a.onSsh != null && exchange.ssh)
         ViewerMenuItem(
           key: const Key('viewer-ssh'),
           label: l10n.exchangeSsh,

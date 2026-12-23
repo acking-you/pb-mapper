@@ -55,7 +55,7 @@ pb-mapper-computer serve                              pb-mapper-computer mcp  �
   computer:<name>  ─┐                                   Driver：回退链 + capture 坐标 + OCR
     GUI 线程：ComputerBackend（AX/UIA、截图、输入）     │
     shell：exec、后台任务（进程树一起杀）               │   LAN → 直连 → relay
-    files、forward（ssh 的 ProxyCommand）              │   TLS 1.3，钉扎证书 + bearer 令牌
+    files、forward（ssh 等 TCP 端口）                   │   TLS 1.3，钉扎证书 + bearer 令牌
   desktop:<name>   ─┘  同一身份的远程桌面（回退）   ◀──┘
 ```
 
@@ -398,7 +398,7 @@ MCP 工具：`computer_session_state`、`computer_status`、`screenshot`、`clic
 pb-mapper-computer exec -- cargo build --release        # 退出码透传，超时整树击杀
 pb-mapper-computer screenshot -o shot.png               # --via desktop 强制走远程桌面
 pb-mapper-computer status                               # 两条路径各自的状态
-ssh -o ProxyCommand='pb-mapper-computer proxy --port 22' user@win-dev
+pb-mapper-computer forward --local-port 2222            # 另开终端：ssh -p 2222 user@127.0.0.1
 ```
 
 `exec` 在主机的交互会话里运行，所以启动的 GUI 程序会出现在桌面上——这是它比 Windows 上经 OpenSSH
@@ -457,18 +457,19 @@ claude mcp add --transport http --scope user computers http://127.0.0.1:47391/mc
 
 App 经 `pb_mapper_desktop_call_json` 的 `computer_use_*` op 提供同样的能力（macOS、Windows、Linux；
 Android 上只有“让 agent 使用这部手机”，见下一节；iOS 上 status 说不支持，其余 op 回 `UNSUPPORTED`）。
-界面上，这些开关不在远程桌面页上：点页面标题栏末端代表本机的圆形按钮，再点绕它展开的 **AI 代理**，
-打开的面板里是下面这几张卡片（iOS 上没有这一项）：
+界面上，它们都在页面标题栏末端代表本机的圆形按钮里：**这台电脑** 管本机让别人用什么，**AI 代理** 管本机的
+agent 怎么连接、能用哪些设备（iOS 上没有这一项）：
 
-- **启用 Agent 原生工具**（macOS、Windows）：computer 服务与 App 自己的桌面共享同一身份、证书与令牌，
+- **「这台电脑」的 AI 代理磁贴**（macOS、Windows）：computer 服务与 App 自己的桌面共享同一身份、证书与令牌，
   名为 `computer:<name>`，只在 App 以“允许控制”共享桌面时运行，随它启停；改为只看、停止共享或
-  交给 Windows 后台服务时随之停止，`blocked` 说明原因。命令与文件分别开启，默认关闭。
+  交给 Windows 后台服务时随之停止，`blocked` 说明原因。首次点「开启远程控制」时，它与命令、文件一起打开；
+  命令与文件可在「更多设置」里分别关闭。旧版本留下的共享保持原来的设置。
   分角色共享时，原生工具只接受专用 Agent 授权。未分角色时，`pbc1.` 内含桌面邀请，
   持有 `pbd1.` 的人也可以使用所有已开启的原生工具，且这类调用不会显示为远程查看者。
   Windows 后台服务共享时，Agent 仍可查看截图，在允许控制时申请键鼠操控。
   “仅观看”表示没有输入权限。只有原生工具需要改由 App 共享，这会撤销原邀请并生成新邀请。
   关闭原生工具开关不影响桌面邀请，有需要请在桌面共享中另行停止共享或撤销授权。
-- **网关**：默认端口 47391，打开时先监听成功再保存；令牌持久化在只有本用户可读的文件里，可重置。
+- **连接 AI 代理**：一个按钮，网关没开时先打开它，再给出要粘贴的内容。默认端口 47391，打开时先监听成功再保存；令牌持久化在只有本用户可读的文件里，可重置。
   端口被其他程序占用时回 `ADDRESS_IN_USE`；若不认识占用端口的程序，应同时重置令牌（agent 可能
   已把令牌发给了它）。
 - **电脑列表**：本机（未分角色且 computer 服务运行时）、远程桌面记住的电脑（远程桌面的保险库，Windows、macOS、

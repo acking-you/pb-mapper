@@ -318,11 +318,8 @@ fn tools() -> Vec<Tool> {
         ),
         tool(
             "ssh_profile",
-            "Inspect SSH without opening a local port. The desktop app can return an advanced ProxyCommand and ssh_config block. Use open_ssh for the default mapped command.",
-            schema(
-                json!({"login":{"type":"string","maxLength":128,"description":"Existing SSH login, if the host has not suggested one."}}),
-                &[],
-            ),
+            "Check whether the computer answers SSH, and the login its owner suggests, without opening a local port. Use open_ssh for the command.",
+            schema(json!({}), &[]),
         ),
         tool(
             "open_ssh",

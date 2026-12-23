@@ -13,11 +13,13 @@ import 'package:pb_mapper_ui/src/state/computer_use_store.dart';
 import 'package:pb_mapper_ui/src/theme/app_icons.dart';
 import 'package:pb_mapper_ui/src/theme/app_theme.dart';
 import 'package:pb_mapper_ui/src/theme/fonts.dart';
+import 'package:pb_mapper_ui/src/theme/metrics.dart';
+import 'package:pb_mapper_ui/src/widgets/status.dart';
 import 'package:pb_mapper_ui/src/widgets/surfaces.dart';
 
-/// The endpoint on this computer that agents connect to: the switch, its
-/// addresses and token while it runs, the way to set an agent up, and its
-/// port under More options.
+/// How agents on this computer connect: one button, which turns their
+/// endpoint on and shows what to paste. Its addresses, token and port are
+/// under More options.
 class AgentAccessCard extends StatefulWidget {
   const AgentAccessCard({super.key});
 
@@ -61,6 +63,13 @@ class _AgentAccessCardState extends State<AgentAccessCard> {
     _store?.removeListener(_onStore);
     _port.dispose();
     super.dispose();
+  }
+
+  /// The endpoint on when it is not, then what to paste into the agent. One
+  /// left on that could not start with the app is tried again.
+  Future<void> _connect(ComputerUseStore store) async {
+    if (!store.gateway.running) await _toggle(store, true);
+    if (mounted && store.gateway.running) await showConnectAgent(context);
   }
 
   Future<void> _toggle(ComputerUseStore store, bool on) async {
@@ -149,106 +158,125 @@ class _AgentAccessCardState extends State<AgentAccessCard> {
         final mcpUrl = gateway.mcpUrl, restUrl = gateway.restUrl;
         final token = gateway.token;
         final live = gateway.running && mcpUrl != null && restUrl != null;
-        return GroupCard(
-          title: l10n.agentsAccessTitle,
-          icon: AppIcons.agentEndpoint,
-          padding: const EdgeInsets.fromLTRB(20, 18, 20, 18),
-          trailing: agentStateChip(
-            context,
-            key: const Key('agents-access-state'),
-            enabled: gateway.enabled,
-            running: gateway.running,
-            failed: gateway.error != null,
-            pending: l10n.agentsStateStarting,
-            pulsing:
-                gateway.enabled && !gateway.running && gateway.error == null,
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                l10n.agentsAccessIntro,
-                style: TextStyle(
-                  fontSize: 12.5,
-                  height: 1.5,
-                  color: quietText(scheme),
-                ),
-              ),
-              const SizedBox(height: 6),
-              AgentSwitchRow(
-                switchKey: const Key('agents-access-switch'),
-                title: l10n.agentsAccessSwitch,
-                subtitle: l10n.agentsAccessSwitchHelp(gateway.port),
-                value: gateway.enabled,
-                busy: store.isBusy(ComputerUseAction.gateway),
-                onChanged: (on) => unawaited(_toggle(store, on)),
-              ),
-              if (gateway.error case final error?) ...[
-                const SizedBox(height: 4),
-                Text(
-                  l10n.agentsAccessError(
-                    agentStartError(
-                      l10n,
-                      error,
-                      code: gateway.errorCode,
-                      port: gateway.port,
-                    ),
-                  ),
-                  key: const Key('agents-access-error'),
-                  style: TextStyle(fontSize: 12.5, color: scheme.error),
-                ),
-                // Found taken at start, agents set up for this port may
-                // have sent the token to whatever holds it.
-                if (gateway.errorCode == 'ADDRESS_IN_USE') ...[
-                  const SizedBox(height: 2),
-                  Text(
-                    l10n.agentsPortInUseHint,
-                    key: const Key('agents-access-error-hint'),
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      height: 1.5,
-                      color: quietText(scheme),
-                    ),
-                  ),
-                ],
-              ],
-              if (live) ...[
-                const SizedBox(height: 10),
-                _address(context, 'MCP', mcpUrl, 'mcp'),
-                const SizedBox(height: 8),
-                _address(context, 'REST', restUrl, 'rest'),
-                if (token != null) ...[
-                  const SizedBox(height: 8),
-                  _token(context, store, token),
-                ],
-                const SizedBox(height: 14),
-                Align(
-                  alignment: AlignmentDirectional.centerStart,
-                  child: FilledButton.icon(
-                    key: const Key('agents-connect'),
-                    style: FilledButton.styleFrom(
-                      minimumSize: const Size(0, 40),
-                      padding: const EdgeInsets.symmetric(horizontal: 18),
-                      textStyle: buttonLabel(
-                        context,
-                        14,
-                        weight: FontWeight.w500,
+        final busy = store.isBusy(ComputerUseAction.gateway);
+        return RaisedSurface(
+          radius: kCardRadius,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Row(
+                        children: [
+                          if (live) ...[
+                            StatusDot(color: successColor(scheme), size: 7),
+                            const SizedBox(width: 10),
+                          ],
+                          Flexible(
+                            child: Text(
+                              live ? l10n.agentsReady : l10n.agentsIntro,
+                              key: const Key('agents-access-state'),
+                              style: const TextStyle(
+                                fontSize: 14,
+                                height: 1.45,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                    onPressed: () => unawaited(showConnectAgent(context)),
-                    icon: const Icon(AppIcons.agent, size: AppIconSize.inline),
-                    label: Text(l10n.agentsConnect),
+                    const SizedBox(width: 14),
+                    FilledButton.icon(
+                      key: const Key('agents-connect'),
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(0, 42),
+                        padding: const EdgeInsets.symmetric(horizontal: 18),
+                        textStyle: buttonLabel(
+                          context,
+                          14,
+                          weight: FontWeight.w600,
+                        ),
+                      ),
+                      onPressed: busy ? null : () => unawaited(_connect(store)),
+                      icon: busy
+                          ? const SizedBox.square(
+                              dimension: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(
+                              AppIcons.agent,
+                              size: AppIconSize.inline,
+                            ),
+                      label: Text(l10n.agentsConnect),
+                    ),
+                  ],
+                ),
+                if (gateway.error case final error?) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    l10n.agentsAccessError(
+                      agentStartError(
+                        l10n,
+                        error,
+                        code: gateway.errorCode,
+                        port: gateway.port,
+                      ),
+                    ),
+                    key: const Key('agents-access-error'),
+                    style: TextStyle(fontSize: 12.5, color: scheme.error),
+                  ),
+                  // Found taken at start, agents set up for this port may
+                  // have sent the token to whatever holds it.
+                  if (gateway.errorCode == 'ADDRESS_IN_USE') ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      l10n.agentsPortInUseHint,
+                      key: const Key('agents-access-error-hint'),
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        height: 1.5,
+                        color: quietText(scheme),
+                      ),
+                    ),
+                  ],
+                ],
+                const SizedBox(height: 2),
+                AgentMoreOptions(
+                  toggleKey: const Key('agents-access-more'),
+                  open: _more,
+                  onToggle: () => setState(() => _more = !_more),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      AgentSwitchRow(
+                        switchKey: const Key('agents-access-switch'),
+                        title: l10n.agentsAccessSwitch,
+                        subtitle: l10n.agentsAccessSwitchHelp(gateway.port),
+                        value: gateway.enabled,
+                        busy: busy,
+                        onChanged: (on) => unawaited(_toggle(store, on)),
+                      ),
+                      if (live) ...[
+                        const SizedBox(height: 8),
+                        _address(context, 'MCP', mcpUrl, 'mcp'),
+                        const SizedBox(height: 8),
+                        _address(context, 'REST', restUrl, 'rest'),
+                        if (token != null) ...[
+                          const SizedBox(height: 8),
+                          _token(context, store, token),
+                        ],
+                      ],
+                      const SizedBox(height: 8),
+                      _portEditor(context, store),
+                      const SizedBox(height: 8),
+                    ],
                   ),
                 ),
               ],
-              const SizedBox(height: 4),
-              AgentMoreOptions(
-                toggleKey: const Key('agents-access-more'),
-                open: _more,
-                onToggle: () => setState(() => _more = !_more),
-                child: _portEditor(context, store),
-              ),
-            ],
+            ),
           ),
         );
       },

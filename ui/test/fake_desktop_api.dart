@@ -47,12 +47,43 @@ DesktopViewerStatus stoppedStatus(String reason) =>
 class FakeDesktopApi with FakeComputerUse implements DesktopApiClient {
   final List<(String op, Map<String, Object?> args)> calls = [];
 
+  /// The exchange beside this device's own share, once opened, and what a
+  /// viewed device shares; as Rust's snapshots.
+  Map<String, dynamic>? hostExchange, viewerExchange;
+
+  /// An open exchange, which its host may have offered SSH beside.
+  static Map<String, dynamic> exchange({bool ssh = false}) => {
+    'session': 'share-1',
+    'revision': 1,
+    'messages': const <Map<String, dynamic>>[],
+    'files': const <Map<String, dynamic>>[],
+    'clipboard': null,
+    'ssh': ssh,
+  };
+
+  /// As Rust: the host's exchange is open until closed or until its share
+  /// ends, and joining one that is not there is refused.
   @override
   Future<Map<String, dynamic>> exchangeCall(
     String action,
     Map<String, Object?> arguments,
   ) async {
-    calls.add(('exchange_$action', arguments));
+    _log('exchange_$action', arguments);
+    if (hostSnapshot.host?.controlAllowed != true) hostExchange = null;
+    switch (action) {
+      case 'enable':
+        final open = hostExchange ??= exchange();
+        open['ssh'] = arguments['ssh'];
+        return {'snapshot': open};
+      case 'disable':
+        hostExchange = null;
+      case 'snapshot':
+        final open = arguments['host'] == true ? hostExchange : viewerExchange;
+        if (open == null) {
+          throw const DesktopCallException('NOT_FOUND', 'sharing is off');
+        }
+        return {'snapshot': open};
+    }
     return {};
   }
 

@@ -8,7 +8,7 @@ mod transfer;
 pub use pb_mapper_exchange_proto::*;
 pub use peer::{Connector, Peer, Pipe, Stream};
 pub use room::{Admission, Room, Slot};
-pub use ssh::{SshProfile, SshRoute, SshStream, Tunnel, listening as ssh_listening};
+pub use ssh::{SshProfile, Tunnel, listening as ssh_listening};
 pub use transfer::Download;
 
 use bytes::Bytes;
@@ -199,6 +199,18 @@ impl<C: Connector> Endpoint<C> {
             Response::Unchanged if since.is_some() => Ok(None),
             Response::Snapshot => Ok(Some(parse_snapshot(&data)?)),
             _ => Err(Error::Protocol),
+        }
+    }
+
+    /// Whether the owner takes clipboard text from this end, as the last
+    /// [snapshot](Self::snapshot) since a revision found it. False until
+    /// then, and always with a host from before owners could say.
+    pub fn takes_clipboard(&self) -> bool {
+        match self {
+            Self::Host(_) => true,
+            Self::Remote(peer) | Self::Scoped(peer, _) => {
+                peer.clipboard.load(std::sync::atomic::Ordering::Relaxed)
+            }
         }
     }
 

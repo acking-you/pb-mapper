@@ -10,6 +10,7 @@ import 'package:pb_mapper_ui/src/ffi/desktop_api.dart';
 import 'package:pb_mapper_ui/src/ffi/remote_computer_vault.dart';
 import 'package:pb_mapper_ui/src/shell/app_prefs.dart';
 import 'package:pb_mapper_ui/src/shell/app_scope.dart';
+import 'package:pb_mapper_ui/src/state/sharing_prefs.dart';
 import 'package:pb_mapper_ui/src/state/viewer_prefs.dart';
 import 'package:pb_mapper_ui/src/updates/update_controller.dart';
 import 'package:toastification/toastification.dart' show toastification;
@@ -61,6 +62,11 @@ Future<void> pumpApp(
         const FakeAccessibilityFeatures(disableAnimations: true);
     addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
   }
+  // Where a share stages its files.
+  const paths = MethodChannel('plugins.flutter.io/path_provider');
+  final messenger = tester.binding.defaultBinaryMessenger;
+  messenger.setMockMethodCallHandler(paths, (_) async => thumbnailDir.path);
+  addTearDown(() => messenger.setMockMethodCallHandler(paths, null));
   final prefs = AppPrefs(persist: false)
     ..themeMode = themeMode
     ..locale = locale;
@@ -75,6 +81,7 @@ Future<void> pumpApp(
         initialPage: page,
         updates: updates,
         viewerPrefs: viewerPrefs ?? ViewerPrefs(persist: false),
+        sharingPrefs: SharingPrefs(persist: false),
         vault: vault ?? FakeRemoteComputerVault(),
         thumbnailDir: () async => thumbnailDir,
         desktop: desktop,
