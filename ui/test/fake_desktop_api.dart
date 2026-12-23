@@ -51,21 +51,12 @@ class FakeDesktopApi with FakeComputerUse implements DesktopApiClient {
   /// viewed device shares; as Rust's snapshots.
   Map<String, dynamic>? hostExchange, viewerExchange;
 
-  /// Whether this computer's SSH service answers.
-  bool sshListening = false;
-
-  /// An open exchange holding [messages] and [files], which its host may
-  /// have offered SSH beside.
-  static Map<String, dynamic> exchange({
-    String session = 'share-1',
-    bool ssh = false,
-    List<Map<String, dynamic>> messages = const [],
-    List<Map<String, dynamic>> files = const [],
-  }) => {
-    'session': session,
+  /// An open exchange, which its host may have offered SSH beside.
+  static Map<String, dynamic> exchange({bool ssh = false}) => {
+    'session': 'share-1',
     'revision': 1,
-    'messages': messages,
-    'files': files,
+    'messages': const <Map<String, dynamic>>[],
+    'files': const <Map<String, dynamic>>[],
     'clipboard': null,
     'ssh': ssh,
   };
@@ -92,17 +83,6 @@ class FakeDesktopApi with FakeComputerUse implements DesktopApiClient {
           throw const DesktopCallException('NOT_FOUND', 'sharing is off');
         }
         return {'snapshot': open};
-      case 'ssh_host':
-        return {'listening': sshListening, 'login': arguments['login']};
-      case 'ssh':
-        final port = arguments['local_port'] ?? 52022;
-        final login = arguments['login'] ?? 'alex';
-        return {
-          'host': '127.0.0.1',
-          'port': port,
-          'login': login,
-          'command': 'ssh -p $port $login@127.0.0.1',
-        };
     }
     return {};
   }
