@@ -65,9 +65,10 @@ class _AgentAccessCardState extends State<AgentAccessCard> {
     super.dispose();
   }
 
-  /// The endpoint on when it is not, then what to paste into the agent.
+  /// The endpoint on when it is not, then what to paste into the agent. One
+  /// left on that could not start with the app is tried again.
   Future<void> _connect(ComputerUseStore store) async {
-    if (!store.gateway.enabled) await _toggle(store, true);
+    if (!store.gateway.running) await _toggle(store, true);
     if (mounted && store.gateway.running) await showConnectAgent(context);
   }
 

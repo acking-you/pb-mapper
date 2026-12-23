@@ -27,6 +27,10 @@ const EXIT_FAILED: c_int = 1;
 const EXIT_USAGE: c_int = 2;
 const EXIT_NO_UI: c_int = 3;
 
+/// A command 0.22 had people save in their SSH configuration. Taken for a
+/// launch, each `ssh` over such an entry would open a window and hang.
+const RETIRED_SSH_PROXY: &str = "ssh-proxy";
+
 #[derive(Parser)]
 #[command(
     name = "pb-mapper",
@@ -70,6 +74,13 @@ fn print_human(response: &Response) {
 }
 
 fn run(args: Vec<String>) -> c_int {
+    if args.first().is_some_and(|verb| verb == RETIRED_SSH_PROXY) {
+        eprintln!(
+            "pb-mapper no longer has an SSH proxy command. Remove this entry from your SSH \
+             configuration and copy the ssh command from SSH in the app."
+        );
+        return EXIT_FAILED;
+    }
     if !looks_like_command(&args) {
         return NOT_A_COMMAND;
     }
