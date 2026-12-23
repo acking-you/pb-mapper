@@ -22,9 +22,11 @@ use pb_mapper_computer_agent::{Driver, Via};
 use pb_mapper_computer_gateway::{Reach, computer_from_desktop};
 use pb_mapper_computer_mcp as mcp;
 use pb_mapper_computer_proto::{ExecRequest, ImageFormat, ScreenshotRequest, Shell};
+use pb_mapper_core::listener::accept;
 use pb_mapper_desktop_proto::{Invitation, invite::InvitationFormat};
 use std::error::Error;
 use std::net::Ipv4Addr;
+use std::pin::pin;
 use std::process::ExitCode;
 use std::sync::Arc;
 use tokio::io::copy_bidirectional;
@@ -349,12 +351,12 @@ async fn forward(args: ForwardArgs) -> Outcome {
         println!("ssh -p {local} <user>@127.0.0.1");
     }
     let mut streams = JoinSet::new();
+    let mut stopped = pin!(tokio::signal::ctrl_c());
     loop {
         tokio::select! {
-            stopped = tokio::signal::ctrl_c() => return Ok(stopped?),
+            stopped = &mut stopped => return Ok(stopped?),
             Some(_) = streams.join_next() => {}
-            accepted = listener.accept() => {
-                let (mut client, _) = accepted?;
+            mut client = accept(&listener) => {
                 let driver = driver.clone();
                 streams.spawn(async move {
                     let Some(remote) = driver.remote() else { return };

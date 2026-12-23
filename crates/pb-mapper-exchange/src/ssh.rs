@@ -1,7 +1,7 @@
 //! Expose one already running SSH service. The protocol has no address or
 //! port argument. End-to-end SSH authentication is still the user's.
 use super::*;
-use pb_mapper_core::timeout::RetryBackoff;
+use pb_mapper_core::listener::accept;
 use ring::digest::{SHA256, digest};
 use std::{net::Ipv4Addr, num::NonZeroU16, sync::Weak};
 use tokio::{
@@ -195,19 +195,6 @@ impl LocalPort {
             replace,
             worker,
         })
-    }
-}
-
-// A temporary shortage of file descriptors must not terminate working
-// SSH sessions. The caller can cancel the wait on rebind or revocation.
-async fn accept(listener: &TcpListener) -> TcpStream {
-    let mut backoff = RetryBackoff::default();
-    loop {
-        match listener.accept().await {
-            Ok((stream, _)) => return stream,
-            Err(e) if e.kind() == io::ErrorKind::ConnectionAborted => continue,
-            Err(_) => tokio::time::sleep(backoff.next_delay()).await,
-        }
     }
 }
 
