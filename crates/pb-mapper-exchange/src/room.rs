@@ -62,6 +62,8 @@ struct State {
     revision: u64,
     messages: ArrayDeque<Text, MAX_MESSAGES, Wrapping>,
     clipboard: Option<Text>,
+    /// The owner takes no clipboard text from the other ends.
+    clipboard_withheld: bool,
     entries: Vec<Entry>,
 }
 impl State {
@@ -139,6 +141,25 @@ impl Room {
         *access = allow.then(|| Arc::new(ssh::Access::new()));
         drop(access);
         self.state.lock().revision += 1;
+    }
+
+    /// Takes clipboard text from the other ends, as a new room does, or
+    /// refuses it from now on and drops what is shared. The owner's own
+    /// copies are carried either way: sending one is a choice of its own.
+    pub fn allow_clipboard(&self, allow: bool) {
+        let mut state = self.state.lock();
+        if state.clipboard_withheld != allow {
+            return;
+        }
+        state.clipboard_withheld = !allow;
+        if !allow {
+            state.clipboard = None;
+        }
+        state.revision += 1;
+    }
+
+    pub(super) fn takes_clipboard(&self) -> bool {
+        !self.state.lock().clipboard_withheld
     }
 
     /// Optional hint chosen on the host. OpenSSH owns login authorization.
@@ -382,11 +403,15 @@ impl Room {
                 let text = std::str::from_utf8(bytes)
                     .map_err(|_| Refusal::Invalid)?
                     .to_owned();
+                let clipboard = matches!(request, Request::Clipboard);
                 let mut state = self.state.lock();
+                if clipboard && state.clipboard_withheld && sender != Sender::Host {
+                    return Err(Refusal::Disabled.into());
+                }
                 state.revision += 1;
                 let seq = state.revision;
                 let message = Text { sender, text, seq };
-                if matches!(request, Request::Clipboard) {
+                if clipboard {
                     state.clipboard = (!message.text.is_empty()).then_some(message);
                 } else {
                     state.messages.push_back(message);
@@ -457,10 +482,13 @@ impl Room {
                     } => result,
                 };
             }
-            // Only a full List is a capability probe. Keep incremental
-            // polling byte-identical, even when sharing SSH.
-            let advertise =
-                self.ssh.read().is_some() && matches!(header, Request::List { since: None });
+            // A full List asks for SSH, an incremental one for the
+            // clipboard. Withheld, each answer is byte-identical to v1.
+            let advertise = match header {
+                Request::List { since: None } => self.ssh.read().is_some(),
+                Request::List { since: Some(_) } => self.takes_clipboard(),
+                _ => false,
+            };
             let (reply, data) = match self.handle(sender, header, &data).await {
                 Ok(answer) => answer,
                 Err(error) => {
@@ -471,7 +499,8 @@ impl Room {
                     (Response::Refused { reason }, Bytes::new())
                 }
             };
-            let echo = (advertise && matches!(reply, Response::Snapshot)).then_some(self.id());
+            let echo = (advertise && matches!(reply, Response::Snapshot | Response::Unchanged))
+                .then_some(self.id());
             channel.write(reply, &data, echo).await?;
         }
         Ok(())

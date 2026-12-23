@@ -72,6 +72,24 @@ async fn exchange_crosses_both_authenticated_channels_until_control_is_revoked()
         }
     }
 
+    // Nor does it take anyone's clipboard text once its owner withheld
+    // that: what was shared is gone, each viewer is told before it sends
+    // more, and files and messages stay.
+    let current = async || viewer.snapshot(Some(0)).await.unwrap().unwrap();
+    current().await;
+    assert!(viewer.takes_clipboard());
+    room.allow_clipboard(false);
+    assert!(current().await.clipboard.is_none());
+    assert!(!viewer.takes_clipboard());
+    assert!(viewer.publish(true, "a password").await.is_err());
+    let denied = tool("share_clipboard", json!({"text":"a password"})).await;
+    assert_eq!(denied["error"]["kind"], "disabled", "{denied}");
+    let left = current().await;
+    assert!(left.clipboard.is_none() && left.messages.len() == 1);
+    room.allow_clipboard(true);
+    current().await;
+    assert!(viewer.takes_clipboard());
+
     let first = vec![0xab; MAX_CHUNK];
     let begin = tool(
         "send_file",

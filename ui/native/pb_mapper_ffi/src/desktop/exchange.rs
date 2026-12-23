@@ -79,6 +79,7 @@ enum Request {
     Enable {
         directory: PathBuf,
         ssh: bool,
+        clipboard: bool,
         login: Option<String>,
     },
     #[serde(rename = "exchange_ssh_host")]
@@ -199,6 +200,7 @@ pub(super) async fn call(handle: &PbMapperHandle, request: Value) -> Result<Valu
         Request::Enable {
             directory,
             ssh,
+            clipboard,
             login,
         } => {
             if login.as_deref().is_some_and(|s| !ssh || !valid_login(s)) {
@@ -212,8 +214,9 @@ pub(super) async fn call(handle: &PbMapperHandle, request: Value) -> Result<Valu
                     .ok_or_else(|| CtlError::not_found("start this app's desktop host first"))?;
                 host.enable_exchange(&directory, ssh).map_err(failure)?
             };
-            // Asked again while it runs, only what it says of SSH changes.
+            // Asked again while it runs, only these two change.
             room.allow_ssh(ssh);
+            room.allow_clipboard(clipboard);
             if login.is_some() {
                 room.suggest_ssh_login(login).map_err(failure)?;
             }
@@ -337,7 +340,8 @@ async fn execute<C: Connector>(
     match action {
         Action::Snapshot(since, ssh) => {
             let snapshot = target.snapshot(since).await.map_err(failure)?;
-            let mut reply = json!({"snapshot":snapshot});
+            let mut reply =
+                json!({"snapshot":snapshot, "takes_clipboard":target.takes_clipboard()});
             if let Some(shown) = ssh {
                 match shown.refresh(&target) {
                     Ok(Some(mapped)) => reply["ssh"] = json!(mapped),

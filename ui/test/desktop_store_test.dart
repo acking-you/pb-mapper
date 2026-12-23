@@ -239,6 +239,17 @@ void main() {
         expect(clipboard, 'from the other end');
         await sharing.refresh();
         expect(api.sent, hasLength(1));
+        // The other device's owner takes no clipboard text: what is copied
+        // meanwhile stays here, also once they take it again.
+        api.takes = false;
+        clipboard = 'a password';
+        await sharing.refresh();
+        expect(sharing.automatic, isFalse);
+        api.takes = true;
+        await sharing.refresh();
+        expect(sharing.automatic, isTrue);
+        await sharing.refresh();
+        expect(api.sent, hasLength(1));
         // This device's own share, with nobody viewing: a copy is not left
         // in the exchange for whoever joins later.
         final own = ExchangeStore(api, host: true, idle: () => true)
@@ -352,6 +363,7 @@ void main() {
 class _ClipboardHost extends FakeDesktopApi {
   final sent = <String>[];
   int seq = 1;
+  bool takes = true;
   String? current;
   void publish(String value) {
     current = value;
@@ -370,6 +382,7 @@ class _ClipboardHost extends FakeDesktopApi {
       return {'seq': seq};
     }
     return {
+      'takes_clipboard': takes && arguments['since'] != null,
       'snapshot': arguments['since'] == seq
           ? null
           : <String, dynamic>{

@@ -202,6 +202,18 @@ impl<C: Connector> Endpoint<C> {
         }
     }
 
+    /// Whether the owner takes clipboard text from this end, as the last
+    /// [snapshot](Self::snapshot) since a revision found it. False until
+    /// then, and always with a host from before owners could say.
+    pub fn takes_clipboard(&self) -> bool {
+        match self {
+            Self::Host(_) => true,
+            Self::Remote(peer) | Self::Scoped(peer, _) => {
+                peer.clipboard.load(std::sync::atomic::Ordering::Relaxed)
+            }
+        }
+    }
+
     pub async fn publish(&self, clipboard: bool, text: &str) -> Result<u64> {
         let request = if clipboard {
             Request::Clipboard

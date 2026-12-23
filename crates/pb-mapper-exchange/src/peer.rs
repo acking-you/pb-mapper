@@ -1,6 +1,9 @@
 use super::*;
 use pb_mapper_client::sdk::Connection;
-use std::time::Instant;
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::Instant,
+};
 use tokio::{net::TcpStream, sync::Mutex};
 use tokio_rustls::client::TlsStream;
 use tokio_util::sync::CancellationToken;
@@ -22,6 +25,9 @@ impl Pipe {
     }
 }
 
+/// A reply, its payload and the session it echoed.
+type Reply = (Response, Bytes, Option<String>);
+
 impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
     pub(super) async fn request(
         &mut self,
@@ -38,7 +44,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
         request: &Request<&str>,
         data: &[u8],
         session: Option<&str>,
-    ) -> Result<(Response, Bytes, Option<String>)> {
+    ) -> Result<Reply> {
         let max = match request {
             Request::List { .. } => MAX_SNAPSHOT,
             Request::Get { limit, .. } => *limit as usize,
@@ -77,6 +83,8 @@ pub struct Peer<C: Connector> {
     idle: Mutex<Option<(Pipe, Instant)>>,
     pub(super) cancel: CancellationToken,
     pub(super) ssh: Mutex<Option<Box<ssh::Mapping<C>>>>,
+    /// What the last list said of the clipboard.
+    pub(super) clipboard: AtomicBool,
 }
 
 impl<C: Connector> Peer<C> {
@@ -86,6 +94,7 @@ impl<C: Connector> Peer<C> {
             idle: Mutex::new(None),
             cancel: CancellationToken::new(),
             ssh: Mutex::new(None),
+            clipboard: AtomicBool::new(false),
         })
     }
 
@@ -117,7 +126,13 @@ impl<C: Connector> Peer<C> {
         tokio::select! {
             biased;
             () = self.cancel.cancelled() => Err(Refusal::Disabled.into()),
-            result = self.send(request, data, session) => result,
+            result = self.send(request, data, session) => {
+                let (reply, data, echo) = result?;
+                if let Request::List { since } = request {
+                    self.clipboard.store(since.is_some() && echo.is_some(), Ordering::Relaxed);
+                }
+                Ok((reply, data))
+            }
         }
     }
 
@@ -126,7 +141,7 @@ impl<C: Connector> Peer<C> {
         request: &Request<&str>,
         data: &[u8],
         session: Option<&str>,
-    ) -> Result<(Response, Bytes)> {
+    ) -> Result<Reply> {
         let mut idle = self.idle.lock().await;
         let (mut pipe, reused) = match idle.take() {
             Some((pipe, at)) if at.elapsed() < Duration::from_secs(45) => (pipe, true),
@@ -135,11 +150,17 @@ impl<C: Connector> Peer<C> {
         let read = matches!(request, Request::List { .. } | Request::Get { .. });
         // The host may have retired an idle pipe. Only reads on an old
         // connection can be repeated, keeping the original session pin.
-        let mut result = pipe.channel.request(request, data, session).await;
+        let mut result = pipe
+            .channel
+            .request_with_session(request, data, session)
+            .await;
         if reused && read && matches!(result, Err(Error::Io(_))) {
             drop(pipe);
             pipe = self.open().await?;
-            result = pipe.channel.request(request, data, session).await;
+            result = pipe
+                .channel
+                .request_with_session(request, data, session)
+                .await;
         }
         if result.is_ok() || matches!(result, Err(Error::Refused(_))) {
             if !self.cancel.is_cancelled() {

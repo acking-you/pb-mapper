@@ -147,10 +147,13 @@ void main() {
       expect(store.hostExchange.active, isTrue);
       expect(store.sharing.clipboard, isTrue);
 
-      // SSH withheld leaves the files; without control nothing is left.
-      unawaited(store.sharing.set(ssh: false));
+      // SSH and the clipboard withheld leave the files; without control
+      // nothing is left.
+      unawaited(store.sharing.set(ssh: false, clipboard: false));
       await settle(tester);
-      expect(api.desktop.argsOf('exchange_enable').last['ssh'], isFalse);
+      final withheld = api.desktop.argsOf('exchange_enable').last;
+      expect(withheld['ssh'], isFalse);
+      expect(withheld['clipboard'], isFalse);
       expect(store.hostExchange.active, isTrue);
       await _tapIn(tester, _key('host-tile-control'));
       await settle(tester);

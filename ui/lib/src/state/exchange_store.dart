@@ -92,9 +92,14 @@ class ExchangeStore extends ChangeNotifier {
   int? _copies;
   bool _enabling = false;
 
-  /// What the open exchange was asked to offer of SSH.
-  bool _offersSsh = false;
-  bool get offersSsh => _offersSsh;
+  /// What the open exchange was asked to offer of SSH and the clipboard.
+  bool _offersSsh = false, _offersClipboard = false;
+  bool offers({required bool ssh, required bool clipboard}) =>
+      _offersSsh == ssh && _offersClipboard == clipboard;
+
+  /// The owner of the joined device takes clipboard text from this one.
+  /// Unknown, and so false, with a host too old to say.
+  bool _taken = false;
   bool _disposed = false;
   int _epoch = 0;
   int _clipGeneration = 0;
@@ -185,8 +190,9 @@ class ExchangeStore extends ChangeNotifier {
   String get offeredLogin => prefs?.sshLogin ?? OpenSsh.currentLogin ?? '';
 
   /// Opens the exchange beside the share, or changes what the open one
-  /// offers of [ssh]. Whether it did; [error] says why not.
-  Future<bool> enable({required bool ssh}) async {
+  /// offers of [ssh] and takes of the others' [clipboard]. Whether it did;
+  /// [error] says why not.
+  Future<bool> enable({required bool ssh, required bool clipboard}) async {
     if (_disposed || _enabling) return active;
     _enabling = true;
     final epoch = _epoch;
@@ -197,11 +203,13 @@ class ExchangeStore extends ChangeNotifier {
       final result = await _request('enable', {
         'directory': dir.path,
         'ssh': ssh,
+        'clipboard': clipboard,
         if (ssh && login.isNotEmpty) 'login': login,
       });
       final snapshot = result['snapshot'] as SharedEntry?;
       if (_disposed || epoch != _epoch || snapshot == null) return false;
       _offersSsh = ssh;
+      _offersClipboard = clipboard;
       _apply(snapshot);
       return true;
     } catch (e) {
@@ -260,6 +268,7 @@ class ExchangeStore extends ChangeNotifier {
     sshLogin = null;
     _sshMapping = null;
     _clipboardHeld = false;
+    _taken = false;
     busy = false;
     choosingFile = false;
     unread = 0;
@@ -296,6 +305,10 @@ class ExchangeStore extends ChangeNotifier {
       }
       final update = result['snapshot'] as SharedEntry?;
       if (update != null) _apply(update);
+      final taken = result['takes_clipboard'] == true;
+      // The owner stopped taking it: nothing copied from here on is sent.
+      if (_taken && !taken && automatic) stopAuto();
+      _taken = taken;
       if (transferring) {
         final token = _transfer;
         final p = await _request('progress', {'transfer': token});
@@ -405,11 +418,14 @@ class ExchangeStore extends ChangeNotifier {
     null => false,
   };
 
-  /// The owner's choice may start it now. A device this one controls takes
-  /// over from its own share, never the other way round, and neither takes
-  /// over from an exchange its owner chose by hand.
+  /// The owner's choice may start it now; towards a device this one
+  /// controls, only once that one's owner takes the text, which everyone who
+  /// joined there can read. A device this one controls takes over from its
+  /// own share, never the other way round, and neither takes over from an
+  /// exchange its owner chose by hand.
   bool get _mayFollowClipboard =>
       _wantsClipboard &&
+      (host || _taken) &&
       !_clipboardHeld &&
       _foreground &&
       others.every((o) => !o.automatic || (o.host && !host));

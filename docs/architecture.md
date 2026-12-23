@@ -967,7 +967,10 @@ Nothing in the SDK crates knows it exists.
   all its streams. A listener keeps only a weak `Route<C>`, which checks
   the certificate and room on every dial. The owner can withhold SSH from a
   running room (`allow_ssh`): its streams and watches end, and files and
-  messages stay. `Endpoint<C>` uses the viewer's or driver's `Connector`
+  messages stay. It can withhold the clipboard as well (`allow_clipboard`):
+  the shared text is dropped and the other ends' is refused, while an
+  incremental list response echoes the session only as long as it is taken,
+  so a viewer stops before it sends a copy. `Endpoint<C>` uses the viewer's or driver's `Connector`
   for the authenticated handshake. `Channel<S>` keeps
   one reusable header buffer per stream. Only reads on a stale pooled
   connection can be repeated. File transfers check size and SHA-256.

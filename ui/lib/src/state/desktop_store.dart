@@ -361,7 +361,8 @@ class DesktopStore {
 
   /// Keeps the host's exchange as the share and the owner's choice have it:
   /// open while this app shares the screen with control allowed, and
-  /// offering SSH or not. The background service carries none.
+  /// offering SSH and taking the clipboard or not. The background service
+  /// carries none.
   void _followShare() {
     if (_disposed) return;
     final v = _hostView.value;
@@ -381,12 +382,19 @@ class DesktopStore {
     if (hostExchange.enabling || _exchangeRetry != null) return;
     // A phone serves no SSH.
     final ssh = sharing.ssh && !v.phone;
-    if (hostExchange.active && hostExchange.offersSsh == ssh) return;
-    unawaited(_openExchange(ssh: ssh));
+    final clipboard = sharing.clipboard;
+    if (hostExchange.active &&
+        hostExchange.offers(ssh: ssh, clipboard: clipboard)) {
+      return;
+    }
+    unawaited(_openExchange(ssh: ssh, clipboard: clipboard));
   }
 
-  Future<void> _openExchange({required bool ssh}) async {
-    if (await hostExchange.enable(ssh: ssh)) {
+  Future<void> _openExchange({
+    required bool ssh,
+    required bool clipboard,
+  }) async {
+    if (await hostExchange.enable(ssh: ssh, clipboard: clipboard)) {
       _exchangeFailures = 0;
       // What was chosen while it opened.
       _followShare();
