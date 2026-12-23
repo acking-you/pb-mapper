@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../common/secret_clipboard.dart';
 import '../ffi/android_clipboard.dart';
 import '../ffi/desktop_api.dart';
 import '../ffi/mac_pasteboard.dart';
@@ -539,7 +540,8 @@ class ExchangeStore extends ChangeNotifier {
     if (text != null && _foreground && _digest(text) != _localDigest) {
       // With nobody there a copy goes nowhere: kept for whoever joins
       // later, it could be a password long cleared from the clipboard.
-      if (idle?.call() ?? false) {
+      // An invitation or a token copied in this app stays here as well.
+      if ((idle?.call() ?? false) || SecretClipboard.holds(text)) {
         _localDigest = _digest(text);
       } else {
         await _publish(text, id);

@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:pb_mapper_ui/src/common/app_toast.dart';
 import 'package:pb_mapper_ui/src/common/l10n_extension.dart';
 import 'package:pb_mapper_ui/src/pages/remote/host_more.dart';
@@ -244,11 +243,8 @@ class _InviteActionsState extends State<InviteActions> {
     super.dispose();
   }
 
-  Future<void> _copy() async {
-    final copied = context.l10n.hostInviteCopied;
-    await Clipboard.setData(ClipboardData(text: widget.invitation));
-    if (mounted) showToast(context, copied, kind: ToastKind.success);
-  }
+  Future<void> _copy() =>
+      copySecret(context, widget.invitation, context.l10n.hostInviteCopied);
 
   Widget _copyButton(VoidCallback onPressed, {bool menu = false}) =>
       FilledButton.icon(

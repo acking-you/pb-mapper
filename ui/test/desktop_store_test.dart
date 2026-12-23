@@ -2,6 +2,7 @@ import 'dart:ui' show AppLifecycleState;
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pb_mapper_ui/src/common/secret_clipboard.dart';
 import 'package:pb_mapper_ui/src/ffi/android_clipboard.dart';
 import 'package:pb_mapper_ui/src/ffi/mac_pasteboard.dart';
 import 'package:pb_mapper_ui/src/ffi/desktop_api.dart';
@@ -250,6 +251,15 @@ void main() {
         expect(sharing.automatic, isTrue);
         await sharing.refresh();
         expect(api.sent, hasLength(1));
+        // An invitation this app copied may open more than those in the
+        // share were let to: it is left out, and the next copy is not.
+        await SecretClipboard.copy('pbd1.owner');
+        expect(clipboard, 'pbd1.owner');
+        await sharing.refresh();
+        expect(api.sent, hasLength(1));
+        clipboard = 'copied after it';
+        await sharing.refresh();
+        expect(api.sent.removeLast(), 'copied after it');
         // This device's own share, with nobody viewing: a copy is not left
         // in the exchange for whoever joins later.
         final own = ExchangeStore(api, host: true, idle: () => true)

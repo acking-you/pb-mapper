@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:pb_mapper_ui/src/common/app_toast.dart';
 import 'package:pb_mapper_ui/src/common/l10n_extension.dart';
 import 'package:pb_mapper_ui/src/common/setup_string.dart';
@@ -230,9 +229,7 @@ class _RelayCardState extends State<RelayCard> {
         relayTransport: _transport,
       ),
     );
-    await Clipboard.setData(ClipboardData(text: payload));
-    if (!mounted) return;
-    showToast(context, context.l10n.setupStringCopied, kind: ToastKind.success);
+    await copySecret(context, payload, context.l10n.setupStringCopied);
   }
 
   Future<void> _pasteSetup() async {

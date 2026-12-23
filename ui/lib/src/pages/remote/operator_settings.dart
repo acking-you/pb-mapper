@@ -1,9 +1,9 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../../common/app_toast.dart';
 import '../../common/l10n_extension.dart';
+import '../../common/secret_clipboard.dart';
 import '../../state/desktop_store.dart';
 import '../../theme/app_icons.dart';
 import '../../widgets/surfaces.dart';
@@ -40,7 +40,7 @@ Future<void> copyRoleGrant(
     return;
   }
   try {
-    await Clipboard.setData(ClipboardData(text: grant.invitation));
+    await SecretClipboard.copy(grant.invitation);
   } catch (_) {
     if (context.mounted) {
       showToast(context, l10n.operatorClipboardFailed, kind: ToastKind.error);

@@ -12,6 +12,7 @@ All notable changes to this project will be documented in this file.
 - Turning SSH off during a share ends its connections and keeps the shared files and messages. Turning the clipboard off removes the shared text, and connected devices stop sending what they copy.
 - SDK: `ssh_profile` and `sshProfile` no longer take a login or return `connection`. `pb-mapper-exchange` drops `SshRoute` and `SshStream`, and `pb-mapper-ssh` drops `Proxy`, `Source`, `Connection` and `prepare`. `Room::allow_ssh` and `Room::allow_clipboard` turn SSH and the clipboard on and off in a running exchange.
 - On a Mac, clipboard sync reads the clipboard only after something was copied.
+- Clipboard sync leaves the invitations, credentials and tokens you copy in pb-mapper on that device. **Share current text** still sends one on purpose.
 
 ## [0.22.2] - 2026-12-19
 
